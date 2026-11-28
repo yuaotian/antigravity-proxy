@@ -173,6 +173,18 @@
         "title": "%command.setupAcp%",
         "category": "Antigravity Proxy",
         "icon": "$(multiple-windows)"
+      },
+      {
+        "command": "antigravityProxy.checkClientPatch",
+        "title": "%command.checkClientPatch%",
+        "category": "Antigravity Proxy",
+        "icon": "$(desktop-download)"
+      },
+      {
+        "command": "antigravityProxy.openAgyTerminal",
+        "title": "%command.openAgyTerminal%",
+        "category": "Antigravity Proxy",
+        "icon": "$(terminal)"
       }
     ],
     "configuration": {
@@ -204,6 +216,11 @@
           "type": "boolean",
           "default": true,
           "description": "%config.acpDetect%"
+        },
+        "antigravityProxy.client.detectOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.clientDetect%"
         },
         "antigravityProxy.statusBar.enabled": {
           "type": "boolean",

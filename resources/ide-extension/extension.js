@@ -35,6 +35,8 @@ const { scanLocalProxies } = require("./lib/proxyScan");
 const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
+const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
+const { prepareAgyLaunch, openAgyTerminal } = require("./lib/agyTerminal");
 
 const CONFIG_SECTION = "antigravityProxy";
 // 首次引导只执行一次（全局状态，不随工作区变化）
@@ -55,7 +57,7 @@ function activate(context) {
   if (!info.supported) {
     // 非 Windows：代理补丁为 version.dll 劫持方案，不适用；命令给出明确说明而不是静默失败
     const unsupported = () => vscode.window.showInformationMessage(tr("ext.unsupported"));
-    for (const id of ["openSettings", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp"]) {
+    for (const id of ["openSettings", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal"]) {
       context.subscriptions.push(vscode.commands.registerCommand(`${CONFIG_SECTION}.${id}`, unsupported));
     }
     return;
@@ -321,6 +323,98 @@ function activate(context) {
   const acpDeps = () => ({ vscode, context, guard, t: tr, log });
   const setupAcp = () => runAcpSetup(acpDeps());
 
+  // ---- 桌面客户端补丁（Antigravity.exe）：与 IDE 是两个独立安装目录，各自需要 version.dll + config.json ----
+  // 客户端缺补丁时，后端 language_server.exe 会裸直连 Google，表现为 loadCodeAssist 超时（context deadline exceeded）。
+  const CLIENT_NEVER_ASK_KEY = "antigravityProxy.client.neverAsk";
+  /** 记录每个客户端目录上次提示过的“缺失文件”：同一缺失状态只提示一次；补齐后清除，下次再被自动更新清空时可再次提示 */
+  const clientPrompted = new Map();
+  let clientChecking = false;
+
+  /** 复制来源：DLL 优先插件内置副本，其次 IDE 目录；config 优先 IDE 目录（沿用用户端口与规则），其次内置默认模板 */
+  const clientPatchSources = () => ({
+    dll: [guard.payloadDll, info.dllPath],
+    config: [info.configPath, guard.payloadConfig],
+  });
+
+  /** @param {{ reason: string, error?: string }} r */
+  const reportClientDeployFailure = (r) => {
+    const message = r.reason === "noDllSource" || r.reason === "noConfigSource"
+      ? tr("client.noSource")
+      : r.reason === "archMismatch"
+        ? tr("client.archMismatch", { detail: r.error || "" })
+        : tr("client.deployFailed", { error: r.error || r.reason });
+    log("warn", `客户端补丁复制失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+    void vscode.window.showErrorMessage(message);
+  };
+
+  /**
+   * 检测桌面客户端补丁，缺失时提示一键复制（只复制缺失文件，不覆盖已有文件，不结束任何进程）。
+   * manual=true：命令触发，总是给出结果反馈；manual=false：启动/定时触发，尊重设置与“不再提示”，同一缺失状态只提示一次。
+   * @param {boolean} [manual]
+   */
+  const runClientPatchCheck = async (manual = false) => {
+    if (clientChecking) return;
+    if (!manual) {
+      if (!vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) return;
+      if (context.globalState.get(CLIENT_NEVER_ASK_KEY)) return;
+    }
+    clientChecking = true;
+    try {
+      const dirs = findClientDirs({ ideInstallDir: info.installDir });
+      if (dirs.length === 0) {
+        if (manual) void vscode.window.showInformationMessage(tr("client.notFound"));
+        return;
+      }
+      for (const dir of dirs) {
+        const status = checkClientPatch(dir);
+        const dirKey = dir.toLowerCase();
+        const missingKey = status.missing.join(",");
+        if (!status.needsPatch) {
+          clientPrompted.delete(dirKey);
+          if (manual) void vscode.window.showInformationMessage(tr("client.allGood"));
+          continue;
+        }
+        if (!manual && clientPrompted.get(dirKey) === missingKey) continue;
+        clientPrompted.set(dirKey, missingKey);
+        log("warn", `桌面客户端补丁缺失：${dir}（${missingKey}）`);
+        const pick = await vscode.window.showWarningMessage(
+          tr("client.patchMissing", { files: status.missing.join(tr("common.listSep")) }),
+          tr("client.copyPatch"),
+          tr("common.later"),
+          tr("client.neverAsk"),
+        );
+        if (pick === tr("client.neverAsk")) {
+          await context.globalState.update(CLIENT_NEVER_ASK_KEY, true);
+          return;
+        }
+        if (pick !== tr("client.copyPatch")) continue;
+        const r = deployClientPatch(dir, clientPatchSources(), tr);
+        if (r.ok) {
+          log("info", `桌面客户端补丁已复制：${r.restored.join(", ")} → ${dir}`);
+          void vscode.window.showInformationMessage(tr("client.deployed", { files: r.restored.join(tr("common.listSep")), dir }));
+        } else {
+          reportClientDeployFailure(r);
+        }
+      }
+    } catch (e) {
+      log("warn", `桌面客户端补丁检测失败：${/** @type {Error} */ (e).message || String(e)}`);
+    } finally {
+      clientChecking = false;
+    }
+  };
+
+  // ---- 带代理的 agy 终端：代理只通过终端级环境变量生效，不写 $PROFILE、不改系统环境 ----
+  const openAgy = () => {
+    const launch = prepareAgyLaunch({ proxy: getProxy() });
+    if (!launch.ok) {
+      void vscode.window.showWarningMessage(launch.reason === "noProxy" ? tr("agy.noProxy") : tr("agy.noAgy"));
+      return;
+    }
+    openAgyTerminal(vscode, launch);
+    log("info", `已打开带代理的 agy 终端：${launch.agyPath}（代理 ${launch.proxyUrl}）`);
+    void vscode.window.showInformationMessage(tr("agy.opened", { proxy: launch.proxyUrl }));
+  };
+
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
   const sidebarActions = {
     openSettings,
@@ -405,6 +499,8 @@ function activate(context) {
     vscode.commands.registerCommand(`${CONFIG_SECTION}.applyUpdate`, () => updater.downloadAndInstall()),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.switchLanguage`, pickLanguage),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.setupAcp`, setupAcp),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true)),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.openAgyTerminal`, openAgy),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
         t = I18n.createT(currentLang());
@@ -516,6 +612,13 @@ function activate(context) {
     }).catch((e) => log("warn", `ACP 检测失败：${/** @type {Error} */ (e).message || String(e)}`)), 15000),
   ];
   context.subscriptions.push({ dispose: () => { for (const timer of startupTimers) clearTimeout(timer); } });
+
+  // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
+  // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
+  const clientPatchStartup = setTimeout(() => void runClientPatchCheck(), 6000);
+  const clientPatchTimer = setInterval(() => void runClientPatchCheck(), 10 * 60 * 1000);
+  if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
+  context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });
 
   // 插件自更新：内部按设置延迟与间隔调度（默认 20s 后首次检查，之后每 6h）
   updater.start();
