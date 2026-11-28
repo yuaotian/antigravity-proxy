@@ -1,0 +1,254 @@
+// @ts-check
+/**
+ * 桌面 MCP App iframe 通信桥接层（实现 SEP-1865 io.modelcontextprotocol/ui JSON-RPC 2.0 协议）。
+ *
+ * 职责：
+ * - 注入 window.AGPMonitorHost，使共享前端 media/monitor.js 无需感知 VS Code 或 MCP App 差异；
+ * - 完成 ui/initialize → ui/notifications/initialized 握手，接收 hostContext 主题/语言/样式变量；
+ * - 将 UI 交互转为 app-only tools/call（严格限制并发 <= 4）与 ui/open-link（仅限 HTTPS）；
+ * - 遵循默认隔离策略：不依赖 localStorage/IndexedDB，不直连外网。
+ */
+(function () {
+  "use strict";
+
+  const PROTOCOL_VERSION = "2026-01-26";
+  const MAX_IN_FLIGHT = 4;
+  let nextRpcId = 1;
+  /** @type {Map<number, { resolve: (v: any) => void, reject: (e: any) => void }>} */
+  const pending = new Map();
+  /** @type {((msg: any) => void)[]} */
+  const handlers = [];
+  /** @type {Record<string, any>} */
+  let hostCapabilities = {};
+  /** @type {Record<string, any>} */
+  let hostContext = {};
+  let activeSelection = { hostSource: "", sessionId: "", paused: false };
+  let inFlightCalls = 0;
+  let pollTimer = 0;
+  let uiPrefs = { annCollapsed: false };
+
+  function emitToApp(msg) {
+    for (const fn of handlers) {
+      try { fn(msg); } catch { /* 忽略单个订阅异常 */ }
+    }
+  }
+
+  /** 将宿主下发的主题与标准 CSS 变量同步到文档根节点 */
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    hostContext = Object.assign({}, hostContext, ctx);
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      document.documentElement.dataset.theme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [key, val] of Object.entries(vars)) {
+        if (typeof key === "string" && key.startsWith("--") && typeof val === "string") {
+          document.documentElement.style.setProperty(key, val);
+        }
+      }
+    }
+    if (ctx.locale && window.AGPI18n) {
+      const lang = window.AGPI18n.resolveLang("auto", ctx.locale);
+      emitToApp({ type: "lang", lang });
+    }
+  }
+
+  function sendRaw(payload) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, "*");
+    }
+  }
+
+  function rpcRequest(method, params) {
+    const id = nextRpcId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      sendRaw({ jsonrpc: "2.0", id, method, params: params || {} });
+      setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error(`RPC timeout: ${method}`));
+      }, 15000);
+    });
+  }
+
+  function rpcNotify(method, params) {
+    sendRaw({ jsonrpc: "2.0", method, params: params || {} });
+  }
+
+  /** 调用插件自有 app-only 工具（限制并发 <= 4） */
+  async function callServerTool(name, args) {
+    if (inFlightCalls >= MAX_IN_FLIGHT) return null;
+    inFlightCalls += 1;
+    try {
+      const res = await rpcRequest("tools/call", { name, arguments: args || {} });
+      return res && res.structuredContent ? res.structuredContent : res;
+    } finally {
+      inFlightCalls = Math.max(0, inFlightCalls - 1);
+    }
+  }
+
+  function dispatchStructuredResult(sc, isInitial) {
+    if (!sc || typeof sc !== "object") return;
+    if (sc.monitor && sc.monitor.bound) {
+      activeSelection.hostSource = sc.monitor.bound.hostSource || "";
+      activeSelection.sessionId = sc.monitor.bound.sessionId || "";
+      activeSelection.paused = Boolean(sc.monitor.paused);
+    } else if (sc.monitor && sc.monitor.bindState === "unbound") {
+      activeSelection.hostSource = "";
+      activeSelection.sessionId = "";
+      activeSelection.paused = Boolean(sc.monitor.paused);
+    }
+
+    if (isInitial) {
+      emitToApp({
+        type: "init",
+        host: "desktop",
+        lang: sc.lang || undefined,
+        monitor: sc.monitor,
+        announcement: sc.announcement,
+        proxyHealth: sc.proxyHealth,
+        celebration: sc.celebration || null,
+      });
+      return;
+    }
+
+    if (sc.monitor) emitToApp({ type: "monitorUpdate", monitor: sc.monitor });
+    if (sc.proxyHealth !== undefined) emitToApp({ type: "proxyHealthUpdate", proxyHealth: sc.proxyHealth });
+    if (sc.announcement !== undefined) {
+      emitToApp({
+        type: "announcementUpdate",
+        announcement: sc.announcement,
+        celebration: sc.celebration || null,
+      });
+    }
+    if (sc.proxyInfo !== undefined) {
+      emitToApp({ type: "desktopProxyInfo", info: sc.proxyInfo });
+    }
+  }
+
+  async function refreshSnapshot(isInitial) {
+    try {
+      const sc = await callServerTool("monitor_get_snapshot", {
+        hostSource: activeSelection.hostSource || undefined,
+        sessionId: activeSelection.sessionId || undefined,
+        paused: activeSelection.paused,
+        visible: document.visibilityState !== "hidden",
+      });
+      if (sc) dispatchStructuredResult(sc, isInitial);
+    } catch { /* 静默保留上次画面 */ }
+  }
+
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = /** @type {any} */ (setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refreshSnapshot(false);
+    }, 5000));
+  }
+
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const waiter = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) waiter.reject(new Error(msg.error.message || "RPC error"));
+      else waiter.resolve(msg.result);
+      return;
+    }
+
+    const method = String(msg.method || "");
+    const params = msg.params || {};
+    if (method === "ui/notifications/host-context-changed") {
+      applyHostContext(params);
+    } else if (method === "ui/notifications/tool-input") {
+      const args = params.arguments || {};
+      if (args.sessionId) {
+        activeSelection.sessionId = String(args.sessionId);
+        activeSelection.hostSource = String(args.hostSource || "desktop");
+      }
+    } else if (method === "ui/notifications/tool-result") {
+      if (params.structuredContent) {
+        dispatchStructuredResult(params.structuredContent, true);
+      }
+    } else if (method === "ping" && msg.id !== undefined) {
+      sendRaw({ jsonrpc: "2.0", id: msg.id, result: {} });
+    }
+  });
+
+  async function connectHost() {
+    try {
+      const initRes = await rpcRequest("ui/initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        appInfo: { name: "antigravity-proxy-monitor", version: "2.6.7" },
+        appCapabilities: {},
+      });
+      if (initRes && typeof initRes === "object") {
+        hostCapabilities = initRes.hostCapabilities || {};
+        if (initRes.hostContext) applyHostContext(initRes.hostContext);
+      }
+      rpcNotify("ui/notifications/initialized", {});
+      startPolling();
+      void refreshSnapshot(true);
+    } catch {
+      // 独立预览或宿主未响应握手时保持安全未关联态
+    }
+  }
+
+  /** @type {any} */ (window).AGPMonitorHost = {
+    hostType: "desktop",
+    onMessage: (fn) => handlers.push(fn),
+    getState: () => uiPrefs,
+    setState: (next) => { uiPrefs = Object.assign({}, uiPrefs, next || {}); },
+    postMessage: (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      switch (msg.type) {
+        case "ready":
+          void connectHost();
+          break;
+        case "selectSession":
+          activeSelection.hostSource = String(msg.hostSource || "desktop");
+          activeSelection.sessionId = String(msg.sessionId || "");
+          void refreshSnapshot(false);
+          break;
+        case "unbindSession":
+          activeSelection.hostSource = "";
+          activeSelection.sessionId = "";
+          void refreshSnapshot(false);
+          break;
+        case "togglePause":
+          activeSelection.paused = !activeSelection.paused;
+          void refreshSnapshot(false);
+          break;
+        case "refreshSessions":
+          void refreshSnapshot(false);
+          break;
+        case "refreshAnnouncement":
+          void callServerTool("monitor_refresh_announcement", {
+            visible: document.visibilityState !== "hidden",
+          }).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "markAnnouncementRead":
+          void callServerTool("monitor_mark_announcement_read", {
+            claimKey: String(msg.claimKey || ""),
+          }).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "openAnnouncementLink":
+          if (typeof msg.url === "string" && msg.url.startsWith("https://")) {
+            if (hostCapabilities.openLinks !== false) {
+              void rpcRequest("ui/open-link", { url: msg.url }).catch(() => {});
+            }
+          }
+          break;
+        case "getProxyInfo":
+          void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        default:
+          break;
+      }
+    },
+  };
+})();

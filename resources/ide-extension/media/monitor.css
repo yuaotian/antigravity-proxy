@@ -1,0 +1,939 @@
+/*
+ * 方案 E「静谧工坊·彩笺版」双端会话监控样式（IDE Webview 与桌面 MCP App 共用）
+ *
+ * 设计约束：
+ * - 零内联 style="" 属性，所有视觉状态通过 CSS 类与语义变量表达；
+ * - IDE 宿主优先遵循 --vscode-* 主题、字体与高对比焦点环，不强制浅色；
+ * - 桌面宿主映射 MCP Apps --color-background-* / --color-text-* / --color-border-*，浅色回退方案 E 雾灰/钴蓝体系；
+ * - 浅底小字使用较高对比度色值（绿 #047857 / 琥珀 #B45309），保证 WCAG AA 可读性；
+ * - 宽页双栏；窄栏（<= 680px，含桌面 320/360/400px 辅栏与 580/640px 矮窗）收起二级导轨，无固定高双层滚动、无意外横向滚动。
+ */
+
+:root {
+  /* 方案 E 浅色参考回退令牌 */
+  --e-bg: #F4F6F9;
+  --e-rail: #EDF1F7;
+  --e-surface: #FFFFFF;
+  --e-surface-sub: #F8FAFC;
+  --e-border: #D8E0EA;
+  --e-border-soft: #E5EBF3;
+  --e-text: #0F172A;
+  --e-text-2: #475569;
+  --e-text-3: #4B5563;
+  --e-primary: #2563EB;
+  --e-primary-soft: rgba(37, 99, 235, 0.1);
+  --e-primary-border: rgba(37, 99, 235, 0.34);
+  --e-green: #047857;
+  --e-green-bar: #059669;
+  --e-green-soft: rgba(5, 150, 105, 0.12);
+  --e-green-border: rgba(5, 150, 105, 0.35);
+  --e-amber: #B45309;
+  --e-amber-bar: #D97706;
+  --e-amber-soft: rgba(217, 119, 6, 0.13);
+  --e-amber-border: rgba(217, 119, 6, 0.38);
+  --e-red: #B91C1C;
+  --e-red-soft: rgba(220, 38, 38, 0.12);
+  --e-red-border: rgba(220, 38, 38, 0.38);
+  --e-violet: #6D28D9;
+  --e-violet-soft: rgba(124, 58, 237, 0.1);
+  --e-violet-border: rgba(124, 58, 237, 0.32);
+
+  /* 语义映射（默认采用桌面/方案 E 令牌，IDE 宿主在下方覆盖为 --vscode-* 优先） */
+  --bg: var(--color-background-secondary, var(--e-bg));
+  --rail: var(--color-background-tertiary, var(--e-rail));
+  --surface: var(--color-background-primary, var(--e-surface));
+  --surface-sub: var(--color-background-secondary, var(--e-surface-sub));
+  --border: var(--color-border-primary, var(--e-border));
+  --border-soft: var(--color-border-secondary, var(--e-border-soft));
+  --text: var(--color-text-primary, var(--e-text));
+  --text-2: var(--color-text-secondary, var(--e-text-2));
+  --text-3: var(--color-text-tertiary, var(--e-text-3));
+  --primary: var(--color-text-info, var(--e-primary));
+  --primary-soft: var(--color-background-info, var(--e-primary-soft));
+  --primary-border: var(--color-border-info, var(--e-primary-border));
+  --focus-ring: var(--color-ring-primary, var(--e-primary));
+  --ok: var(--color-text-success, var(--e-green));
+  --ok-soft: var(--color-background-success, var(--e-green-soft));
+  --ok-border: var(--color-border-success, var(--e-green-border));
+  --warn: var(--color-text-warning, var(--e-amber));
+  --warn-soft: var(--color-background-warning, var(--e-amber-soft));
+  --warn-border: var(--color-border-warning, var(--e-amber-border));
+  --err: var(--color-text-danger, var(--e-red));
+  --err-soft: var(--color-background-danger, var(--e-red-soft));
+  --err-border: var(--color-border-danger, var(--e-red-border));
+  --font-sans: var(--font-sans, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif);
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+}
+
+/* IDE 宿主优先使用 --vscode-* 主题变量（自动适配浅色 / 深色 / 高对比度主题） */
+body.host-ide {
+  --bg: var(--vscode-editor-background, var(--e-bg));
+  --rail: var(--vscode-sideBar-background, var(--e-rail));
+  --surface: var(--vscode-editorWidget-background, var(--vscode-editor-background, var(--e-surface)));
+  --surface-sub: var(--vscode-sideBarSectionHeader-background, rgba(128, 128, 128, 0.06));
+  --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.24)));
+  --border-soft: var(--vscode-panel-border, rgba(128, 128, 128, 0.16));
+  --text: var(--vscode-foreground, var(--e-text));
+  --text-2: var(--vscode-descriptionForeground, var(--e-text-2));
+  --text-3: var(--vscode-descriptionForeground, var(--e-text-3));
+  --primary: var(--vscode-textLink-foreground, var(--e-primary));
+  --primary-soft: color-mix(in srgb, var(--primary) 13%, transparent);
+  --primary-border: color-mix(in srgb, var(--primary) 42%, transparent);
+  --focus-ring: var(--vscode-focusBorder, var(--primary));
+  --ok: var(--vscode-testing-iconPassed, var(--vscode-charts-green, var(--e-green)));
+  --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
+  --ok-border: color-mix(in srgb, var(--ok) 42%, transparent);
+  --warn: var(--vscode-editorWarning-foreground, var(--e-amber));
+  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
+  --warn-border: color-mix(in srgb, var(--warn) 44%, transparent);
+  --err: var(--vscode-errorForeground, var(--e-red));
+  --err-soft: color-mix(in srgb, var(--err) 14%, transparent);
+  --err-border: color-mix(in srgb, var(--err) 44%, transparent);
+  --font-sans: var(--vscode-font-family, system-ui, sans-serif);
+  --font-mono: var(--vscode-editor-font-family, Consolas, monospace);
+}
+
+/* IDE 浅色主题下：小字状态色收深，保证浅底高对比度 */
+body.host-ide.vscode-light {
+  --ok: #047857;
+  --warn: #B45309;
+  --err: #B91C1C;
+  --primary: #1D4ED8;
+}
+
+/* IDE 高对比度主题：加强轮廓与焦点可读性 */
+body.host-ide.vscode-high-contrast,
+body.host-ide.vscode-high-contrast-light {
+  --border: var(--vscode-contrastBorder, currentColor);
+  --border-soft: var(--vscode-contrastBorder, currentColor);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+button, input, select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.mono { font-family: var(--font-mono); }
+.nums { font-variant-numeric: tabular-nums; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ---------- 顶层双栏工作台（不写死 760/780px 最小高度，适应 580/640px 矮窗） ---------- */
+.mon-shell {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.mon-rail {
+  background: var(--rail);
+  border-right: 1px solid var(--border);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.rail-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid var(--primary-border);
+}
+
+.rail-logo-img {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex: none;
+}
+
+.rail-brand-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-title {
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.rail-item:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.rail-item.active {
+  background: var(--surface);
+  color: var(--primary);
+  border-color: var(--border);
+  font-weight: 600;
+}
+
+.rail-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.rail-meta {
+  font-size: 11px;
+  color: var(--text-2);
+  padding: 0 4px;
+  word-break: break-word;
+}
+
+/* ---------- 主内容区 ---------- */
+.mon-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mon-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-left, .topbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topbar-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.mon-content {
+  padding: 14px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ---------- 通用卡片、按钮、徽标 ---------- */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.card-hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--surface-sub);
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.card-hd h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.card-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.card-bd {
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--rail);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.badge.primary { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); }
+.badge.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+.badge.err { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
+.badge.fest { background: var(--e-violet-soft); color: var(--e-violet); border-color: var(--e-violet-border); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-sub);
+  border-color: var(--primary-border);
+}
+
+.btn.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #FFFFFF;
+}
+
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.btn.fest {
+  background: var(--e-violet-soft);
+  border-color: var(--e-violet-border);
+  color: var(--e-violet);
+}
+
+.btn.sm {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.select-ctrl {
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+/* ---------- 1) 会话选择与绑定卡 ---------- */
+.session-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-info {
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-name {
+  font-size: 14px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-meta {
+  font-size: 11.5px;
+  color: var(--text-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.session-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.session-picker {
+  max-width: 240px;
+}
+
+/* ---------- 2) 四格核心指标带 ---------- */
+.stat-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stat-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 11px 12px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.stat-k {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.stat-v {
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat-v.tone-primary { color: var(--primary); }
+.stat-v.tone-warn { color: var(--warn); }
+.stat-v.tone-ok { color: var(--ok); }
+.stat-v.stat-v-sm { font-size: 14px; }
+
+.stat-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 3) 会话中置公开公告卡（位于指标与趋势之间） ---------- */
+.ann-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius-md);
+}
+
+.ann-card::before {
+  content: "";
+  display: block;
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #2563EB 0%, #0EA5E9 26%, #059669 54%, #D97706 78%, #7C3AED 100%);
+}
+
+.ann-card.is-celebrating {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+
+.ann-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ann-inner {
+  position: relative;
+  z-index: 1;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ann-hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ann-title-grp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ann-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ann-summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.ann-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.ann-boundary {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.ann-boundary strong {
+  color: var(--warn);
+}
+
+.ann-banked {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.ann-offline {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+  border: 1px solid var(--err-border);
+  font-size: 11px;
+  color: var(--err);
+}
+
+.ann-live-banner {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--ok-soft);
+  border: 1px solid var(--ok-border);
+  color: var(--ok);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* ---------- 4) 用量趋势 SVG 图表（零 style 属性） ---------- */
+.chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.chart-grid {
+  stroke: var(--border-soft);
+  stroke-width: 1;
+}
+
+.chart-axis-text {
+  fill: var(--text-2);
+  font-size: 10px;
+}
+
+.chart-axis-text.is-active {
+  fill: var(--primary);
+  font-weight: 700;
+}
+
+.chart-slot-bg {
+  fill: var(--primary-soft);
+}
+
+.chart-bar-cache { fill: var(--e-green-bar); opacity: 0.86; }
+.chart-bar-input { fill: var(--e-primary); opacity: 0.9; }
+.chart-bar-output { fill: var(--e-amber-bar); opacity: 0.92; }
+
+.chart-slot-group {
+  cursor: pointer;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.legend-dot.cache { background: var(--e-green-bar); }
+.legend-dot.input { background: var(--e-primary); }
+.legend-dot.output { background: var(--e-amber-bar); }
+
+.chart-note {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* ---------- 5) 可展开近期请求列表 ---------- */
+.req-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.req-row {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.req-row:last-child {
+  border-bottom: none;
+}
+
+.req-trigger {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 18px 62px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.req-trigger:hover {
+  background: var(--surface-sub);
+}
+
+.req-row.open .req-trigger {
+  background: var(--primary-soft);
+}
+
+.req-label {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.req-detail {
+  padding: 10px 14px 12px 36px;
+  background: var(--surface-sub);
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.req-kv-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.empty-box {
+  padding: 18px 14px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+/* ---------- 公告详情弹窗 ---------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(15, 23, 42, 0.44);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.modal-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.modal-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.modal-col {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-sub);
+  font-size: 12px;
+}
+
+.modal-col.scope-public {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+
+.modal-col.scope-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+
+.modal-ft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* ---------- 桌面只读代理信息抽屉 ---------- */
+.desktop-info-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.desktop-log-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sub);
+  border: 1px solid var(--border-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------- Toast ---------- */
+.toast {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 50;
+  max-width: min(380px, calc(100vw - 28px));
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+
+.toast.warn { border-color: var(--warn); color: var(--warn); }
+.toast.error { border-color: var(--err); color: var(--err); }
+
+/* ---------- 窄栏响应式（桌面 320/360/400px 辅栏与 IDE 窄面板：不再套一层导航，无横向滚动） ---------- */
+@media (max-width: 680px) {
+  .mon-shell {
+    grid-template-columns: 1fr;
+  }
+  .mon-rail {
+    display: none;
+  }
+  .mon-topbar {
+    padding: 8px 10px;
+  }
+  .mon-content {
+    padding: 10px;
+    gap: 10px;
+  }
+  .stat-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .stat-v {
+    font-size: 16px;
+  }
+  .session-picker {
+    width: 100%;
+    max-width: 100%;
+  }
+  .req-trigger {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    padding: 8px 10px;
+  }
+  .req-time {
+    display: none;
+  }
+  .req-detail {
+    padding-left: 12px;
+  }
+  .modal-compare {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 340px) {
+  .stat-strip {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ann-canvas { display: none !important; }
+  .ann-card.is-celebrating { box-shadow: none; }
+}

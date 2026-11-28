@@ -15,6 +15,8 @@
   const vscode = acquireVsCodeApi();
   /** @type {any} */
   const I18n = /** @type {any} */ (window).AGPI18n;
+  /** @type {any} */
+  const Celebration = /** @type {any} */ (window).AGPCelebration;
   const app = /** @type {HTMLElement} */ (document.getElementById("app"));
   const ICON = app.dataset.icon || "";
   const VERSION = app.dataset.version || "";
@@ -39,7 +41,21 @@
     logFile: "",
     /** @type {Record<string, any>} */
     settings: {},
+    /** @type {{ candidateCount: number, activeCount: number, latestCandidate: any } | null} */
+    monitorSummary: null,
+    /** @type {any} */
+    announcement: null,
+    annCollapsed: false,
+    previewEffectId: "ribbons",
   };
+
+  const sidebarCelebration = Celebration
+    ? Celebration.createCelebrationPlayer({
+        cardEl: () => app.querySelector("#sb-ann-card"),
+        canvasEl: () => /** @type {HTMLCanvasElement | null} */ (app.querySelector("#sb-ann-canvas")),
+        liveEl: () => app.querySelector("#sb-ann-live"),
+      })
+    : { play: () => ({}), stop: () => {} };
 
   // 恢复上次的过滤/暂停状态（视图隐藏后重新打开仍保持）
   try {
@@ -133,6 +149,82 @@
       h("span", { class: "chip idle", id: "chip-patch", text: "—" }),
       languageBtn,
       updateBtn,
+    );
+
+    // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----
+    const monitorSummaryText = h("div", { class: "mon-sb-summary", id: "mon-sb-summary", text: T("side2.monitorEmpty") });
+    const monitorHint = h("div", { class: "meta", id: "mon-sb-hint", text: T("side2.monitorHint") });
+    const monitorOpenBtn = h("button", {
+      class: "act mon-open-btn", id: "mon-open-btn", title: T("side.openMonitor"),
+      on: { click: () => post({ type: "action", action: "openMonitor" }) },
+    }, icon("pulse"), h("span", { text: T("side2.monitorOpen") }));
+    const monitorCard = h("section", { class: "card mon-sb-card" },
+      h("div", { class: "card-head" },
+        h("span", { text: T("side2.monitorTitle") }),
+        h("button", { class: "mini", title: T("side.openMonitor"), on: { click: () => post({ type: "action", action: "openMonitor" }) } }, icon("link-external")),
+      ),
+      monitorSummaryText,
+      monitorHint,
+      monitorOpenBtn,
+    );
+
+    // ---- 公开重置公告轻卡（位于会话摘要与状态卡之间，支持折叠与纯前端预览） ----
+    const sbAnnText = h("div", { class: "sb-ann-text", id: "sb-ann-text", text: T("ann.empty") });
+    const sbAnnMeta = h("div", { class: "meta", id: "sb-ann-meta", text: "" });
+    const sbAnnScope = h("div", { class: "sb-ann-scope", id: "sb-ann-scope", text: T("ann.scopeTitle") });
+    const sbAnnBody = h("div", { class: "sb-ann-body", id: "sb-ann-body", hidden: state.annCollapsed },
+      sbAnnText,
+      sbAnnMeta,
+      sbAnnScope,
+      h("div", { class: "sb-ann-foot" },
+        h("button", {
+          class: "mini", id: "sb-ann-preview", title: T("ann.previewTip"), "aria-label": T("ann.previewEffect"),
+          on: {
+            click: () => {
+              state.previewEffectId = Celebration ? Celebration.nextPreviewEffect(state.previewEffectId) : "ribbons";
+              sidebarCelebration.play({ effectId: state.previewEffectId, announceText: T("ann.syncToast") });
+            },
+          },
+        }, icon("sparkle")),
+        h("button", {
+          class: "mini", id: "sb-ann-refresh", title: T("mon.refresh"), "aria-label": T("mon.refresh"),
+          on: { click: () => post({ type: "action", action: "refreshAnnouncement" }) },
+        }, icon("refresh")),
+        h("button", {
+          class: "mini", id: "sb-ann-link", hidden: true, title: T("ann.openSource"), "aria-label": T("ann.openSource"),
+          on: {
+            click: () => {
+              const url = state.announcement?.latest?.url;
+              if (url) post({ type: "openAnnouncementLink", url });
+            },
+          },
+        }, icon("link-external")),
+      ),
+    );
+    const sbAnnCard = h("section", { class: "card sb-ann-card", id: "sb-ann-card" },
+      h("canvas", { class: "sb-ann-canvas", id: "sb-ann-canvas", "aria-hidden": "true", hidden: true }),
+      h("div", { class: "sr-only", id: "sb-ann-live", role: "status", "aria-live": "polite" }),
+      h("div", { class: "card-head" },
+        h("span", { text: T("ann.sectionTitle") }),
+        h("span", { class: "badge", id: "sb-ann-badge", hidden: true }),
+        h("button", {
+          class: "mini", id: "sb-ann-toggle", title: state.annCollapsed ? T("ui.expand") : T("ui.collapse"),
+          "aria-expanded": state.annCollapsed ? "false" : "true",
+          on: {
+            click: () => {
+              state.annCollapsed = !state.annCollapsed;
+              const body = refs["sb-ann-body"];
+              if (body) body.hidden = state.annCollapsed;
+              const btn = refs["sb-ann-toggle"];
+              if (btn) {
+                btn.title = state.annCollapsed ? T("ui.expand") : T("ui.collapse");
+                btn.setAttribute("aria-expanded", state.annCollapsed ? "false" : "true");
+              }
+            },
+          },
+        }, icon(state.annCollapsed ? "chevron-right" : "chevron-down")),
+      ),
+      sbAnnBody,
     );
 
     // ---- 状态卡片 ----
@@ -271,6 +363,7 @@
 
     // ---- 快捷操作 ----
     const actions = [
+      ["openMonitor", "pulse", "side.openMonitor"],
       ["openSettings", "settings-gear", "side.openSettings"],
       ["scanProxy", "search", "side.scanProxy"],
       ["testProxy", "plug", "side.testProxy"],
@@ -282,18 +375,26 @@
     ];
     const actionGrid = h("section", { class: "actions" },
       actions.map(([action, ic, labelKey]) =>
-        h("button", { class: "act", "data-action": action, title: T(labelKey), on: { click: () => post({ type: "action", action }) } },
+        h("button", { class: "act", "data-action": action, title: T(labelKey) },
           icon(ic), h("span", { text: T(labelKey) }),
         )),
     );
 
     app.append(h("div", { class: "sb" },
       head,
-      h("div", { class: "sb-scroll" }, statusCard, ipCard, gemCard, logsCard, actionGrid),
+      h("div", { class: "sb-scroll" }, monitorCard, sbAnnCard, statusCard, ipCard, gemCard, logsCard, actionGrid),
       h("div", { class: "toast", id: "toast", hidden: true }),
     ));
 
     // 重新缓存节点引用（骨架重建后旧引用失效）
+    refs["mon-sb-summary"] = /** @type {any} */ (app.querySelector("#mon-sb-summary"));
+    refs["mon-sb-hint"] = /** @type {any} */ (app.querySelector("#mon-sb-hint"));
+    refs["sb-ann-body"] = /** @type {any} */ (app.querySelector("#sb-ann-body"));
+    refs["sb-ann-toggle"] = /** @type {any} */ (app.querySelector("#sb-ann-toggle"));
+    refs["sb-ann-text"] = /** @type {any} */ (app.querySelector("#sb-ann-text"));
+    refs["sb-ann-meta"] = /** @type {any} */ (app.querySelector("#sb-ann-meta"));
+    refs["sb-ann-badge"] = /** @type {any} */ (app.querySelector("#sb-ann-badge"));
+    refs["sb-ann-link"] = /** @type {any} */ (app.querySelector("#sb-ann-link"));
     refs["chip-patch"] = /** @type {any} */ (app.querySelector("#chip-patch"));
     refs["row-missing"] = /** @type {any} */ (app.querySelector("#row-missing"));
     refs["ip-addr"] = /** @type {any} */ (app.querySelector("#ip-addr"));
@@ -775,6 +876,75 @@
     return `${sameDay ? "" : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${formatTime(ms)}`;
   }
 
+  /** 渲染窄侧栏的会话监控摘要（仅展示发现数量与提示，不自动绑定/猜测当前会话） */
+  function applyMonitorSummary(summary) {
+    state.monitorSummary = summary || null;
+    const sumEl = refs["mon-sb-summary"];
+    const hintEl = refs["mon-sb-hint"];
+    if (!sumEl) return;
+    if (!summary || !summary.candidateCount) {
+      sumEl.textContent = T("side2.monitorEmpty");
+      if (hintEl) hintEl.textContent = T("side2.monitorHint");
+      return;
+    }
+    sumEl.textContent = T("side2.monitorCandidates", { count: summary.candidateCount, active: summary.activeCount || 0 });
+    if (hintEl) hintEl.textContent = T("side2.monitorHint");
+  }
+
+  /** 渲染窄侧栏的公开重置公告轻卡 */
+  function applyAnnouncement(ann, celebration) {
+    state.announcement = ann || null;
+    const textEl = refs["sb-ann-text"];
+    const metaEl = refs["sb-ann-meta"];
+    const badgeEl = refs["sb-ann-badge"];
+    const linkEl = refs["sb-ann-link"];
+    const latest = ann && ann.hasAnnouncement ? ann.latest : null;
+    if (textEl) {
+      if (!latest) {
+        textEl.textContent = T("ann.empty");
+      } else {
+        const sum = latest.summary || {};
+        const i18n = latest.textI18n || {};
+        const localized = LANG.startsWith("zh")
+          ? (sum["zh-CN"] || i18n["zh-CN"] || sum.en || latest.quoteText)
+          : LANG.startsWith("ru")
+            ? (sum.ru || i18n.ru || sum.en || latest.quoteText)
+            : (sum.en || latest.quoteText);
+        textEl.textContent = localized || T("ann.defaultSummary");
+      }
+    }
+    if (metaEl) {
+      if (ann && ann.offline) {
+        metaEl.textContent = T("ann.offlineHint");
+      } else if (latest) {
+        const pub = formatEventTime(latest.publishedAtMs || Date.parse(latest.publishedAt || ""));
+        const chk = formatTime(ann.lastCheckedAt);
+        metaEl.textContent = `${T("ann.publishedAt")} ${pub} · ${T("ann.checkedAt")} ${chk}`;
+      } else {
+        metaEl.textContent = "";
+      }
+    }
+    if (badgeEl) {
+      if (latest) {
+        badgeEl.hidden = false;
+        badgeEl.className = latest.type === "banked" ? "badge warn" : "badge ok";
+        badgeEl.textContent = latest.type === "banked" ? T("ann.typeBanked") : T("ann.typeRegular");
+      } else {
+        badgeEl.hidden = true;
+      }
+    }
+    if (linkEl) {
+      linkEl.hidden = !(latest && latest.url);
+    }
+    if (celebration && celebration.effectId) {
+      state.previewEffectId = celebration.effectId;
+      sidebarCelebration.play({
+        effectId: celebration.effectId,
+        announceText: T("ann.syncToast"),
+      });
+    }
+  }
+
   // ============================================================
   // 消息
   // ============================================================
@@ -786,8 +956,12 @@
         T = I18n ? I18n.createT(LANG) : T;
         state.settings = msg.settings || {};
         state.model = msg.model || null;
+        state.monitorSummary = msg.monitorSummary || null;
+        state.announcement = msg.announcement || null;
         buildSkeleton();
         applyModel(state.model);
+        applyMonitorSummary(state.monitorSummary);
+        applyAnnouncement(state.announcement, null);
         resetLogs(msg.logs || null);
         break;
       }
@@ -798,11 +972,19 @@
         T = I18n ? I18n.createT(LANG) : T;
         buildSkeleton();
         applyModel(state.model);
+        applyMonitorSummary(state.monitorSummary);
+        applyAnnouncement(state.announcement, null);
         renderLogs(true);
         break;
       }
       case "model":
         applyModel(msg.model);
+        break;
+      case "monitorSummary":
+        applyMonitorSummary(msg.summary);
+        break;
+      case "announcement":
+        applyAnnouncement(msg.announcement, msg.celebration || null);
         break;
       case "logsAppend":
         appendLogs(msg.lines);

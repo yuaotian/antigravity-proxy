@@ -1,0 +1,28 @@
+// @ts-check
+"use strict";
+
+/**
+ * 监控共享模块加载器（沿用 lib/core.js 模式）。
+ * - 打包后 VSIX 内：从 ../media/monitor-core.js 与 ./shared/*.js 加载；
+ * - 仓库内开发与单测：直接加载 ../../shared/*.js（唯一源文件，避免漂移）。
+ */
+
+function loadModule(packagedPath, devPath) {
+  try {
+    // eslint-disable-next-line global-require
+    return require(packagedPath);
+  } catch {
+    // eslint-disable-next-line global-require
+    return require(devPath);
+  }
+}
+
+const MonitorCore = loadModule("../media/monitor-core.js", "../../shared/monitor-core.js");
+const AnnouncementCore = loadModule("./shared/announcement-core.js", "../../shared/announcement-core.js");
+const SessionReaderMod = loadModule("./shared/session-reader.js", "../../shared/session-reader.js");
+
+module.exports = {
+  MonitorCore,
+  AnnouncementCore,
+  SessionReaderMod,
+};

@@ -486,9 +486,94 @@ mark {
 .toast.warn { border-color: var(--warn); }
 .toast.error { border-color: var(--err); }
 
+/* ---------- 会话监控摘要与公开公告轻卡（方案 E 窄侧栏适配） ---------- */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.mon-sb-summary {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.act.mon-open-btn {
+  width: 100%;
+  margin-top: 6px;
+  justify-content: center;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border-color: transparent;
+}
+
+.act.mon-open-btn:hover {
+  background: var(--vscode-button-hoverBackground);
+  color: var(--vscode-button-foreground);
+}
+
+.sb-ann-card {
+  position: relative;
+  overflow: hidden;
+  border-top: 2px solid var(--vscode-textLink-foreground, #2563EB);
+}
+
+.sb-ann-card.is-celebrating {
+  border-color: var(--vscode-textLink-foreground, #2563EB);
+}
+
+.sb-ann-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.sb-ann-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sb-ann-text {
+  font-size: 11.5px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.sb-ann-scope {
+  font-size: 10px;
+  color: var(--warn);
+}
+
+.sb-ann-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
 /* 极窄侧栏：隐藏标签文字，保留状态点与值，避免换行 */
 @media (max-width: 240px) {
   .kv-key { display: none; }
   .act span { display: none; }
   .act { justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-ann-canvas { display: none !important; }
 }

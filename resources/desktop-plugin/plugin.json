@@ -1,0 +1,12 @@
+{
+  "name": "antigravity-proxy-monitor",
+  "displayName": "Antigravity Proxy Monitor",
+  "version": "2.6.7",
+  "description": "Read-only session token monitor, proxy status summary, and public quota reset announcements for Antigravity Desktop and IDE.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the session monitor in the side pane",
+    "Check the latest public quota reset announcement",
+    "Inspect current desktop proxy status and logs"
+  ]
+}

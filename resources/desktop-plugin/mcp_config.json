@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "antigravity_proxy_monitor": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server.js",
+        "--data-dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

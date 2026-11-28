@@ -37,6 +37,8 @@ const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
 const { prepareAgyLaunch, openAgyTerminal } = require("./lib/agyTerminal");
+const { MonitorService } = require("./lib/monitorService");
+const { MonitorPanel } = require("./lib/monitorPanel");
 
 const CONFIG_SECTION = "antigravityProxy";
 // 首次引导只执行一次（全局状态，不随工作区变化）
@@ -57,7 +59,7 @@ function activate(context) {
   if (!info.supported) {
     // 非 Windows：代理补丁为 version.dll 劫持方案，不适用；命令给出明确说明而不是静默失败
     const unsupported = () => vscode.window.showInformationMessage(tr("ext.unsupported"));
-    for (const id of ["openSettings", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal"]) {
+    for (const id of ["openSettings", "openMonitor", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal"]) {
       context.subscriptions.push(vscode.commands.registerCommand(`${CONFIG_SECTION}.${id}`, unsupported));
     }
     return;
@@ -103,6 +105,21 @@ function activate(context) {
   let sidebar;
   /** @type {LogViewProvider | undefined} */
   let logView;
+  /** 会话监控与公开重置公告服务（宿主侧只读协调器，与日志流解耦） */
+  const monitorService = new MonitorService({
+    getProxy,
+    getProxyHealth: () => ({
+      proxy: getProxy(),
+      reach: lastReach,
+      egress: ipInfo.state,
+      gemini: geminiState,
+      patch: guard.check(),
+      pendingRestart: isPendingRestart(),
+    }),
+    t: tr,
+    log,
+  });
+  context.subscriptions.push({ dispose: () => monitorService.dispose() });
 
   const isPendingRestart = () => {
     if (sessionPendingRestart) return true;
@@ -141,8 +158,9 @@ function activate(context) {
     sidebar?.render(finalModel);
     if (enabled) statusBar.render(finalModel);
     else statusBar.hide();
-    // 底部日志窗口的环境条（代理 / 出口 IP / Gemini）随状态刷新
+    // 底部日志窗口的环境条与监控页的代理健康卡随状态刷新
     logView?.updateEnv();
+    monitorService.notifyProxyHealthChanged();
   };
 
   /** 状态栏悬浮提示「一键补齐」：把缺少的后端进程写入 target_processes（写前自动备份），提示重启生效 */
@@ -260,6 +278,7 @@ function activate(context) {
       sidebar?.relocalize();
       logView?.relocalize();
       ConfigPanel.relocalizeIfOpen();
+      MonitorPanel.relocalizeIfOpen();
       return;
     }
     await cfg.update("language", next, vscode.ConfigurationTarget.Global);
@@ -318,6 +337,19 @@ function activate(context) {
   const openSettings = () => ConfigPanel.show(panelDeps());
 
   const openLogsWindow = () => logView?.reveal();
+
+  /** 打开会话监控单例标签页（与侧栏摘要入口及命令面板共用） */
+  const openMonitor = (/** @type {{ hostSource?: string, sessionId?: string } | undefined} */ opts) => MonitorPanel.show({
+    vscode,
+    extensionUri: context.extensionUri,
+    monitorService,
+    openSettings,
+    openLogsWindow,
+    pickLanguage,
+    t: tr,
+    lang: currentLang,
+    version: extVersion,
+  }, opts);
 
   /** 外部编辑器 ACP 代理向导：命令面板、侧栏按钮与启动提示共用同一套依赖 */
   const acpDeps = () => ({ vscode, context, guard, t: tr, log });
@@ -417,6 +449,7 @@ function activate(context) {
 
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
   const sidebarActions = {
+    openMonitor: () => openMonitor(),
     openSettings,
     scanProxy: () => ConfigPanel.show(panelDeps(), { intent: "scan" }),
     testProxy: runTestProxy,
@@ -426,6 +459,7 @@ function activate(context) {
     openLogWindow: openLogsWindow,
     refreshIp: () => ipInfo.get({ force: true }),
     checkGemini: () => runGeminiCheck(false),
+    refreshAnnouncement: () => monitorService.fetchAnnouncement({ manual: true }),
     checkUpdate: () => updater.check({ manual: true }),
     applyUpdate: () => updater.downloadAndInstall(),
     updateClick,
@@ -443,6 +477,8 @@ function activate(context) {
       geminiIntervalSeconds: Number(cfg.get("gemini.intervalSeconds", 300)),
       egressIntervalSeconds: Number(cfg.get("egress.refreshIntervalSeconds", 1800)),
       statusProbeSeconds: Number(cfg.get("statusBar.probeIntervalSeconds", 60)),
+      monitorPollSeconds: Number(cfg.get("monitor.pollIntervalSeconds", 5)),
+      announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
       languagePref: cfg.get("language", "auto"),
     };
@@ -453,6 +489,7 @@ function activate(context) {
     vscode,
     extensionUri: context.extensionUri,
     logService,
+    monitorService,
     t: tr,
     lang: currentLang,
     version: extVersion,
@@ -483,6 +520,7 @@ function activate(context) {
 
   // ---- 命令 ----
   context.subscriptions.push(
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.openMonitor`, openMonitor),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.openSettings`, openSettings),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.scanProxy`, () => ConfigPanel.show(panelDeps(), { intent: "scan" })),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.restartIde`, restart),
@@ -505,6 +543,7 @@ function activate(context) {
       if (e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
         t = I18n.createT(currentLang());
         ConfigPanel.relocalizeIfOpen();
+        MonitorPanel.relocalizeIfOpen();
         sidebar?.relocalize();
         logView?.relocalize();
         void refresh(true);
@@ -536,6 +575,11 @@ function activate(context) {
     egressTimer = s.egressIntervalSeconds > 0 ? setInterval(() => void ipInfo.get({ force: true }), Math.max(60, s.egressIntervalSeconds) * 1000) : undefined;
     // Gemini：默认 5 分钟，最小 60 秒；0 表示关闭定时检测（仍可手动）
     geminiTimer = s.geminiIntervalSeconds > 0 ? setInterval(() => void runGeminiCheck(), Math.max(60, s.geminiIntervalSeconds) * 1000) : undefined;
+    // 会话监控与公开重置公告轮询由 MonitorService 统一调度（面板隐藏时自动暂停会话轮询）
+    monitorService.configureTimers({
+      pollSeconds: s.monitorPollSeconds,
+      announcementSeconds: s.announcementIntervalSeconds,
+    });
     for (const timer of [statusTimer, egressTimer, geminiTimer]) {
       if (timer && typeof timer.unref === "function") timer.unref();
     }
@@ -604,6 +648,8 @@ function activate(context) {
   const startupTimers = [
     setTimeout(() => void ipInfo.get(), 2500),
     setTimeout(() => void runGeminiCheck(), 4000),
+    // 公开重置公告：避开启动高峰，静默拉取并建立基线或同步最新公告
+    setTimeout(() => void monitorService.fetchAnnouncement({ manual: false }), 7500),
     // 外部编辑器 ACP 检测放在最后：只读配置文件 + 有界目录扫描，发现未走代理的 Agent 时提示一次
     setTimeout(() => void maybeHintAcp({
       ...acpDeps(),

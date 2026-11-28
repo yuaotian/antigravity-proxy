@@ -1,0 +1,208 @@
+// 桌面 MCP App 协议、能力协商、空参降级、CSP 无内联样式与 IDE 单例面板单测（覆盖 H1 / H2 / M1）
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const DesktopServer = require("../../desktop-plugin/server.js");
+const { buildDesktopAppHtml, MAX_MCP_APP_HTML_BYTES } = require("../../desktop-plugin/ui-builder.js");
+const { MonitorService } = require("../lib/monitorService.js");
+const { MonitorPanel } = require("../lib/monitorPanel.js");
+const { SessionReader } = require("../../shared/session-reader.js");
+
+function makeTmpDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("H1 桌面 MCP App：能力协商、aux_pane/global 声明、单文件资源加载与空参 {} 降级未关联态", async () => {
+  const stateDir = makeTmpDir("agp-desktop-mcp-");
+  try {
+    const syntheticProvider = {
+      listCandidates: () => [
+        { hostSource: "desktop", sessionId: "desk-1", displayName: "桌面会话 A", status: "active", sampledAt: 1732780800000 },
+      ],
+      readSnapshot: (h, s) => (h === "desktop" && s === "desk-1"
+        ? { hostSource: "desktop", sessionId: "desk-1", displayName: "桌面会话 A", status: "active", sampledAt: 1732780800000, cacheIncludedInInput: false, totals: { inputTokens: 640, outputTokens: 160, cacheReadTokens: 1920 } }
+        : null),
+    };
+    const server = DesktopServer.createDesktopMcpServer({
+      stateDir,
+      sessionReader: new SessionReader({ syntheticProvider }),
+      proxyInfoProvider: () => ({ configPath: "", proxy: { type: "socks5", host: "127.0.0.1", port: 7890 }, proxySummary: "socks5://127.0.0.1:7890", recentLogs: [] }),
+    });
+
+    // 1) MCP initialize 能力协商
+    const initRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {
+          extensions: {
+            "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+            "com.google.antigravity/ui": { entrypoints: ["aux_pane", "global"] },
+          },
+        },
+      },
+    });
+    assert.equal(initRes.result.protocolVersion, "2025-11-25");
+    assert.ok(initRes.result.capabilities.resources);
+    assert.ok(initRes.result.capabilities.tools);
+    assert.equal(server.getClientState().supportsUi, true);
+    assert.deepEqual(server.getClientState().entrypoints, ["aux_pane", "global"]);
+
+    // 2) tools/list 校验 aux_pane + global + app-only visibility
+    const toolsRes = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const openTool = toolsRes.result.tools.find((t) => t.name === "open_session_monitor");
+    assert.ok(openTool);
+    assert.equal(openTool._meta.ui.resourceUri, DesktopServer.APP_RESOURCE_URI);
+    const eps = openTool._meta["com.google.antigravity/ui"].entrypoints.map((e) => e.type);
+    assert.deepEqual(eps, ["aux_pane", "global"]);
+    const snapTool = toolsRes.result.tools.find((t) => t.name === "monitor_get_snapshot");
+    assert.deepEqual(snapTool._meta.ui.visibility, ["app"]);
+
+    // 3) resources/read 校验单文件 HTML 资源（MIME 正确、体积合规、无 .tmp/ 与远程字体依赖）
+    const resRead = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "resources/read",
+      params: { uri: DesktopServer.APP_RESOURCE_URI },
+    });
+    const content = resRead.result.contents[0];
+    assert.equal(content.mimeType, DesktopServer.APP_MIME_TYPE);
+    assert.ok(content.text.length > 2000 && Buffer.byteLength(content.text, "utf8") < MAX_MCP_APP_HTML_BYTES);
+    assert.equal(content.text.includes(".tmp"), false, "正式构建绝不得引用 .tmp/");
+    assert.equal(/https?:\/\/fonts\.googleapis\.com|cdn\.tailwindcss\.com/i.test(content.text), false, "不得依赖远程字体或 CDN");
+
+    // 4) 手动从菜单打开（入参 {}）→ 必须降级到 unbound 未关联态，不猜第一条
+    const openEmpty = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "open_session_monitor", arguments: {} },
+    });
+    assert.equal(openEmpty.result.structuredContent.monitor.bindState, "unbound");
+    assert.equal(openEmpty.result.structuredContent.monitor.snapshot, null);
+    assert.equal(openEmpty.result.structuredContent.monitor.candidates.length, 1);
+
+    // 5) 显式绑定会话 → 返回对应快照
+    const boundRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "monitor_get_snapshot", arguments: { hostSource: "desktop", sessionId: "desk-1", visible: true } },
+    });
+    assert.equal(boundRes.result.structuredContent.monitor.bindState, "bound");
+    assert.equal(boundRes.result.structuredContent.monitor.snapshot.totals.inputTokens, 640);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("H1/H2 静态 CSP 守卫：IDE 前端脚本与模板绝不使用 style 属性或内联脚本，不依赖 .tmp/", () => {
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\r\n]*/g, "$1");
+  const ideFiles = [
+    path.join(__dirname, "../media/monitor.js"),
+    path.join(__dirname, "../media/celebration.js"),
+    path.join(__dirname, "../media/sidebar.js"),
+    path.join(__dirname, "../lib/monitorPanel.js"),
+    path.join(__dirname, "../lib/monitorService.js"),
+  ];
+  for (const file of ideFiles) {
+    const code = stripComments(fs.readFileSync(file, "utf8"));
+    assert.equal(/style\s*=\s*["']/.test(code), false, `${path.basename(file)} 代码不得出现内联 style="" 属性`);
+    assert.equal(/\.setAttribute\(\s*["']style["']/.test(code), false, `${path.basename(file)} 代码不得通过 setAttribute 设置 style`);
+    assert.equal(/\.style\./.test(code), false, `${path.basename(file)} 代码不得直接写内联 .style 属性`);
+    assert.equal(/\.tmp[\\/]/.test(code), false, `${path.basename(file)} 代码不得引用 .tmp/`);
+  }
+
+  // 桌面单文件 HTML 同样不得包含 HTML 标签内联 style="" 属性或 .tmp 引用
+  const html = buildDesktopAppHtml();
+  assert.equal(/<[a-z][^>]*\sstyle\s*=/i.test(html), false, "桌面 MCP App HTML 标签不得包含内联 style 属性");
+  assert.equal(/\.tmp[\\/]/.test(stripComments(html)), false, "桌面 MCP App HTML 代码不得引用 .tmp/");
+});
+
+test("P1 IDE MonitorPanel 单例复用与首帧 CSP/data-lang 注入", () => {
+  const stateDir = makeTmpDir("agp-ide-panel-");
+  try {
+    let createdCount = 0;
+    let revealedCount = 0;
+    let disposedCb = () => {};
+    let msgCb = () => {};
+    const posted = [];
+    const fakeWebview = {
+      cspSource: "vscode-webview://test",
+      html: "",
+      asWebviewUri: (u) => ({ toString: () => `https://file+.vscode-resource.vscode-cdn.net/${u.parts.join("/")}` }),
+      postMessage: (m) => { posted.push(m); return Promise.resolve(true); },
+      onDidReceiveMessage: (cb) => { msgCb = cb; return { dispose: () => {} }; },
+    };
+    const fakePanel = {
+      title: "",
+      visible: true,
+      iconPath: null,
+      webview: fakeWebview,
+      reveal: () => { revealedCount += 1; },
+      onDidChangeViewState: () => ({ dispose: () => {} }),
+      onDidDispose: (cb) => { disposedCb = cb; return { dispose: () => {} }; },
+    };
+    const fakeVscode = {
+      ViewColumn: { Active: 1 },
+      Uri: {
+        joinPath: (base, ...more) => ({ parts: [...(base.parts || ["ext"]), ...more] }),
+        parse: (s) => ({ toString: () => s }),
+      },
+      window: {
+        createWebviewPanel: () => { createdCount += 1; return fakePanel; },
+      },
+      env: {
+        openExternal: () => Promise.resolve(true),
+        clipboard: { writeText: () => Promise.resolve() },
+      },
+    };
+
+    const svc = new MonitorService({
+      stateDir,
+      sessionReader: new SessionReader({ syntheticProvider: { listCandidates: () => [], readSnapshot: () => null } }),
+      getProxy: () => null,
+      getProxyHealth: () => ({ proxy: null, reach: null, egress: null, gemini: null }),
+      t: (k) => k,
+      log: () => {},
+    });
+    const deps = {
+      vscode: /** @type {any} */ (fakeVscode),
+      extensionUri: /** @type {any} */ ({ parts: ["ext"] }),
+      monitorService: svc,
+      openSettings: () => {},
+      openLogsWindow: () => {},
+      pickLanguage: () => Promise.resolve(),
+      t: (k) => k,
+      lang: () => "zh-cn",
+      version: "2.6.7",
+    };
+
+    MonitorPanel.show(deps);
+    MonitorPanel.show(deps);
+    assert.equal(createdCount, 1, "命令面板与侧栏再次打开必须复用同一个单例标签页");
+    assert.equal(revealedCount, 1);
+    assert.match(fakeWebview.html, /default-src 'none'/);
+    assert.match(fakeWebview.html, /data-lang="zh-cn"/);
+    assert.match(fakeWebview.html, /monitor\.js/);
+    assert.match(fakeWebview.html, /celebration\.js/);
+
+    // 前端 ready 后收到 init 快照，且空会话时不混入假数据
+    msgCb({ type: "ready" });
+    const initMsg = posted.find((m) => m.type === "init");
+    assert.ok(initMsg);
+    assert.equal(initMsg.monitor.bindState, "unbound");
+    assert.equal(initMsg.monitor.snapshot, null);
+
+    disposedCb();
+    svc.dispose();
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

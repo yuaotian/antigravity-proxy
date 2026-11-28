@@ -13,7 +13,12 @@
   --warn: var(--vscode-editorWarning-foreground, #cca700);
   --err: var(--vscode-errorForeground, #f48771);
   --hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.12));
-  --radius: 4px;
+  --radius: 6px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
 * { box-sizing: border-box; }

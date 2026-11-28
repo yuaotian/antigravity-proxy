@@ -12,7 +12,7 @@
   --s5: 20px;
   --s6: 24px;
   --s8: 32px;
-  --radius: 4px;
+  --radius: 6px;
   --toc-width: 168px;
   --drawer-width: min(44vw, 520px);
   --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.2)));
@@ -68,8 +68,8 @@ body {
 }
 
 :focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
 a {
@@ -1237,8 +1237,8 @@ body.vscode-high-contrast .rule {
 }
 
 .scan-chip:focus-visible {
-  outline: 1px solid var(--vscode-focusBorder);
-  outline-offset: 1px;
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
 }
 
 .scan-chip.current {

@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 #  Antigravity-Proxy 编译脚本
 #  PowerShell Build Script for Windows
 # ============================================================
@@ -805,8 +805,14 @@ if (Test-Path $extSrc) {
         Copy-Item -LiteralPath $_.FullName -Destination $extRoot -Force
     }
 
-    # 2) 共享配置核心：Webview 与 Host 共用 media/config-core.js（唯一源文件 resources/shared/config-core.js）
+    # 2) 共享配置核心与监控共享模块：严禁依赖 .tmp/，全部来自 resources/shared/
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\config-core.js") -Destination (Join-Path $extRoot "media\config-core.js") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\monitor-core.js") -Destination (Join-Path $extRoot "media\monitor-core.js") -Force
+    $extSharedDir = Join-Path $extRoot "lib\shared"
+    New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js")) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
+    }
 
     # 3) 补丁守护载荷：与本次构建同版本的 version.dll + 默认 config.json
     $payloadDir = Join-Path $extRoot "payload"
@@ -934,6 +940,48 @@ Antigravity-Proxy 的 IDE 配套插件：
     Write-Success "IDE 配置插件已打包: output\ide\antigravity-proxy.vsix (v$extVersion, $vsixSizeKb KB)"
 } else {
     Write-Warning "IDE 插件源码不存在，跳过 VSIX 打包: $extSrc"
+}
+
+# ============================================================
+# 步骤 10.7: 打包桌面客户端 MCP App 插件 (antigravity-proxy-monitor)
+# ============================================================
+# 不触碰客户端安装目录与 ~/.gemini/config/plugins；产物输出至 output\desktop-plugin\，完全自包含且零 .tmp/ 依赖。
+$desktopPluginSrc = Join-Path $PSScriptRoot "resources\desktop-plugin"
+if (Test-Path $desktopPluginSrc) {
+    Write-Step "整理桌面客户端 MCP App 插件..."
+    $desktopPluginOut = Join-Path $OutputDir "desktop-plugin"
+    if (Test-Path -LiteralPath $desktopPluginOut) { Remove-Item -LiteralPath $desktopPluginOut -Recurse -Force }
+    New-Item -ItemType Directory -Path $desktopPluginOut -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "plugin.json") -Destination $desktopPluginOut -Force
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "mcp_config.json") -Destination $desktopPluginOut -Force
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "server.js") -Destination $desktopPluginOut -Force
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "ui-builder.js") -Destination $desktopPluginOut -Force
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "desktop-bridge.js") -Destination $desktopPluginOut -Force
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "assets") -Destination $desktopPluginOut -Recurse -Force
+
+    # 同步插件版本号
+    $utf8NoBomDesktop = New-Object System.Text.UTF8Encoding($false)
+    $dpJsonPath = Join-Path $desktopPluginOut "plugin.json"
+    $dpJsonText = [IO.File]::ReadAllText($dpJsonPath, $utf8NoBomDesktop)
+    $dpVersion = if ($Version -match '^\d+\.\d+$') { "$Version.0" } else { $Version }
+    $dpJsonText = [regex]::Replace($dpJsonText, '"version":\s*"[^"]*"', ('"version": "' + $dpVersion + '"'), 1)
+    [IO.File]::WriteAllText($dpJsonPath, $dpJsonText, $utf8NoBomDesktop)
+
+    # 复制共享后端模块与前端静态资源
+    $dpSharedDir = Join-Path $desktopPluginOut "shared"
+    $dpMediaDir = Join-Path $desktopPluginOut "media"
+    New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js")) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
+    }
+    foreach ($hf in @("httpClient.js", "tunnel.js")) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\lib\$hf") -Destination (Join-Path $dpSharedDir $hf) -Force
+    }
+    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor.js")) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
+    }
+    Write-Success "桌面客户端 MCP App 插件已生成: output\desktop-plugin (v$dpVersion)"
 }
 
 # ============================================================

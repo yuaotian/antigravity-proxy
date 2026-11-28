@@ -83,6 +83,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "antigravityProxy.openMonitor",
+          "when": "view == antigravityProxy.sidebar",
+          "group": "navigation@0"
+        },
+        {
           "command": "antigravityProxy.openSettings",
           "when": "view == antigravityProxy.sidebar",
           "group": "navigation@1"
@@ -105,6 +110,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "antigravityProxy.openMonitor",
+        "title": "%command.openMonitor%",
+        "category": "Antigravity Proxy",
+        "icon": "$(pulse)"
+      },
       {
         "command": "antigravityProxy.openSettings",
         "title": "%command.openSettings%",
@@ -244,6 +255,18 @@
           "default": 300,
           "minimum": 0,
           "description": "%config.geminiInterval%"
+        },
+        "antigravityProxy.monitor.pollIntervalSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "description": "%config.monitorPollInterval%"
+        },
+        "antigravityProxy.monitor.announcementIntervalSeconds": {
+          "type": "number",
+          "default": 900,
+          "minimum": 0,
+          "description": "%config.announcementInterval%"
         },
         "antigravityProxy.update.enabled": {
           "type": "boolean",

@@ -9,13 +9,16 @@
  * - WebviewView 仍是 IDE 原生视图：view/title 菜单、拖动、快捷键与主题变量都保持不变。
  *
  * 消息协议（webview → host）：
- *   ready | action{action} | copy{text}
+ *   ready | action{action} | copy{text} | openAnnouncementLink{url} | markAnnouncementRead{claimKey}
  * 消息协议（host → webview）：
- *   init{lang, model, logs, settings} | model{model} | lang{lang}
- *   logsAppend{lines} | logsReset{snapshot} | toast{kind, text}
+ *   init{lang, model, logs, settings, monitorSummary, announcement} | model{model} | lang{lang}
+ *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | toast{kind, text}
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
+const { AnnouncementCore } = require("./monitorShared");
+
+const SIDEBAR_SURFACE_ID = "ide-sidebar";
 
 class ProxySidebarProvider {
   /**
@@ -23,6 +26,7 @@ class ProxySidebarProvider {
    *   vscode: typeof import("vscode"),
    *   extensionUri: import("vscode").Uri,
    *   logService: import("./logService").LogService,
+   *   monitorService?: import("./monitorService").MonitorService,
    *   t: (key: string, params?: Record<string, any>) => string,
    *   lang: () => string,
    *   version: string,
@@ -43,13 +47,40 @@ class ProxySidebarProvider {
       else if (event.type === "file") this.post({ type: "logsFile", file: event.file });
       else this.post({ type: "logsReset", snapshot: event.snapshot });
     });
+    // 监控摘要与公开公告走独立订阅通道，不与 logsAppend / logsReset 混用
+    this.unsubscribeMonitor = deps.monitorService
+      ? deps.monitorService.subscribe((event) => {
+          if (!this.view || !event) return;
+          if (event.type === "sessions") {
+            this.post({ type: "monitorSummary", summary: this.buildMonitorSummary() });
+          } else if (event.type === "announcement") {
+            const celebration = event.celebration && event.celebration.targetSurfaceId === SIDEBAR_SURFACE_ID
+              ? { effectId: event.celebration.effectId, claimKey: event.celebration.claimKey }
+              : null;
+            this.post({ type: "announcement", announcement: event.announcement, celebration });
+          }
+        })
+      : () => {};
+  }
+
+  /** 构建窄侧栏所需的轻量会话摘要（不猜当前窗口，只汇总候选数与最近可用提示） */
+  buildMonitorSummary() {
+    const svc = this.deps.monitorService;
+    if (!svc) return { candidateCount: 0, activeCount: 0, latestCandidate: null };
+    const list = Array.isArray(svc.candidates) ? svc.candidates : [];
+    const activeCount = list.filter((c) => c && c.status === "active").length;
+    return {
+      candidateCount: list.length,
+      activeCount,
+      latestCandidate: list[0] || null,
+    };
   }
 
   /**
    * @param {import("vscode").WebviewView} webviewView
    */
   resolveWebviewView(webviewView) {
-    const { vscode, extensionUri } = this.deps;
+    const { vscode, extensionUri, monitorService } = this.deps;
     this.view = webviewView;
     const mediaUri = vscode.Uri.joinPath(extensionUri, "media");
     webviewView.webview.options = {
@@ -67,12 +98,18 @@ class ProxySidebarProvider {
         version: this.deps.version,
       },
       styles: ["codicons/codicon.css", "sidebar.css"],
-      scripts: ["i18n.js", "sidebar.js"],
+      scripts: ["i18n.js", "celebration.js", "sidebar.js"],
       bodyClass: "sidebar-body",
     });
     const sub = webviewView.webview.onDidReceiveMessage((msg) => void this.onMessage(msg));
+    const visSub = webviewView.onDidChangeVisibility(() => {
+      monitorService?.setSurfaceVisible(SIDEBAR_SURFACE_ID, Boolean(webviewView.visible));
+    });
+    monitorService?.setSurfaceVisible(SIDEBAR_SURFACE_ID, Boolean(webviewView.visible));
     webviewView.onDidDispose(() => {
+      monitorService?.setSurfaceVisible(SIDEBAR_SURFACE_ID, false);
       sub.dispose();
+      visSub.dispose();
       this.view = null;
     });
   }
@@ -92,12 +129,16 @@ class ProxySidebarProvider {
   }
 
   postInit() {
+    const svc = this.deps.monitorService;
+    if (svc) svc.refreshSessions();
     this.post({
       type: "init",
       lang: this.deps.lang(),
       model: this.model,
       logs: this.deps.logService.snapshot(),
       settings: this.deps.getSettings(),
+      monitorSummary: this.buildMonitorSummary(),
+      announcement: svc ? svc.getAnnouncementViewModel() : null,
     });
   }
 
@@ -124,6 +165,19 @@ class ProxySidebarProvider {
       this.toast("info", this.deps.t("host.copied"));
       return;
     }
+    if (type === "markAnnouncementRead") {
+      this.deps.monitorService?.markAnnouncementRead(String(msg.claimKey || ""));
+      return;
+    }
+    if (type === "openAnnouncementLink") {
+      const safeUrl = AnnouncementCore.validateHttpsUrl(msg.url);
+      if (!safeUrl) {
+        this.toast("warn", this.deps.t("ann.invalidLink"));
+        return;
+      }
+      await this.vscode.env.openExternal(this.vscode.Uri.parse(safeUrl));
+      return;
+    }
     if (type === "action") {
       const name = String(msg.action || "");
       const fn = this.deps.actions[name];
@@ -138,6 +192,7 @@ class ProxySidebarProvider {
 
   dispose() {
     this.unsubscribeLogs();
+    this.unsubscribeMonitor();
     this.view = null;
   }
 }
