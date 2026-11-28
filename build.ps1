@@ -810,7 +810,9 @@ if (Test-Path $extSrc) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\monitor-core.js") -Destination (Join-Path $extRoot "media\monitor-core.js") -Force
     $extSharedDir = Join-Path $extRoot "lib\shared"
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
-    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js")) {
+    # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $extSharedDir -Recurse -Force
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "link-pref.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
     }
 
@@ -972,7 +974,7 @@ if (Test-Path $desktopPluginSrc) {
     $dpMediaDir = Join-Path $desktopPluginOut "media"
     New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
     New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
-    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js")) {
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "link-pref.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
     foreach ($hf in @("httpClient.js", "tunnel.js")) {
@@ -981,7 +983,43 @@ if (Test-Path $desktopPluginSrc) {
     foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
+    # 界面翻译 Sidecar（由客户端托管生命周期）与词典目录
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "sidecars") -Destination $desktopPluginOut -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $dpSharedDir -Recurse -Force
     Write-Success "桌面客户端 MCP App 插件已生成: output\desktop-plugin (v$dpVersion)"
+}
+
+# ============================================================
+# 步骤 10.8: 将桌面插件包并入 VSIX 载荷 (payload/desktop-plugin)
+# ============================================================
+# N-01：IDE 插件发现桌面客户端缺少桌面插件时，用户确认后据此安装（优先 agy plugin install，无 agy 时只补缺复制）。
+# 仅单向包含（VSIX 内含桌面插件）；桌面插件侧不再内置 VSIX，避免互相包含造成无限嵌套。
+if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -and (Test-Path -LiteralPath $desktopPluginOut) -and (Test-Path -LiteralPath $vsixPath)) {
+    Write-Step "将桌面插件并入 VSIX 载荷 (payload/desktop-plugin)..."
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $dpRootFull = (Resolve-Path -LiteralPath $desktopPluginOut).Path.TrimEnd('\') + '\'
+    $zipUpd = [System.IO.Compression.ZipFile]::Open($vsixPath, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        foreach ($dpFile in (Get-ChildItem -LiteralPath $desktopPluginOut -Recurse -File)) {
+            $dpEntry = "extension/payload/desktop-plugin/" + $dpFile.FullName.Substring($dpRootFull.Length).Replace('\', '/')
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zipUpd, $dpFile.FullName, $dpEntry, [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally {
+        $zipUpd.Dispose()
+    }
+    $zipChk = [System.IO.Compression.ZipFile]::OpenRead($vsixPath)
+    try {
+        $vsixEntries = @($zipChk.Entries | ForEach-Object { $_.FullName })
+    } finally {
+        $zipChk.Dispose()
+    }
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
+        if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
+    }
+    if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }
+    $vsixSizeKb = [math]::Round((Get-Item $vsixPath).Length / 1KB, 1)
+    Write-Success "桌面插件已并入 VSIX 载荷（共 $($vsixEntries.Count) 个条目, $vsixSizeKb KB）"
 }
 
 # ============================================================

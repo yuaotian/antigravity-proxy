@@ -37,6 +37,11 @@ const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
 const { prepareAgyLaunch, openAgyTerminal } = require("./lib/agyTerminal");
+const { detectDesktopPlugin, installDesktopPlugin } = require("./lib/desktopPluginDeploy");
+const { launchClient, userDataDir: desktopUserDataDir } = require("./lib/desktopLauncher");
+const { createI18nHost } = require("./lib/desktopI18nHost");
+const { previewShortcuts, enableShortcuts, restoreShortcuts } = require("./lib/desktopShortcutManager");
+const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidecarConfig");
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 
@@ -59,7 +64,7 @@ function activate(context) {
   if (!info.supported) {
     // 非 Windows：代理补丁为 version.dll 劫持方案，不适用；命令给出明确说明而不是静默失败
     const unsupported = () => vscode.window.showInformationMessage(tr("ext.unsupported"));
-    for (const id of ["openSettings", "openMonitor", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal"]) {
+    for (const id of ["openSettings", "openMonitor", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal", "launchDesktopI18n", "stopDesktopI18n", "enableDesktopShortcuts", "restoreDesktopShortcuts"]) {
       context.subscriptions.push(vscode.commands.registerCommand(`${CONFIG_SECTION}.${id}`, unsupported));
     }
     return;
@@ -435,6 +440,227 @@ function activate(context) {
     }
   };
 
+  // ---- N-01：桌面客户端已安装但缺少桌面 MCP 插件时，用户确认后补齐（只补缺、不覆盖，不结束进程） ----
+  const PLUGIN_NEVER_ASK_KEY = "antigravityProxy.client.pluginNeverAsk";
+  let pluginChecking = false;
+  /** 本会话已提示过或已确认安装：避免每 10 分钟重复提示，也避免反复启动 agy 查询 */
+  let pluginSettled = false;
+  /** 桌面插件包来自 VSIX 载荷（由 build.ps1 装配为 payload/desktop-plugin） */
+  const desktopPluginSrc = () => vscode.Uri.joinPath(context.extensionUri, "payload", "desktop-plugin").fsPath;
+
+  /**
+   * 检测桌面客户端是否缺少桌面 MCP 插件，缺失时弹窗确认后安装。
+   * manual=true：命令触发，总是给出结果反馈；manual=false：启动/定时触发，尊重设置与“不再提示”，每个会话最多提示一次。
+   * @param {boolean} [manual]
+   */
+  const runDesktopPluginCheck = async (manual = false) => {
+    if (pluginChecking) return;
+    if (!manual) {
+      if (pluginSettled) return;
+      if (!vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) return;
+      if (context.globalState.get(PLUGIN_NEVER_ASK_KEY)) return;
+    }
+    pluginChecking = true;
+    try {
+      if (findClientDirs({ ideInstallDir: info.installDir }).length === 0) {
+        if (manual) void vscode.window.showInformationMessage(tr("client.notFound"));
+        return;
+      }
+      const state = await detectDesktopPlugin();
+      if (state.installed) {
+        pluginSettled = true;
+        if (manual) void vscode.window.showInformationMessage(tr("client.pluginInstalled"));
+        return;
+      }
+      if (!manual) pluginSettled = true;
+      log("warn", "桌面客户端未安装桌面 MCP 插件，等待用户确认安装");
+      const pick = await vscode.window.showWarningMessage(
+        tr("client.pluginMissing"),
+        tr("client.installPlugin"),
+        tr("common.later"),
+        tr("client.neverAsk"),
+      );
+      if (pick === tr("client.neverAsk")) {
+        await context.globalState.update(PLUGIN_NEVER_ASK_KEY, true);
+        return;
+      }
+      if (pick !== tr("client.installPlugin")) return;
+      const r = await installDesktopPlugin({ srcDir: desktopPluginSrc() });
+      if (r.ok) {
+        pluginSettled = true;
+        log("info", `桌面 MCP 插件已安装（${r.method}）`);
+        void vscode.window.showInformationMessage(tr("client.pluginDeployed", { method: r.method }));
+      } else {
+        const detail = r.error ? `（${r.error}）` : "";
+        log("warn", `桌面 MCP 插件安装失败：${r.reason}${detail}`);
+        void vscode.window.showErrorMessage(r.reason === "noSource" ? tr("client.pluginNoSource") : tr("client.pluginFailed", { error: r.error || r.reason }));
+      }
+    } catch (e) {
+      log("warn", `桌面 MCP 插件检测失败：${/** @type {Error} */ (e).message || String(e)}`);
+    } finally {
+      pluginChecking = false;
+    }
+  };
+
+  // ---- 桌面界面翻译（中/俄）：带调试端口启动桌面客户端，守护经 CDP 注入词典翻译（不改 app.asar、不结束进程） ----
+  const I18N_LANG_KEY = "antigravityProxy.client.i18nLang";
+  const i18nHost = createI18nHost({
+    userDataDir: desktopUserDataDir(),
+    persistPref: true,
+    collect: () => Boolean(vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.i18nCollect", false)),
+    log,
+  });
+  context.subscriptions.push({ dispose: () => void i18nHost.stop() });
+  const i18nLangLabel = (/** @type {string} */ l) => (l === "ru" ? tr("client.i18nLangRu") : tr("client.i18nLangZh"));
+
+  /** 选择翻译语言：显式参数优先；侧栏按钮在界面语言为中/俄时直接沿用，其余情况弹出选择 */
+  const pickI18nLang = async (/** @type {string | undefined} */ explicit, /** @type {boolean} */ forcePick) => {
+    if (explicit === "zh-cn" || explicit === "ru") return explicit;
+    const cur = currentLang();
+    if (!forcePick && (cur === "zh-cn" || cur === "ru")) return cur;
+    const pick = await vscode.window.showQuickPick(
+      [{ label: tr("client.i18nLangZh"), lang: "zh-cn" }, { label: tr("client.i18nLangRu"), lang: "ru" }],
+      { title: tr("client.i18nPickTitle") },
+    );
+    return pick ? pick.lang : "";
+  };
+
+  /**
+   * 以中/俄文界面启动桌面客户端：客户端已在运行时不启动第二个实例；
+   * 若它已带调试端口（例如经快捷方式启动）则直接附加注入，否则提示用户先完全退出。
+   * @param {string} [explicitLang]
+   * @param {boolean} [forcePick]
+   */
+  const launchDesktopI18n = async (explicitLang, forcePick = false) => {
+    try {
+      const dirs = findClientDirs({ ideInstallDir: info.installDir });
+      if (dirs.length === 0) {
+        void vscode.window.showInformationMessage(tr("client.notFound"));
+        return;
+      }
+      const lang = await pickI18nLang(explicitLang, forcePick);
+      if (!lang) return;
+      const label = i18nLangLabel(lang);
+      const r = await launchClient({ clientDir: dirs[0] });
+      if (r.ok) {
+        await context.globalState.update(I18N_LANG_KEY, lang);
+        await i18nHost.setLang(lang);
+        log("info", `已启动桌面客户端并开启 ${lang} 界面翻译（pid=${r.pid}）`);
+        void vscode.window.showInformationMessage(tr("client.i18nLaunched", { lang: label }));
+        return;
+      }
+      if (r.reason === "running") {
+        if (i18nHost.hasDebugPort()) {
+          await context.globalState.update(I18N_LANG_KEY, lang);
+          await i18nHost.setLang(lang);
+          void vscode.window.showInformationMessage(tr("client.i18nAttaching", { lang: label }));
+        } else {
+          void vscode.window.showWarningMessage(tr("client.i18nRunningNoPort"));
+        }
+        return;
+      }
+      log("warn", `桌面客户端启动失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+      void vscode.window.showErrorMessage(tr("client.i18nLaunchFailed", { error: r.error || r.reason }));
+    } catch (e) {
+      log("warn", `界面翻译启动异常：${/** @type {Error} */ (e).message || String(e)}`);
+    }
+  };
+
+  /** 停止翻译守护并把页面还原为英文，同时清除“自动附加”偏好 */
+  const stopDesktopI18n = async () => {
+    await i18nHost.setLang("off");
+    await context.globalState.update(I18N_LANG_KEY, "off");
+    void vscode.window.showInformationMessage(tr("client.i18nStopped"));
+  };
+
+  // ---- 桌面快捷方式：追加调试端口参数，使直接点击快捷方式也能被翻译守护附加；写入前列清单并经用户确认，可一键恢复 ----
+  const shortcutName = (/** @type {string} */ p) => String(p).split(/[\\/]/).pop() || String(p);
+
+  /** 桌面插件已安装时，经确认后启用其界面翻译 Sidecar（只合并 config.json 中本插件的一项，修改前备份）；未安装则提示先安装 */
+  const ensureI18nSidecar = async () => {
+    if (isSidecarEnabled()) return;
+    const state = await detectDesktopPlugin();
+    if (!state.installed) {
+      void vscode.window.showInformationMessage(tr("client.sidecarNeedPlugin"));
+      return;
+    }
+    const apply = tr("client.sidecarApply");
+    const pick = await vscode.window.showWarningMessage(tr("client.sidecarConfirm"), { modal: true }, apply);
+    if (pick !== apply) return;
+    const r = enableSidecar();
+    if (r.ok) {
+      log("info", "已启用桌面界面翻译 Sidecar");
+      void vscode.window.showInformationMessage(tr("client.sidecarEnabled"));
+    } else {
+      log("warn", `启用 Sidecar 失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+      void vscode.window.showErrorMessage(tr("client.sidecarFailed", { error: r.error || r.reason }));
+    }
+  };
+
+  /** 选语言 → 预览将改写的快捷方式 → 用户确认 → 写入（桌面缺快捷方式时一并生成）→ 启动翻译守护 */
+  const enableDesktopShortcuts = async () => {
+    try {
+      const dirs = findClientDirs({ ideInstallDir: info.installDir });
+      if (dirs.length === 0) {
+        void vscode.window.showInformationMessage(tr("client.notFound"));
+        return;
+      }
+      const clientDir = dirs[0];
+      const p = await previewShortcuts({ clientDir });
+      if (!p.ok) {
+        void vscode.window.showErrorMessage(tr("client.shortcutFailed", { error: p.error || p.reason }));
+        return;
+      }
+      const lang = await pickI18nLang(undefined, false);
+      if (!lang) return;
+      if (p.toPatch.length > 0 || p.needCreate) {
+        const list = p.toPatch.map((i) => shortcutName(i.path)).join(tr("common.listSep")) || "—";
+        const extra = p.needCreate ? tr("client.shortcutCreateExtra") : "";
+        const apply = tr("client.shortcutApply");
+        const pick = await vscode.window.showWarningMessage(tr("client.shortcutConfirm", { list, extra }), { modal: true }, apply);
+        if (pick !== apply) return;
+        const r = await enableShortcuts({ clientDir, createIfMissing: true });
+        if (!r.ok) {
+          log("warn", `快捷方式写入失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+          void vscode.window.showErrorMessage(tr("client.shortcutFailed", { error: r.error || r.reason }));
+          return;
+        }
+        await ensureI18nSidecar();
+        log("info", `已给 ${r.patched.length} 个快捷方式追加调试端口参数${r.created ? `，并在桌面生成 ${r.created}` : ""}`);
+        void vscode.window.showInformationMessage(tr("client.shortcutDone", { count: r.patched.length }) + (r.created ? ` ${tr("client.shortcutCreated", { path: r.created })}` : ""));
+      } else {
+        void vscode.window.showInformationMessage(tr("client.shortcutAllSet"));
+        await ensureI18nSidecar();
+      }
+      await context.globalState.update(I18N_LANG_KEY, lang);
+      await i18nHost.setLang(lang);
+    } catch (e) {
+      log("warn", `启用桌面快捷方式翻译异常：${/** @type {Error} */ (e).message || String(e)}`);
+    }
+  };
+
+  /** 恢复：只移除本插件追加的参数，只删除本插件生成的快捷方式 */
+  const restoreDesktopShortcuts = async () => {
+    try {
+      const dirs = findClientDirs({ ideInstallDir: info.installDir });
+      if (dirs.length === 0) {
+        void vscode.window.showInformationMessage(tr("client.notFound"));
+        return;
+      }
+      const r = await restoreShortcuts({ clientDir: dirs[0] });
+      if (!r.ok) {
+        log("warn", `快捷方式恢复失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+        void vscode.window.showErrorMessage(tr("client.shortcutFailed", { error: r.error || r.reason }));
+        return;
+      }
+      const sc = disableSidecar();
+      if (sc.ok && sc.changed) log("info", "已移除桌面界面翻译 Sidecar 的启用项");
+      void vscode.window.showInformationMessage(tr("client.shortcutRestored", { restored: r.restored.length, removed: r.removed.length }));
+    } catch (e) {
+      log("warn", `恢复桌面快捷方式异常：${/** @type {Error} */ (e).message || String(e)}`);
+    }
+  };
+
   // ---- 带代理的 agy 终端：代理只通过终端级环境变量生效，不写 $PROFILE、不改系统环境 ----
   const openAgy = () => {
     const launch = prepareAgyLaunch({ proxy: getProxy() });
@@ -450,6 +676,8 @@ function activate(context) {
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
   const sidebarActions = {
     openMonitor: () => openMonitor(),
+    launchDesktopI18n: () => launchDesktopI18n(),
+    enableDesktopShortcuts,
     openSettings,
     scanProxy: () => ConfigPanel.show(panelDeps(), { intent: "scan" }),
     testProxy: runTestProxy,
@@ -478,6 +706,7 @@ function activate(context) {
       egressIntervalSeconds: Number(cfg.get("egress.refreshIntervalSeconds", 1800)),
       statusProbeSeconds: Number(cfg.get("statusBar.probeIntervalSeconds", 60)),
       monitorPollSeconds: Number(cfg.get("monitor.pollIntervalSeconds", 5)),
+      desktopClientInstalled: findClientDirs({ ideInstallDir: info.installDir }).length > 0,
       announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
       languagePref: cfg.get("language", "auto"),
@@ -537,8 +766,12 @@ function activate(context) {
     vscode.commands.registerCommand(`${CONFIG_SECTION}.applyUpdate`, () => updater.downloadAndInstall()),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.switchLanguage`, pickLanguage),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.setupAcp`, setupAcp),
-    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true)),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => runDesktopPluginCheck(true))),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.openAgyTerminal`, openAgy),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.launchDesktopI18n`, () => launchDesktopI18n(undefined, true)),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.stopDesktopI18n`, stopDesktopI18n),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.enableDesktopShortcuts`, enableDesktopShortcuts),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.restoreDesktopShortcuts`, restoreDesktopShortcuts),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
         t = I18n.createT(currentLang());
@@ -663,10 +896,17 @@ function activate(context) {
   ];
   context.subscriptions.push({ dispose: () => { for (const timer of startupTimers) clearTimeout(timer); } });
 
+  // 界面翻译自动附加：用户上次选择了中/俄界面时，IDE 运行期间守护持续等待并附加（无调试端口时指数退避，开销仅读一个文件）
+  const savedI18nLang = context.globalState.get(I18N_LANG_KEY);
+  if (savedI18nLang === "zh-cn" || savedI18nLang === "ru") {
+    const i18nAttachTimer = setTimeout(() => void i18nHost.setLang(savedI18nLang), 8000);
+    context.subscriptions.push({ dispose: () => clearTimeout(i18nAttachTimer) });
+  }
+
   // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
-  const clientPatchStartup = setTimeout(() => void runClientPatchCheck(), 6000);
-  const clientPatchTimer = setInterval(() => void runClientPatchCheck(), 10 * 60 * 1000);
+  const clientPatchStartup = setTimeout(() => void runClientPatchCheck().then(() => runDesktopPluginCheck()), 6000);
+  const clientPatchTimer = setInterval(() => void runClientPatchCheck().then(() => runDesktopPluginCheck()), 10 * 60 * 1000);
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
   context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });
 

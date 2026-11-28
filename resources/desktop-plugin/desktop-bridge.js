@@ -22,10 +22,22 @@
   let hostCapabilities = {};
   /** @type {Record<string, any>} */
   let hostContext = {};
-  let activeSelection = { hostSource: "", sessionId: "", paused: false };
+  let activeSelection = { hostSource: "", sessionId: "", paused: false, panelId: "" };
   let inFlightCalls = 0;
   let pollTimer = 0;
   let uiPrefs = { annCollapsed: false };
+
+  /** 为当前面板实例生成唯一的 panelId（P1-1 隔离用） */
+  function generatePanelId() {
+    // 简单的时间戳 + 随机数组合，避免 crypto 依赖
+    const hex = Math.random().toString(16).slice(2, 10) + Date.now().toString(16);
+    return `panel_${hex}`;
+  }
+
+  // 在首次握手前生成 panelId，所有后续快照调用都携带该 panelId
+  if (!activeSelection.panelId) {
+    activeSelection.panelId = generatePanelId();
+  }
 
   function emitToApp(msg) {
     for (const fn of handlers) {
@@ -123,6 +135,9 @@
         celebration: sc.celebration || null,
       });
     }
+    if (sc.link !== undefined) {
+      emitToApp({ type: "desktopLink", link: sc.link, linkPref: sc.linkPref || null, linkAction: sc.linkAction || null });
+    }
     if (sc.proxyInfo !== undefined) {
       emitToApp({ type: "desktopProxyInfo", info: sc.proxyInfo });
     }
@@ -131,6 +146,7 @@
   async function refreshSnapshot(isInitial, extraArgs) {
     try {
       const args = Object.assign({
+        panelId: activeSelection.panelId,
         hostSource: activeSelection.hostSource || undefined,
         sessionId: activeSelection.sessionId || undefined,
         paused: activeSelection.paused,
@@ -193,6 +209,7 @@
       }
       rpcNotify("ui/notifications/initialized", {});
       startPolling();
+      // P1-8：首次快照必须延迟到前端 ready 之后，否则动效认领可能丢失
       void refreshSnapshot(true);
     } catch {
       // 独立预览或宿主未响应握手时保持安全未关联态
@@ -244,6 +261,18 @@
               void rpcRequest("ui/open-link", { url: msg.url }).catch(() => {});
             }
           }
+          break;
+        case "getLinkStatus":
+          void callServerTool("monitor_link_status", { auto: msg.auto === true }).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "linkRestoreDll":
+          void callServerTool("monitor_link_restore_dll", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "linkInstallIde":
+          void callServerTool("monitor_link_install_ide", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "linkSetPref":
+          void callServerTool("monitor_link_set_pref", { autoRestoreDll: msg.autoRestoreDll === true }).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));

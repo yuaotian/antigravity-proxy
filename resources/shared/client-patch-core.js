@@ -1,0 +1,189 @@
+// @ts-check
+"use strict";
+
+/**
+ * 桌面客户端补丁检测与部署核心（IDE 插件与桌面 MCP 插件共用，零外部依赖）。
+ *
+ * 约定：只补缺失文件、已存在的文件一律不覆盖；不弹窗、不结束任何进程；
+ * 单文件复制走「同目录临时文件 + SHA-256 校验 + rename」。
+ * 唯一源文件在 resources/shared/，由 build.ps1 复制进 VSIX 与桌面插件，避免两份拷贝漂移。
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const CLIENT_EXE_NAME = "Antigravity.exe";
+
+/** @param {string} filePath */
+function statOrNull(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return st.isFile() ? { size: st.size, mtimeMs: st.mtimeMs } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @param {string} filePath */
+function sha256OrUndefined(filePath) {
+  try {
+    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 原子复制单个文件：先写同目录临时文件并校验 SHA-256，再 rename 到目标。
+ * @param {string} src
+ * @param {string} dst
+ * @param {(key: string, params?: Record<string, any>) => string} [t]
+ */
+function atomicCopyFile(src, dst, t) {
+  const tmp = `${dst}.agp-${process.pid}-${Date.now()}.tmp`;
+  fs.copyFileSync(src, tmp);
+  try {
+    if (sha256OrUndefined(src) !== sha256OrUndefined(tmp)) {
+      throw new Error(t ? t("guard.shaMismatch") : "SHA-256 mismatch");
+    }
+    fs.renameSync(tmp, dst);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 忽略清理失败 */ }
+    throw e;
+  }
+}
+
+/**
+ * 探测本机桌面客户端安装目录：只认含 Antigravity.exe 的目录，并排除 IDE 自身目录。
+ * @param {{ env?: NodeJS.ProcessEnv, ideInstallDir?: string, extraDirs?: string[] }} [opts]
+ * @returns {string[]}
+ */
+function findClientDirs(opts = {}) {
+  const env = opts.env || process.env;
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const ide = opts.ideInstallDir ? path.resolve(opts.ideInstallDir).toLowerCase() : "";
+  const candidates = [path.join(localAppData, "Programs", "antigravity"), ...(opts.extraDirs || [])];
+  const seen = new Set();
+  /** @type {string[]} */
+  const result = [];
+  for (const dir of candidates) {
+    const key = path.resolve(dir).toLowerCase();
+    if (seen.has(key) || key === ide) continue;
+    seen.add(key);
+    if (statOrNull(path.join(dir, CLIENT_EXE_NAME))) result.push(dir);
+  }
+  return result;
+}
+
+/**
+ * 只读检查客户端目录里的补丁文件是否齐全。
+ * @param {string} clientDir
+ */
+function checkClientPatch(clientDir) {
+  const dllPath = path.join(clientDir, "version.dll");
+  const configPath = path.join(clientDir, "config.json");
+  const dllExists = !!statOrNull(dllPath);
+  const configExists = !!statOrNull(configPath);
+  /** @type {string[]} */
+  const missing = [];
+  if (!dllExists) missing.push("version.dll");
+  if (!configExists) missing.push("config.json");
+  return {
+    dir: clientDir,
+    exePath: path.join(clientDir, CLIENT_EXE_NAME),
+    dllPath,
+    configPath,
+    dllExists,
+    configExists,
+    missing,
+    needsPatch: missing.length > 0,
+  };
+}
+
+/**
+ * 读取 PE 文件的 Machine 字段（0x8664=x64，0x014c=x86）；读不到返回 null。
+ * @param {string} filePath
+ * @returns {number | null}
+ */
+function readPeMachine(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const head = Buffer.alloc(4096);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      if (n < 0x40) return null;
+      const peOffset = head.readUInt32LE(0x3c);
+      if (peOffset + 6 > n) return null;
+      if (head.readUInt32LE(peOffset) !== 0x00004550) return null;
+      return head.readUInt16LE(peOffset + 4);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** @param {number | null} v */
+const hex = (v) => (v === null ? "unknown" : "0x" + v.toString(16));
+
+/** @param {string[] | undefined} candidates 按优先级排列的候选源文件 */
+function firstExisting(candidates) {
+  return (candidates || []).find((p) => p && statOrNull(p)) || "";
+}
+
+/**
+ * 把缺失的 version.dll / config.json 复制到客户端目录（已存在的文件不覆盖）。
+ * 失败原因 reason：noDllSource / noConfigSource / archMismatch / io。
+ * @param {string} clientDir
+ * @param {{ dll: string[], config: string[] }} sources
+ * @param {(key: string, params?: Record<string, any>) => string} [t]
+ * @returns {{ ok: true, restored: string[] } | { ok: false, restored: string[], reason: string, error?: string }}
+ */
+function deployClientPatch(clientDir, sources, t) {
+  const status = checkClientPatch(clientDir);
+  /** @type {string[]} */
+  const restored = [];
+  const dllSrc = status.dllExists ? "" : firstExisting(sources.dll);
+  const configSrc = status.configExists ? "" : firstExisting(sources.config);
+
+  // 先查清前置条件再动手，避免只复制一半（缺 config.json 时 DLL 会进入 BYPASS，不安装 Hook）
+  if (!status.dllExists && !dllSrc) return { ok: false, restored, reason: "noDllSource" };
+  if (!status.configExists && !configSrc) return { ok: false, restored, reason: "noConfigSource" };
+  if (dllSrc) {
+    // 架构必须一致：x86 的 version.dll 被 x64 主程序加载会直接启动失败；读不到架构时同样保守拒绝
+    const exeMachine = readPeMachine(status.exePath);
+    const dllMachine = readPeMachine(dllSrc);
+    if (exeMachine === null || dllMachine === null || exeMachine !== dllMachine) {
+      return { ok: false, restored, reason: "archMismatch", error: `exe=${hex(exeMachine)}, dll=${hex(dllMachine)}` };
+    }
+  }
+
+  try {
+    if (dllSrc) {
+      atomicCopyFile(dllSrc, status.dllPath, t);
+      restored.push("version.dll");
+    }
+    if (configSrc) {
+      atomicCopyFile(configSrc, status.configPath, t);
+      restored.push("config.json");
+    }
+    return { ok: true, restored };
+  } catch (e) {
+    const err = /** @type {NodeJS.ErrnoException} */ (e);
+    return { ok: false, restored, reason: "io", error: `${err.code || "ERROR"}: ${err.message}` };
+  }
+}
+
+module.exports = {
+  CLIENT_EXE_NAME,
+  statOrNull,
+  sha256OrUndefined,
+  atomicCopyFile,
+  findClientDirs,
+  checkClientPatch,
+  readPeMachine,
+  deployClientPatch,
+};

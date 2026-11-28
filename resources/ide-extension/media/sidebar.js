@@ -151,6 +151,17 @@
       updateBtn,
     );
 
+    // ---- 桌面客户端翻译启动卡（中/俄界面；本机未检测到客户端时按钮置灰） ----
+    const clientInstalled = Boolean(state.settings && state.settings.desktopClientInstalled);
+    const i18nLaunchBtn = h("button", {
+      class: "act i18n-launch-btn", id: "i18n-launch-btn",
+      on: { click: () => post({ type: "action", action: "launchDesktopI18n" }) },
+    }, icon("globe"), h("span", { text: T("client.i18nLaunch") }));
+    i18nLaunchBtn.disabled = !clientInstalled;
+    i18nLaunchBtn.title = clientInstalled ? T("client.i18nLaunch") : T("client.i18nNoClient");
+    const i18nHint = h("div", { class: "meta", id: "i18n-launch-hint", text: clientInstalled ? T("client.i18nLaunchHint") : T("client.i18nNoClient") });
+    const i18nCard = h("section", { class: "card i18n-sb-card" }, i18nHint, i18nLaunchBtn);
+
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----
     const monitorSummaryText = h("div", { class: "mon-sb-summary", id: "mon-sb-summary", text: T("side2.monitorEmpty") });
     const monitorHint = h("div", { class: "meta", id: "mon-sb-hint", text: T("side2.monitorHint") });
@@ -382,7 +393,7 @@
 
     app.append(h("div", { class: "sb" },
       head,
-      h("div", { class: "sb-scroll" }, monitorCard, sbAnnCard, statusCard, ipCard, gemCard, logsCard, actionGrid),
+      h("div", { class: "sb-scroll" }, monitorCard, i18nCard, sbAnnCard, statusCard, ipCard, gemCard, logsCard, actionGrid),
       h("div", { class: "toast", id: "toast", hidden: true }),
     ));
 

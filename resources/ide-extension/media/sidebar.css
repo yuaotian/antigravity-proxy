@@ -487,6 +487,31 @@ mark {
 .toast.warn { border-color: var(--warn); }
 .toast.error { border-color: var(--err); }
 
+/* ---------- 桌面客户端翻译启动卡：醒目主按钮，未检测到客户端时置灰 ---------- */
+.act.i18n-launch-btn {
+  width: 100%;
+  margin-top: 6px;
+  justify-content: center;
+  font-weight: 600;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border-color: transparent;
+}
+
+.act.i18n-launch-btn:hover {
+  background: var(--vscode-button-hoverBackground);
+  color: var(--vscode-button-foreground);
+}
+
+.act.i18n-launch-btn:disabled,
+.act.i18n-launch-btn:disabled:hover {
+  background: transparent;
+  color: var(--vscode-disabledForeground, var(--vscode-foreground));
+  border-color: var(--border);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ---------- 会话监控摘要与公开公告轻卡（方案 E 窄侧栏适配） ---------- */
 .sr-only {
   position: absolute;

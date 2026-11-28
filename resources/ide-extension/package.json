@@ -192,6 +192,30 @@
         "icon": "$(desktop-download)"
       },
       {
+        "command": "antigravityProxy.launchDesktopI18n",
+        "title": "%command.launchDesktopI18n%",
+        "category": "Antigravity Proxy",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "antigravityProxy.stopDesktopI18n",
+        "title": "%command.stopDesktopI18n%",
+        "category": "Antigravity Proxy",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "antigravityProxy.enableDesktopShortcuts",
+        "title": "%command.enableDesktopShortcuts%",
+        "category": "Antigravity Proxy",
+        "icon": "$(link)"
+      },
+      {
+        "command": "antigravityProxy.restoreDesktopShortcuts",
+        "title": "%command.restoreDesktopShortcuts%",
+        "category": "Antigravity Proxy",
+        "icon": "$(discard)"
+      },
+      {
         "command": "antigravityProxy.openAgyTerminal",
         "title": "%command.openAgyTerminal%",
         "category": "Antigravity Proxy",
@@ -227,6 +251,11 @@
           "type": "boolean",
           "default": true,
           "description": "%config.acpDetect%"
+        },
+        "antigravityProxy.client.i18nCollect": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.i18nCollect%"
         },
         "antigravityProxy.client.detectOnStartup": {
           "type": "boolean",

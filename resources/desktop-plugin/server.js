@@ -33,6 +33,9 @@ const SessionReaderMod = loadShared("shared/session-reader.js", "../shared/sessi
 const ConfigCore = loadShared("shared/config-core.js", "../shared/config-core.js");
 const HttpClient = loadShared("shared/httpClient.js", "../ide-extension/lib/httpClient.js");
 const I18n = loadShared("media/i18n.js", "../ide-extension/media/i18n.js");
+const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
+const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-link-core.js");
+const LinkPref = loadShared("shared/link-pref.js", "../shared/link-pref.js");
 
 const APP_RESOURCE_URI = "ui://antigravity-proxy-monitor/app.html";
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
@@ -96,6 +99,8 @@ function readDesktopProxyReadOnly(opts = {}) {
  *   hostId?: string,
  *   now?: () => number,
  *   version?: string,
+ *   linkContextProvider?: () => any,
+ *   home?: string,
  * }} [opts]
  */
 function createDesktopMcpServer(opts = {}) {
@@ -109,7 +114,63 @@ function createDesktopMcpServer(opts = {}) {
     now,
   });
   const getProxyInfo = opts.proxyInfoProvider || (() => readDesktopProxyReadOnly());
-  const binding = MonitorCore.createBindingController();
+  /** 联动上下文（桌面客户端目录、IDE 目录、本地 VSIX）；可注入以便单测，默认只做目录探测，不联网 */
+  const getLinkContext = opts.linkContextProvider || (() => ({
+    clientDir: ClientPatch.findClientDirs()[0] || "",
+    ideDir: LinkCore.findIdeDir(),
+    vsixPath: LinkCore.findVsix([
+      path.join(__dirname, "..", "ide"),
+      path.join(__dirname, ".."),
+      path.join(os.homedir(), ".gemini", "antigravity-proxy"),
+    ]),
+  }));
+
+  // P1-1：按面板隔离绑定（Map<panelId, BindingController>）
+  // 每个面板实例持有独立的绑定状态，空闲 TTL 300s 后自动回收
+  /** @type {Map<string, { binding: any, lastUsedAt: number }>} */
+  const panelBindings = new Map();
+  const PANEL_TTL_MS = 300 * 1000;
+
+  function getOrCreatePanelBinding(panelId) {
+    const now = Date.now();
+    if (panelBindings.has(panelId)) {
+      const entry = panelBindings.get(panelId);
+      entry.lastUsedAt = now;
+      return entry.binding;
+    }
+    // 新面板：创建独立的 BindingController
+    const binding = MonitorCore.createBindingController();
+    panelBindings.set(panelId, { binding, lastUsedAt: now });
+    return binding;
+  }
+
+  function cleanupStaleBindings() {
+    const now = Date.now();
+    for (const [panelId, entry] of panelBindings.entries()) {
+      if (now - entry.lastUsedAt > PANEL_TTL_MS) {
+        panelBindings.delete(panelId);
+      }
+    }
+  }
+
+  // P1-4：桌面端公告拉取节流（900 秒）
+  const ANNOUNCEMENT_FETCH_THROTTLE_MS = 900 * 1000;
+  let lastAnnouncementFetchAt = 0;
+  let fetchPromise = null;
+
+  async function maybeAutoFetchAnnouncement(isVisible) {
+    if (!isVisible) return;
+    const now = Date.now();
+    if (now - lastAnnouncementFetchAt < ANNOUNCEMENT_FETCH_THROTTLE_MS) return;
+    lastAnnouncementFetchAt = now;
+    // 后台异步拉取，不阻塞快照返回
+    if (!fetchPromise) {
+      fetchPromise = fetchFreshAnnouncement(true)
+        .catch(() => {})
+        .finally(() => { fetchPromise = null; });
+    }
+  }
+
   const clientState = {
     supportsUi: false,
     entrypoints: /** @type {string[]} */ ([]),
@@ -126,6 +187,9 @@ function createDesktopMcpServer(opts = {}) {
   }
 
   function buildMonitorSnapshot(args = {}) {
+    // P1-1：每个面板实例独立绑定状态
+    const panelId = String(args.panelId || "default");
+    const binding = getOrCreatePanelBinding(panelId);
     if (args.paused !== undefined) {
       binding.setPaused(Boolean(args.paused));
     }
@@ -227,6 +291,7 @@ function createDesktopMcpServer(opts = {}) {
       inputSchema: {
         type: "object",
         properties: {
+          panelId: { type: "string" },
           hostSource: { type: "string" },
           sessionId: { type: "string" },
           paused: { type: "boolean" },
@@ -284,6 +349,43 @@ function createDesktopMcpServer(opts = {}) {
         ui: { visibility: ["app"] },
       },
     },
+    {
+      name: "monitor_link_status",
+      title: "Get Link Status (Read-Only)",
+      description: "App-only tool returning desktop client patch status, IDE extension install status and the link preference. With auto=true it also restores the missing client patch when the user has enabled auto-restore.",
+      inputSchema: {
+        type: "object",
+        properties: { auto: { type: "boolean" } },
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_link_restore_dll",
+      title: "Restore Missing Client Patch Files",
+      description: "App-only tool that copies only the missing version.dll / config.json into the desktop client folder (never overwrites existing files).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_link_install_ide",
+      title: "Install IDE Companion Extension",
+      description: "App-only tool that installs the Antigravity Proxy IDE extension from a local VSIX through the IDE command line. It never downloads anything.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_link_set_pref",
+      title: "Save Link Preference",
+      description: "App-only tool that saves the opt-in auto-restore switch (off by default).",
+      inputSchema: {
+        type: "object",
+        properties: { autoRestoreDll: { type: "boolean" } },
+        required: ["autoRestoreDll"],
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
   ];
 
   const resources = [
@@ -300,8 +402,25 @@ function createDesktopMcpServer(opts = {}) {
     },
   ];
 
-  /** 处理单条 MCP JSON-RPC 2.0 请求 */
+  /**
+   * 处理单条 MCP JSON-RPC 2.0 请求；任何异常都必须回包 -32603，
+   * 否则前端只能等 15 秒 RPC 超时并静默停留旧画面（审计 P1-2）。
+   */
   async function handleMessage(msg) {
+    try {
+      return await handleMessageInner(msg);
+    } catch (e) {
+      if (!msg || typeof msg !== "object" || msg.id === undefined) return null;
+      return {
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32603, message: `Internal error: ${String(/** @type {any} */ (e)?.message || e)}` },
+      };
+    }
+  }
+
+  /** 单条请求的实际分发（异常由 handleMessage 统一兜底） */
+  async function handleMessageInner(msg) {
     if (!msg || typeof msg !== "object") return null;
     if (msg.id === undefined) return null; // 通知类消息不返回
     const id = msg.id;
@@ -384,12 +503,13 @@ function createDesktopMcpServer(opts = {}) {
 
       if (name === "open_session_monitor") {
         // 手动打开传入 {} 时严格保持未关联态，仅在显式提供 sessionId 时绑定
+        const binding = getOrCreatePanelBinding(args.panelId || "default");
         if (args.sessionId) {
           binding.applyLaunchParams(args, "desktop");
         } else {
           binding.unbind();
         }
-        const monitor = buildMonitorSnapshot({});
+        const monitor = buildMonitorSnapshot(args || {});
         const claim = announcements.claimVisibleIfPending({ isPanelVisible: true, hostId: announcements.hostId });
         const announcement = claim.viewModel;
         const celebration = claim.shouldCelebrate
@@ -413,6 +533,8 @@ function createDesktopMcpServer(opts = {}) {
       }
 
       if (name === "monitor_get_snapshot") {
+        cleanupStaleBindings();
+        maybeAutoFetchAnnouncement(args.visible === true);
         const monitor = buildMonitorSnapshot(args);
         const claim = args.visible
           ? announcements.claimVisibleIfPending({ isPanelVisible: true, hostId: announcements.hostId })
@@ -481,6 +603,38 @@ function createDesktopMcpServer(opts = {}) {
         };
       }
 
+      if (["monitor_link_status", "monitor_link_restore_dll", "monitor_link_install_ide", "monitor_link_set_pref"].includes(name)) {
+        const ctx = getLinkContext();
+        /** @type {any} */
+        let action = null;
+        if (name === "monitor_link_restore_dll") {
+          const r = ctx.clientDir
+            ? LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir })
+            : { ok: false, reason: "noClient" };
+          action = { kind: "restoreDll", ...r };
+        } else if (name === "monitor_link_install_ide") {
+          const r = await LinkCore.installIdeExtension({ ideDir: ctx.ideDir, vsixPath: ctx.vsixPath, run: ctx.run });
+          action = { kind: "installIde", ...r };
+        } else if (name === "monitor_link_set_pref") {
+          const w = LinkPref.writeLinkPref({ autoRestoreDll: args.autoRestoreDll }, opts.home);
+          action = { kind: "setPref", ok: w.ok };
+        } else if (args.auto === true && ctx.clientDir && LinkPref.readLinkPref(opts.home).autoRestoreDll && ClientPatch.checkClientPatch(ctx.clientDir).needsPatch) {
+          // 自动模式：仅在用户显式开启偏好且客户端确实缺文件时补齐（只补缺、不覆盖）
+          const r = LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir });
+          action = { kind: "autoRestoreDll", ...r };
+        }
+        const link = await LinkCore.linkStatus(ctx);
+        const ideText = link.ide.installed === null ? "unknown" : (link.ide.installed ? "installed" : "missing");
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: `Link: client patch ${link.client.needsPatch ? "missing " + link.client.missing.join(",") : "ok"}; IDE extension ${ideText}` }],
+            structuredContent: { link, linkPref: LinkPref.readLinkPref(opts.home), linkAction: action },
+          },
+        };
+      }
+
       return {
         jsonrpc: "2.0",
         id,
@@ -499,7 +653,7 @@ function createDesktopMcpServer(opts = {}) {
     handleMessage,
     getClientState: () => ({ ...clientState }),
     announcements,
-    binding,
+    binding: getOrCreatePanelBinding("default"),
     tools,
     resources,
   };

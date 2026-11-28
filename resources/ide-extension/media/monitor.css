@@ -997,3 +997,8 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .ann-canvas { display: none !important; }
   .ann-card.is-celebrating { box-shadow: none; }
 }
+
+/* 桌面联动卡：代理与日志子视图内的纵向堆叠与按钮行（无内联 style） */
+.desktop-proxy-wrap { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.desktop-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin-bottom: 8px; }
+.desktop-link-row .card-sub { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }

@@ -1,0 +1,7 @@
+{
+  "display_name": "Antigravity Proxy UI Translation",
+  "description": "Keeps the Chinese/Russian UI translation attached to the desktop client when it runs with a debugging port. The language preference file is written by the Antigravity Proxy IDE extension; with no preference the sidecar only idles.",
+  "command": "node",
+  "args": ["main.js"],
+  "restart_policy": "always"
+}

@@ -1,6 +1,11 @@
 {
   "description": "Visual settings panel, status bar, live logs, egress IP and patch guard for Antigravity-Proxy (restores version.dll after IDE updates)",
   "command.openMonitor": "Open Session Monitor",
+  "command.launchDesktopI18n": "Launch Desktop Client with Translated UI",
+  "command.stopDesktopI18n": "Stop Desktop UI Translation",
+  "command.enableDesktopShortcuts": "Enable Translation for Desktop Shortcuts",
+  "command.restoreDesktopShortcuts": "Restore Desktop Shortcuts",
+  "config.i18nCollect": "Collect mode for desktop UI translation: record untranslated short labels (buttons, menus, titles) in page memory to help build the dictionary. Off by default; chat content is never collected.",
   "command.openSettings": "Open Proxy Settings",
   "command.scanProxy": "Scan for Local Proxies",
   "command.testProxy": "Test Proxy Connection",

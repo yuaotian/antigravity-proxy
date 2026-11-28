@@ -61,6 +61,9 @@
     desktopSubView: "monitor", // "monitor" | "proxy"
     /** @type {any} */
     desktopProxyInfo: null,
+    desktopLink: null,
+    desktopLinkPref: null,
+    desktopLinkAction: null,
     annCollapsed: false,
     modalOpen: false,
     /** 键盘无障碍：打开公告详情前的原触发元素 */
@@ -859,9 +862,56 @@
   // ============================================================
   // 桌面端只读代理与日志概览子视图（不重写第二套配置表单）
   // ============================================================
+  /** 桌面联动卡：客户端补丁补齐、IDE 配套插件安装、自动补齐开关（默认关闭；所有写入均由用户点击触发） */
+  function buildDesktopLinkCard() {
+    const link = state.desktopLink;
+    const act = state.desktopLinkAction;
+    const pref = state.desktopLinkPref || { autoRestoreDll: false };
+    const client = link ? link.client : null;
+    const ide = link ? link.ide : null;
+    const restoreBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkRestoreDll" }) } }, T("mon.linkRestoreBtn"));
+    restoreBtn.disabled = !(client && client.found && client.needsPatch);
+    const installBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkInstallIde" }) } }, T("mon.linkInstallBtn"));
+    installBtn.disabled = !(ide && ide.found && ide.vsixFound && ide.installed !== true);
+    const autoBtn = h("button", {
+      type: "button", class: "btn sm", "aria-pressed": pref.autoRestoreDll ? "true" : "false",
+      on: { click: () => post({ type: "linkSetPref", autoRestoreDll: !pref.autoRestoreDll }) },
+    }, pref.autoRestoreDll ? T("mon.linkAutoOn") : T("mon.linkAutoOff"));
+    let clientText = T("mon.loading");
+    let ideText = T("mon.loading");
+    if (link) {
+      clientText = !client || !client.found
+        ? T("mon.linkClientNone")
+        : (client.needsPatch ? T("mon.linkClientMissing", { files: client.missing.join(", ") }) : T("mon.linkClientOk"));
+      if (!ide || !ide.found) ideText = T("mon.linkIdeNotFound");
+      else if (ide.installed === true) ideText = T("mon.linkIdeInstalled", { version: ide.version || "—" });
+      else if (ide.installed === false) ideText = ide.vsixFound ? T("mon.linkIdeMissing") : T("mon.linkNoVsix");
+      else ideText = T("mon.linkIdeUnknown");
+    }
+    let actText = "";
+    if (act) {
+      if (!act.ok) actText = T("mon.linkResultFailed", { reason: act.reason || "error" });
+      else if (act.kind === "installIde") actText = T("mon.linkResultInstalled");
+      else if (act.kind === "setPref") actText = T("mon.linkResultPrefSaved");
+      else actText = T("mon.linkResultRestored", { files: (act.restored || []).join(", ") || "—" });
+    }
+    return h("section", { class: "card" },
+      h("div", { class: "card-hd" },
+        h("h2", { text: T("mon.linkTitle") }),
+        h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getLinkStatus", auto: false }) } }, T("mon.refresh")),
+      ),
+      h("div", { class: "card-bd" },
+        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: clientText }), restoreBtn),
+        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: ideText }), installBtn),
+        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: T("mon.linkAutoHint") }), autoBtn),
+        actText ? h("div", { class: "card-sub", "aria-live": "polite", text: actText }) : null,
+      ),
+    );
+  }
+
   function buildDesktopProxyView() {
     const info = state.desktopProxyInfo;
-    return h("section", { class: "card" },
+    return h("div", { class: "desktop-proxy-wrap" }, h("section", { class: "card" },
       h("div", { class: "card-hd" },
         h("h2", { text: T("mon.desktopProxyTitle") }),
         h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getProxyInfo" }) } }, T("mon.refresh")),
@@ -876,7 +926,7 @@
               h("pre", { class: "desktop-log-pre", text: (info.recentLogs && info.recentLogs.length > 0) ? info.recentLogs.join("\n") : T("logs.noFile") }),
             ],
       ),
-    );
+    ), buildDesktopLinkCard());
   }
 
   // ============================================================
@@ -1032,6 +1082,14 @@
         break;
       case "desktopProxyInfo":
         state.desktopProxyInfo = msg.info || null;
+        // 首次进入代理与日志视图时拉取联动状态（auto=true：仅在用户已开启自动补齐偏好时才会补齐）
+        if (!state.desktopLink) post({ type: "getLinkStatus", auto: true });
+        render();
+        break;
+      case "desktopLink":
+        state.desktopLink = msg.link || null;
+        state.desktopLinkPref = msg.linkPref || state.desktopLinkPref || null;
+        state.desktopLinkAction = msg.linkAction || null;
         render();
         break;
       case "lang":

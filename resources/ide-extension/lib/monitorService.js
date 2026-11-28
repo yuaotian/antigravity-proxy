@@ -168,6 +168,23 @@ class MonitorService {
   async fetchAnnouncement(opts = {}) {
     if (this.announcementInFlight) return this.getAnnouncementViewModel();
     this.announcementInFlight = true;
+    try {
+      return await this._fetchAnnouncementInner(opts);
+    } catch (e) {
+      // 兜底：ingestPayload / recordFetchFailure 等抛错时不外溢（定时器以 void 调用，避免未处理 rejection）
+      this.deps.log("warn", `公开重置公告处理异常（已保留缓存）：${String(/** @type {any} */ (e)?.message || e)}`);
+      try { return this.getAnnouncementViewModel(); } catch { return null; }
+    } finally {
+      // 无论成功、失败或抛错都复位，避免 in-flight 标志永久为 true 导致后续自动/手动刷新被短路（审计 P1-3）
+      this.announcementInFlight = false;
+    }
+  }
+
+  /**
+   * 公告拉取主体（in-flight 标志由 fetchAnnouncement 统一管理与复位）。
+   * @param {{ manual?: boolean }} [opts]
+   */
+  async _fetchAnnouncementInner(opts = {}) {
     const url = AnnouncementCore.RESETS_API_URL;
     const proxy = this.deps.getProxy ? this.deps.getProxy() : null;
     let rawJson = null;

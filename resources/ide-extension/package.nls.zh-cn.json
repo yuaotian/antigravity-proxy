@@ -1,6 +1,11 @@
 {
   "description": "Antigravity-Proxy 可视化配置面板、状态栏、实时日志、出口 IP 与补丁守护（IDE 更新后自动恢复 version.dll）",
   "command.openMonitor": "打开会话监控面板",
+  "command.launchDesktopI18n": "翻译界面启动桌面客户端",
+  "command.stopDesktopI18n": "停止桌面界面翻译",
+  "command.enableDesktopShortcuts": "为桌面快捷方式启用翻译",
+  "command.restoreDesktopShortcuts": "恢复桌面快捷方式",
+  "config.i18nCollect": "桌面界面翻译的采集模式：在页面内存中记录未命中词典的控件短文本（按钮、菜单、标题），用于补全词典。默认关闭，不采集对话内容。",
   "command.openSettings": "打开代理设置",
   "command.scanProxy": "扫描本机代理",
   "command.testProxy": "测试代理连接",
