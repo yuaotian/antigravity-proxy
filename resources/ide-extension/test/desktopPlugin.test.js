@@ -97,6 +97,20 @@ test("H1 桌面 MCP App：能力协商、aux_pane/global 声明、单文件资�
     });
     assert.equal(boundRes.result.structuredContent.monitor.bindState, "bound");
     assert.equal(boundRes.result.structuredContent.monitor.snapshot.totals.inputTokens, 640);
+    // 7. 解除绑定必须回到 unbound 状态（验证 unbind: true 路径，不残留旧会话）
+    const unbindRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 51,
+      method: "tools/call",
+      params: { name: "monitor_get_snapshot", arguments: { unbind: true, visible: true } },
+    });
+    assert.equal(unbindRes.result.structuredContent.monitor.bindState, "unbound");
+    assert.equal(unbindRes.result.structuredContent.monitor.bound, null);
+    assert.equal(unbindRes.result.structuredContent.monitor.snapshot, null);
+
+    // 8. 静态核对 desktop-bridge.js 在 unbindSession 时显式传递 unbind: true
+    const bridgeCode = fs.readFileSync(path.join(__dirname, "..", "..", "desktop-plugin", "desktop-bridge.js"), "utf8");
+    assert.match(bridgeCode, /case\s+"unbindSession"[\s\S]*?unbind:\s*true/);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

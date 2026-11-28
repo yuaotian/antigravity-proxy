@@ -128,14 +128,15 @@
     }
   }
 
-  async function refreshSnapshot(isInitial) {
+  async function refreshSnapshot(isInitial, extraArgs) {
     try {
-      const sc = await callServerTool("monitor_get_snapshot", {
+      const args = Object.assign({
         hostSource: activeSelection.hostSource || undefined,
         sessionId: activeSelection.sessionId || undefined,
         paused: activeSelection.paused,
         visible: document.visibilityState !== "hidden",
-      });
+      }, extraArgs || {});
+      const sc = await callServerTool("monitor_get_snapshot", args);
       if (sc) dispatchStructuredResult(sc, isInitial);
     } catch { /* 静默保留上次画面 */ }
   }
@@ -217,7 +218,8 @@
         case "unbindSession":
           activeSelection.hostSource = "";
           activeSelection.sessionId = "";
-          void refreshSnapshot(false);
+          // 显式通知 MCP 服务端解除当前绑定，防止服务端保留旧会话
+          void refreshSnapshot(false, { unbind: true });
           break;
         case "togglePause":
           activeSelection.paused = !activeSelection.paused;

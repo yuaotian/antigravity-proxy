@@ -181,6 +181,36 @@ test("SessionReader 支持合成 SQLite 与 transcript.jsonl 回退，且绝不�
       assert.equal(sqlSnap.totals.requestCount, 1, "分叉克隆的父会话记录应被剔除");
       assert.equal(sqlSnap.coverage, "full");
       assert.equal(sqlSnap.workspaceName, "demo-repo");
+
+      // 回归验证：若 desktop/conversation_summaries.db 跨索引了物理位于 antigravity-ide/conversations/ 的会话，
+      // 应归属到真实物理宿主 ide，绝不产生 desktop::<id> 与 ide::<id> 重复候选项
+      fs.mkdirSync(path.join(ideRoot, "conversations"), { recursive: true });
+      const ideConvDb = new DatabaseSync(path.join(ideRoot, "conversations", "sess-ide-only.db"));
+      ideConvDb.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+      const ideBlob = buildSyntheticGenMetadata({
+        input: 320, output: 80, cacheRead: 960, ttftMs: 120, decodeMs: 280,
+        modelSlug: "gemini-3.1-pro", cascadeId: "sess-ide-only",
+      });
+      ideConvDb.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(0, ideBlob, ideBlob.length);
+      ideConvDb.close();
+
+      const sumDb2 = new DatabaseSync(path.join(desktopRoot, "conversation_summaries.db"));
+      sumDb2.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "sess-ide-only",
+        "IDE 跨索引会话",
+        "CASCADE_RUN_STATUS_IDLE",
+        "2026-11-28T10:06:00Z",
+        "[]",
+        0,
+        0,
+        "", // 故意留空 app_data_dir，验证物理目录反查去重
+      );
+      sumDb2.close();
+
+      const dedupList = reader.listCandidates().filter((c) => c.sessionId === "sess-ide-only");
+      assert.equal(dedupList.length, 1, "同一物理会话不得同时出现在 desktop 与 ide 两条候选项中");
+      assert.equal(dedupList[0].hostSource, "ide");
+      assert.equal(dedupList[0].displayName, "IDE 跨索引会话");
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

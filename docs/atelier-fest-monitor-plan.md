@@ -43,7 +43,7 @@
 
 # UI 方案 E「静谧工坊·彩笺版」：双端会话监控实施计划与验收矩阵
 
-**状态（2026-11-29）：P0–P3 核心代码、自动化合成/并发测试与 `build.ps1` 双端打包集成已完成（CTest 10/10、JS 单测 107/107、VSIX 与桌面 MCP App 冒烟通过）；IDE 与桌面客户端的隔离实机宿主验证尚待单独许可后执行，不以合成测试代替实机签收。** 详见实施与验收总结 [monitor-integration-summary.md](monitor-integration-summary.md)。本轮未安装插件、未注册 Hook、未读取个人会话，也未更改代理配置、发布脚本或客户端安装目录。
+**状态（2026-11-29）：P0–P3 实现、自动化回归（CTest 10/10、JS 107/107）、`build.ps1` 双端打包、以及隔离副本 IDE 实机宿主验证（M1–M4 / N1–N3 / H1–H2，浅/深/高对比度与三语截图、零控制台/CSP 错误）均已通过；桌面 MCP App 已在严格复现 Antigravity 默认 CSP 的真实 Headless Chrome + 打包版 `server.js` + 双进程并发认领中全部通过，而隔离副本原版 `Antigravity.exe`（44.9.1）在无个人登录凭证的严格隔离环境下按预期停留在 `onboarding` 门控页（未进入已登录工作台，故原生桌面工作台 `aux_pane` 实机挂载仍诚实标记为受未登录隔离门控阻塞，不以 Chrome 宿主验证冒充）。** 详见实施与实机验收总结 [monitor-integration-summary.md](monitor-integration-summary.md)。全程未触碰正式安装目录、未向 `~/.gemini/config/plugins` 自动写入、未注册全局 Hook、未读取个人会话或凭证，也未修改发布工作流与发布脚本。
 
 选定参考：本地 `.tmp/demo-e-atelier-fest.html`（Git blob 指纹 `6c6cff59974d49310ba64a0e6082c3fbc9516d6c`，此指纹不代表已提交）。它和同目录下的演示依赖不是发布资产；正式构建不得依赖 `.tmp/`。下文给出即使没有这份本地文件也能执行的设计约定。
 

@@ -69,7 +69,8 @@
     activeTrendIdx: -1,
     expandedRequestId: "",
     previewEffectId: "ribbons",
-    liveNoticeText: "",
+    /** 公告动态播报条（存语义键而非定死翻译，切换语言时实时重译） */
+    liveNotice: { kind: "", effectId: "" },
     toastText: "",
     toastKind: "info",
   };
@@ -119,9 +120,42 @@
     return el;
   }
 
-  const icon = (name) => HOST_TYPE === "ide"
-    ? h("i", { class: `codicon codicon-${name}`, "aria-hidden": "true" })
-    : h("span", { class: "mono", "aria-hidden": "true", text: "•" });
+  /** 桌面 MCP App 内置轻量几何 SVG 图标（零外部字体、零 Emoji、零 style 属性） */
+  const DESKTOP_SVG_PATHS = {
+    pulse: ["M2 8h2.5l1.8-4.5 2.4 9 1.8-4.5H14"],
+    "settings-gear": ["M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Z", "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"],
+    output: ["M2.5 3h11v10h-11Z", "M5 6h6M5 8.5h6M5 11h3.5"],
+    refresh: ["M13 8a5 5 0 1 1-1.3-3.4", "M13 2.8v2.8h-2.8"],
+    "debug-pause": ["M5.5 3.5v9", "M10.5 3.5v9"],
+    "debug-continue": ["M5 3.5l7 4.5-7 4.5Z"],
+    bell: ["M8 2.2a3.6 3.6 0 0 0-3.6 3.6v2.6L3 10.5h10l-1.4-2.1V5.8A3.6 3.6 0 0 0 8 2.2Z", "M6.5 12.5a1.6 1.6 0 0 0 3 0"],
+    sparkle: ["M8 2l1.4 4.1L13.5 7.5 9.4 8.9 8 13 6.6 8.9 2.5 7.5 6.6 6.1Z"],
+    "link-external": ["M9.5 2.5h4v4", "M13.5 2.5L7.5 8.5", "M12 9v4H3V4h4"],
+    "chevron-right": ["M6 3.5L10.5 8 6 12.5"],
+    "chevron-down": ["M3.5 6L8 10.5 12.5 6"],
+  };
+
+  const icon = (name) => {
+    if (HOST_TYPE === "ide") {
+      return h("i", { class: `codicon codicon-${name}`, "aria-hidden": "true" });
+    }
+    const paths = DESKTOP_SVG_PATHS[name] || DESKTOP_SVG_PATHS.pulse;
+    return svgEl(
+      "svg",
+      { class: "mon-svg-ico", viewBox: "0 0 16 16", "aria-hidden": "true" },
+      paths.map((d) => svgEl("path", { d })),
+    );
+  };
+
+  /** 根据当前语言动态生成公告动态播报条文案 */
+  function getLiveNoticeText() {
+    if (!state.liveNotice || !state.liveNotice.kind) return "";
+    if (state.liveNotice.kind === "sync") return T("ann.syncToast");
+    if (state.liveNotice.kind === "preview") {
+      return T("ann.previewStatus", { name: effectName(state.liveNotice.effectId) });
+    }
+    return "";
+  }
 
   /** @param {number | string | null | undefined} value */
   function formatDateTime(value) {
@@ -166,14 +200,30 @@
     return T(map[effectId] || "ann.eggRibbons");
   }
 
+  /** 若后台轮询恰逢 0.8s 动效播放期间到达，延后至动效结束后再整页重绘，避免中断 Canvas 帧 */
+  let pendingBackgroundRender = false;
+  function scheduleBackgroundRender() {
+    if (celebrationPlayer.isPlaying && celebrationPlayer.isPlaying()) {
+      pendingBackgroundRender = true;
+      return;
+    }
+    render();
+  }
+
   /** 局部公告动效播放器（挂载在公告卡片内部，绝不遮挡输入也不抢焦点） */
   const celebrationPlayer = Celebration
     ? Celebration.createCelebrationPlayer({
         cardEl: () => document.getElementById("ann-card"),
         canvasEl: () => /** @type {HTMLCanvasElement | null} */ (document.getElementById("ann-canvas")),
         liveEl: () => document.getElementById("ann-live-region"),
+        onEnd: () => {
+          if (pendingBackgroundRender) {
+            pendingBackgroundRender = false;
+            render();
+          }
+        },
       })
-    : { play: () => ({}), stop: () => {} };
+    : { play: () => ({}), stop: () => {}, isPlaying: () => false };
 
   let toastTimer = 0;
   function showToast(kind, text) {
@@ -312,12 +362,19 @@
     const snap = mon.snapshot || null;
     const candidates = Array.isArray(mon.candidates) ? mon.candidates : [];
 
+    const hasBoundInCandidates = Boolean(mon.bound && candidates.some((c) => c.key === mon.bound.key));
     const select = /** @type {HTMLSelectElement} */ (h("select", {
       class: "select-ctrl session-picker",
       id: "session-select",
       "aria-label": T("mon.selectSession"),
     },
       h("option", { value: "", text: candidates.length > 0 ? T("mon.selectSessionPlaceholder", { count: candidates.length }) : T("mon.noCandidates") }),
+      !hasBoundInCandidates && mon.bound
+        ? h("option", {
+            value: mon.bound.key,
+            text: `[${hostSourceLabel(mon.bound.hostSource)}] ${snap ? snap.displayName : mon.bound.sessionId}`,
+          })
+        : null,
       candidates.map((c) => h("option", {
         value: c.key,
         text: `[${hostSourceLabel(c.hostSource)}] ${c.displayName}`,
@@ -485,16 +542,16 @@
           state.previewEffectId = Celebration
             ? Celebration.nextPreviewEffect(state.previewEffectId)
             : "ribbons";
-          const name = effectName(state.previewEffectId);
-          state.liveNoticeText = T("ann.previewStatus", { name });
+          state.liveNotice = { kind: "preview", effectId: state.previewEffectId };
+          const liveText = getLiveNoticeText();
           const banner = document.getElementById("ann-live-banner");
           if (banner) {
             banner.hidden = false;
-            banner.textContent = state.liveNoticeText;
+            banner.textContent = liveText;
           }
           celebrationPlayer.play({
             effectId: state.previewEffectId,
-            announceText: state.liveNoticeText,
+            announceText: liveText,
           });
         },
       },
@@ -537,9 +594,11 @@
       ? (localizedAnnouncementText(latest) || T("ann.defaultSummary"))
       : T("ann.empty");
 
+    const liveText = getLiveNoticeText();
+
     return h("section", { class: "ann-card", id: "ann-card", "aria-label": T("ann.sectionTitle") },
       h("canvas", { class: "ann-canvas", id: "ann-canvas", "aria-hidden": "true", hidden: true }),
-      h("div", { class: "sr-only", id: "ann-live-region", role: "status", "aria-live": "polite", text: state.liveNoticeText }),
+      h("div", { class: "sr-only", id: "ann-live-region", role: "status", "aria-live": "polite", text: liveText }),
       h("div", { class: "ann-inner" },
         h("div", { class: "ann-hd" },
           h("div", { class: "ann-title-grp" },
@@ -559,8 +618,8 @@
         h("div", {
           class: "ann-live-banner",
           id: "ann-live-banner",
-          hidden: !state.liveNoticeText,
-          text: state.liveNoticeText,
+          hidden: !liveText,
+          text: liveText,
         }),
         state.annCollapsed
           ? null
@@ -933,11 +992,11 @@
   function handleCelebration(celebration) {
     if (!celebration || !celebration.effectId) return;
     state.previewEffectId = celebration.effectId;
-    state.liveNoticeText = T("ann.syncToast");
+    state.liveNotice = { kind: "sync", effectId: celebration.effectId };
     render();
     celebrationPlayer.play({
       effectId: celebration.effectId,
-      announceText: state.liveNoticeText,
+      announceText: getLiveNoticeText(),
     });
   }
 
@@ -957,16 +1016,19 @@
       case "monitorUpdate":
         state.initialized = true;
         if (msg.monitor) state.monitor = msg.monitor;
-        render();
+        scheduleBackgroundRender();
         break;
       case "announcementUpdate":
         state.announcement = msg.announcement || null;
-        render();
-        if (msg.celebration) handleCelebration(msg.celebration);
+        if (msg.celebration) {
+          handleCelebration(msg.celebration);
+        } else {
+          scheduleBackgroundRender();
+        }
         break;
       case "proxyHealthUpdate":
         state.proxyHealth = msg.proxyHealth || null;
-        render();
+        scheduleBackgroundRender();
         break;
       case "desktopProxyInfo":
         state.desktopProxyInfo = msg.info || null;

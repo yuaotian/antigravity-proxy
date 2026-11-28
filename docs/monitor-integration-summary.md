@@ -1,8 +1,8 @@
 # 方案 E「静谧工坊·彩笺版」双端会话监控与公开重置公告实施总结
 
 > **交付日期**：2026-11-29  
-> **实施范围**：P0 能力勘察 + P1 IDE 监控入口与界面 + P2 只读数据源/公开公告/6 款动效 + P3 桌面客户端 MCP App 插件与 `build.ps1` 打包集成。  
-> **安全边界**：本轮未修改本机客户端/IDE 安装目录、未向 `~/.gemini/config/plugins` 自动安装插件、未注册全局 Hook、未读取任何个人会话正文、未修改发布工作流或 `scripts/package-release.ps1`。正式构建产物零 `.tmp/` 依赖。
+> **实施范围**：P0 能力勘察 + P1 IDE 监控入口与界面 + P2 只读数据源/公开公告/6 款动效 + P3 桌面客户端 MCP App 插件与 `build.ps1` 打包集成 + 授权后的隔离副本实机宿主验证与缺陷闭环修复。  
+> **安全边界**：全程未修改本机客户端/IDE 正式安装目录、未结束正在运行的宿主进程、未向真实 `~/.gemini/config/plugins` 自动安装插件、未注册全局 Hook、未读取任何个人会话正文或登录凭证、未修改 `.github/workflows/release.yml` 或 `scripts/package-release.ps1`。正式构建产物零 `.tmp/` 依赖。
 
 ---
 
@@ -32,8 +32,8 @@
 
 | 宿主 / 来源 | 验证状态 | 会话与指标数据源 | `input` / `output` / `cacheRead` 字段及口径 | 空参 / 绑定规则 (D2) | CSP / 打包验证 |
 | --- | --- | --- | --- | --- | --- |
-| **Antigravity IDE 插件** | **只读结构已验证 + 合成单测与 VSIX 打包通过**；隔离 IDE 实机渲染待授权验证 | 优先 `node:sqlite` 只读读取 `conversation_summaries.db` + `conversations/<id>.db` (`gen_metadata` protobuf)；无 SQLite 时回退 `brain/<id>/.system_generated/logs/transcript.jsonl` | `gen_metadata` (`f2`/`f3`/`f5`) 与 `transcript.jsonl` (`input_tokens`/`output_tokens`/`cache_read_tokens`) 为互斥口径（`cacheIncludedInInput: false`）；未知口径自动切换并列柱图 (`grouped`) 且不求和；实测 `0` 与缺失 `—` 严格区分。 | 每面板独立 `(hostSource, sessionId)` 绑定，空参不猜第一条，后台他会话不抢占，暂停/离线保留快照与采样时间。 | 复用 `renderWebviewHtml`；静态守卫确认零 `style=""`/`.style.`、零 `.tmp/` 依赖。 |
-| **Antigravity Desktop App (`44.9.1`)** | **官方规范已验证 + 合成单测与打包 stdio 冒烟通过**；隔离 App 实机挂载待授权验证 | 复用同一套 `monitor-core` / `announcement-core` / `session-reader`；MCP Server 暴露 `open_session_monitor` (`aux_pane`+`global`) 与 4 个 `visibility: ["app"]` 只读工具 | 同上；通过 `structuredContent` 与 `ui://` 单文件 HTML（~203 KB，远低于 10 MiB 上限）交付；默认拒绝外部网络与持久化浏览器存储，所有持久化留在宿主端。 | 手动打开入参 `{}` 实测返回 `bindState: "unbound"` 与候选列表；显式传参或下拉选择后绑定。 | 自包含单文件 `text/html;profile=mcp-app`，零远程字体/CDN、零 `.tmp/` 依赖。 |
+| **Antigravity IDE 插件** | **隔离副本实机宿主已通过**（+ 合成单测与 VSIX 打包通过） | 优先 `node:sqlite` 只读读取 `conversation_summaries.db` + `conversations/<id>.db` (`gen_metadata` protobuf)；无 SQLite 时回退 `brain/<id>/.system_generated/logs/transcript.jsonl`；跨目录迁移自动按 `sessionId` 去重 | `gen_metadata` (`f2`/`f3`/`f5`) 与 `transcript.jsonl` (`input_tokens`/`output_tokens`/`cache_read_tokens`) 为互斥口径（`cacheIncludedInInput: false`）；未知口径自动切换并列柱图 (`grouped`) 且不求和；实测 `0` 与缺失 `—` 严格区分。 | 每面板独立 `(hostSource, sessionId)` 绑定，空参不猜第一条，后台他会话不抢占，暂停/离线保留快照与采样时间。 | 复用 `renderWebviewHtml`；隔离实机零控制台/CSP 错误、应用 DOM 零 `style=""`、零 `.tmp/` 依赖。 |
+| **Antigravity Desktop App (`44.9.1`)** | **严格 CSP Headless Chrome + 打包 `server.js` 端到端通过；原版隔离 App 实机受未登录 `onboarding` 门控阻塞（已诚实记录）** | 复用同一套 `monitor-core` / `announcement-core` / `session-reader`；MCP Server 暴露 `open_session_monitor` (`aux_pane`+`global`) 与 4 个 `visibility: ["app"]` 只读工具 | 同上；通过 `structuredContent` 与 `ui://` 单文件 HTML（~208 KB，远低于 10 MiB 上限）交付；默认拒绝外部网络与持久化浏览器存储，所有持久化留在宿主端。 | 手动打开入参 `{}` 实测返回 `bindState: "unbound"` 与候选列表；显式传参或下拉选择后绑定，点击「取消绑定」显式发送 `unbind: true` 解绑。 | 自包含单文件 `text/html;profile=mcp-app`，严格默认 CSP（`default-src 'none'` / `connect-src 'none'`）实测零违规，零远程字体/CDN、零 `.tmp/` 依赖。 |
 | **公开重置公告 (`Antigravity Resets`)** | **线上接口实时结构已验证 + 双进程并发认领单测通过** | 宿主通过 `httpClient`（代理优先、直连兜底、仅 HTTPS）请求 `https://antigravity-resets.com/api/v1/status` | 保存 `source`/`id`/`publishedAt`/`type` (`regular`/`banked`)/经 `validateHttpsUrl` 校验的原文链接；区分 `publishedAt` 与 `lastCheckedAt`；失败保留可信缓存与基线游标。 | 跨宿主共享 `%USERPROFILE%\.gemini\antigravity-proxy\monitor-state`，通过 OS 级 `openSync(..., "wx")` 原子认领。 | 仅允许 `https://` 原文外链打开。 |
 
 ---
@@ -93,13 +93,34 @@
 
 ---
 
-## 5. 验收矩阵当前状态（严格区分四种口径）
+## 5. 隔离实机验证发现并修复的真实缺陷（闭环复验）
 
-| 验收项 | 合成测试 / 自动化校验 | 打包产物冒烟校验 | IDE 隔离实机宿主 | Desktop App 隔离实机宿主 |
+在获得隔离副本实机验证授权后，采用 `robocopy` 临时副本 + 独立 `--user-data-dir` / `--extensions-dir` + 独立合成 `USERPROFILE` 沙盒 + CDP 自动化驱动，先后发现并修复了以下单元测试未能暴露的 10 处真实问题，且均已通过二次构建与全量复验：
+
+1. **桌面端解绑失效（`resources/desktop-plugin/desktop-bridge.js`）**：点击「取消绑定」未向 `monitor_get_snapshot` 显式传 `unbind: true`，导致服务端维持旧绑定；已修复并补回归单测。
+2. **侧栏公告轻卡纵向被压扁（`resources/ide-extension/media/sidebar.css`）**：`.sb-scroll` 为 flex 纵向容器，`.sb-ann-card` 含 `overflow: hidden` 且 `.card` 缺少 `flex-shrink: 0` 导致实机 IDE 中公告卡被压缩裁切；补齐 `flex-shrink: 0` 后实测完整展示（高度 `145px`）。
+3. **后台轮询中断播放中 Canvas 动效（`resources/ide-extension/media/celebration.js`、`monitor.js`）**：3–5 秒周期 `monitorUpdate` 到达若恰逢 0.82s 动效播放中，整页 `render()` 会清空重建 `#ann-canvas`；已增加 `isPlaying()` / `onEnd` 延迟重绘机制，复验 6/6 款动效均绘制有效像素且不被打断。
+4. **原版 `language_server` 跨目录迁移造成重复会话项（`resources/shared/session-reader.js`）**：隔离 IDE 启动时会把 `antigravity-ide/conversations/<id>.db` 同步索引或复制到 `antigravity/`，导致同时出现 `desktop::<id>` 与 `ide::<id>`；已增加物理目录反查与 `sessionId` 跨根去重，复验 4 条合成会话零重复。
+5. **深色与高对比度主题语义对比度偏暗（`resources/ide-extension/media/monitor.css`）**：补充 `:root[data-theme="dark"]`、`body.host-ide.vscode-dark` 与 `body.host-ide.vscode-high-contrast` 高亮语义色板。
+6. **切换语言时公告播报条残留旧语言（`resources/ide-extension/media/monitor.js`）**：改为存储语义状态 `{ kind, effectId }` 并在 `render()` 时实时按当前语言翻译。
+7. **桌面端图标圆点占位（`resources/ide-extension/media/monitor.js`）**：将桌面模式 `•` 占位符替换为轻量纯几何内联 `<svg>`（零外链字体、零 `style=""`、零 Emoji）。
+8. **启动自动拉取公告未尊重 `announcementIntervalSeconds=0`（`resources/ide-extension/extension.js`）**：启动 7.5s 延时拉取前检查设置值，为 `0` 时仅响应手动刷新。
+9. **失联 `stale` 会话下拉框显示跳回占位项（`resources/ide-extension/media/monitor.js`）**：当已绑定键不在候选项列表时补回对应 `<option>`。
+10. **验收脚本断言边界校准**：校验范围聚焦 `#app` 内部以排除 VS Code 宿主在 `<html>` 上自动注入的 `--vscode-*` 变量与内联 `<script>` 文本。
+
+---
+
+## 6. 验收矩阵当前状态（严格区分四种口径）
+
+| 验收项 | 合成测试 / 自动化校验 | 打包产物冒烟校验 | IDE 隔离实机宿主（`Antigravity IDE` 副本 + CDP） | Desktop 隔离实机（严格区分 Chrome CSP 宿主 vs 原版隔离 App） |
 | --- | --- | --- | --- | --- |
-| **M1–M2**（板块顺序、窄栏响应、焦点返回） | 已通过（`desktopPlugin.test.js` + CSS 响应式与弹窗焦点逻辑） | 已通过（VSIX 63 项 / 桌面 HTML 203 KB） | 待授权隔离实机截图验证 | 待授权隔离实机截图验证 |
-| **M3–M4**（D2 绑定隔离、真实零/缺失/未知口径/部分覆盖） | **已通过**（`monitorCore.test.js`、`sessionReader.test.js`） | 已通过 | 待授权隔离实机验证 | 待授权隔离实机验证 |
-| **N1–N3**（基线、双进程原子认领、banked/离线/预告/配置隔离、6 款预览与减动） | **已通过**（`announcement.test.js` 含双 Node 进程真实并发） | 已通过 | 待授权隔离实机验证 | 待授权隔离实机验证 |
-| **H1–H2**（能力协商、空参降级、CSP 零内联 `style`、三语 i18n、零 `.tmp/`） | **已通过**（`i18n.test.js`、`desktopPlugin.test.js`、CTest 10/10、JS 107/107） | **已通过**（`.\build.ps1 -RunTests` + VSIX/桌面打包 `require` 与 stdio 实测） | 待授权隔离实机验证 | 待授权隔离实机验证 |
+| **M1–M2**（板块顺序、窄栏/矮窗无溢出、折叠/展开、弹窗 Esc 焦点返回、复用原设置/日志） | **已通过**（`desktopPlugin.test.js`） | **已通过**（VSIX 716.5 KB / 桌面 HTML 212.7 KB） | **已通过**：板块顺序精确一致；侧栏 `299px`（公告卡 `145px` 无裁切）、主视图 `623px` 及窄矮 `153×493` 均零横向溢出、窄视口自动收起导轨；公告折叠/展开、请求展开、详情弹窗 `Esc` 焦点回到 `#ann-detail-btn`、原 `ConfigPanel` 与 `LogViewProvider` 均实机打开通过 | **Chrome 严格 CSP + 打包 `server.js` 已通过**：`320×580` / `360×640` / `400×640` / `960×720` 全零横向溢出，`<= 680px` 隐藏导轨、弹窗 Esc 焦点返回、只读代理与日志抽屉通过；**原版隔离 App 见下方说明** |
+| **M3–M4**（D2 绑定隔离、后台不抢占、真实 `0` / 缺失 `—` / 部分覆盖、防正文泄露） | **已通过**（`monitorCore.test.js`、`sessionReader.test.js`） | **已通过** | **已通过**：初始空参未关联（`—`）；绑定 `ide::syn-ide-001` 准确过滤分叉克隆父行（`3,600 / 1,270 / 7,800`）；后台写入 `syn-ide-002.db` 不抢占已选会话；切至 `syn-desk-partial` 准确呈现 `0 / 42 / —` 与「部分覆盖」徽章且零正文泄露 | **Chrome 严格 CSP + 打包 `server.js` 已通过**：空参 `{}` 启动 `unbound`、绑定 `syn-desk-sql`（`1,460 / 440 / 5,500`）与点击「取消绑定」回到 `unbound` 全部通过 |
+| **N1–N3**（基线、双进程原子认领、banked/离线/预告/配置隔离、6 款 Canvas 像素绘制与减动） | **已通过**（`announcement.test.js` 含双进程并发） | **已通过** | **已通过**：基线 A 不触发、新常规公告 B 仅产生 1 条真实认领记录；6/6 款 Canvas 动效均实测绘制非空像素且不改磁盘状态与认领记录；CDP 模拟 `prefers-reduced-motion: reduce` 下 Canvas 保持隐藏仅播报无障碍文案；点击详情仅写 `readIds` 不改 `claims/` | **Chrome 严格 CSP + 打包 `server.js` 已通过**：Canvas 像素绘制、减动模式无粒子、以及**真实打包版 `output/desktop-plugin/server.js` 与独立 IDE 子进程并发竞争仅 1 胜出**（自动避开上次动效）均已实测通过 |
+| **H1–H2**（能力协商、空参降级、CSP 零报错与零应用内联 `style`、三语/三主题、零 `.tmp/`） | **已通过**（CTest 10/10、JS 107/107、`i18n.test.js`） | **已通过**（`.\build.ps1 -RunTests` 退出码 0） | **已通过**：零 console 错误、零 CSP 违规、应用 DOM 零 `style=""`；实机切换浅色中文、深色英文（`rgb(31, 31, 31)`）、高对比度俄文（`rgb(0, 0, 0)`）并核对截图，零裸 i18n key | **Chrome 严格 CSP（`default-src 'none'`）已通过**：MCP `2025-11-25` 握手、零 console/CSP 报错、浅中/深英/浅俄（含动态播报条实时重译）零裸 key；**原版隔离 `Antigravity.exe`（44.9.1）**：独立副本与独立 `USERPROFILE` 成功拉起并开放 CDP，但无个人 Google 凭据停留在 `https://127.0.0.1:<port>/onboarding` 登录门控页，未进入已登录工作台，因此**原生桌面工作台 `aux_pane` 实机挂载仍待用户在已登录环境自行安装/启用后复核** |
 
-> **完成口径说明**：当前「合成测试通过」与「编译打包冒烟通过」均已闭环（CTest 10/10 + JS 单测 107/107 + VSIX 714.2 KB 零 `.tmp/` + 桌面 MCP App stdio 冒烟通过）；「IDE 宿主隔离实机通过」与「桌面宿主隔离实机通过」需在获得单独许可后于隔离副本中执行，本轮不以合成测试代替实机宿主签收。
+> **诚实完成口径**：
+> - **合成测试**：✅ 已通过（CTest 10/10 + JS 单测 107/107）。
+> - **构建与打包冒烟**：✅ 已通过（`output/ide/antigravity-proxy.vsix` 716.5 KB 零 `.tmp/`；`output/desktop-plugin` 完整自包含）。
+> - **IDE 宿主隔离实机**：✅ 已通过（隔离副本 `Antigravity IDE` 经 CDP 全项验证与浅/深/高对比度三语截图复核）。
+> - **桌面宿主实机**：⚠️ **分层结论**——真实 Headless Chrome 严格复现 Antigravity MCP App 默认 CSP + 打包版 `server.js` + 双宿主跨进程原子认领 **已全部通过**；原版隔离副本 `Antigravity.exe`（44.9.1）已验证可独立拉起不冲突，但因严守隔离约束未注入个人 Google 登录态，停留在 `/onboarding` 登录门控页，故**尚未完成原版桌面已登录工作台内 `aux_pane` 实际挂载签收**（不以 Chrome 验证替代原生工作台签收）。

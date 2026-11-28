@@ -68,6 +68,36 @@
   --radius-lg: 12px;
 }
 
+/* 桌面深色主题（hostContext.theme="dark"）高对比度语义色回退，确保 WCAG AA 可读性 */
+:root[data-theme="dark"] {
+  --e-bg: #15181F;
+  --e-rail: #1A1F29;
+  --e-surface: #1E2430;
+  --e-surface-sub: #252C3A;
+  --e-border: #334155;
+  --e-border-soft: #273244;
+  --e-text: #F1F5F9;
+  --e-text-2: #CBD5E1;
+  --e-text-3: #94A3B8;
+  --e-primary: #60A5FA;
+  --e-primary-soft: rgba(96, 165, 250, 0.16);
+  --e-primary-border: rgba(96, 165, 250, 0.42);
+  --e-green: #34D399;
+  --e-green-bar: #10B981;
+  --e-green-soft: rgba(52, 211, 153, 0.16);
+  --e-green-border: rgba(52, 211, 153, 0.42);
+  --e-amber: #FBBF24;
+  --e-amber-bar: #F59E0B;
+  --e-amber-soft: rgba(251, 191, 36, 0.16);
+  --e-amber-border: rgba(251, 191, 36, 0.42);
+  --e-red: #F87171;
+  --e-red-soft: rgba(248, 113, 113, 0.16);
+  --e-red-border: rgba(248, 113, 113, 0.42);
+  --e-violet: #C084FC;
+  --e-violet-soft: rgba(192, 132, 252, 0.16);
+  --e-violet-border: rgba(192, 132, 252, 0.44);
+}
+
 /* IDE 宿主优先使用 --vscode-* 主题变量（自动适配浅色 / 深色 / 高对比度主题） */
 body.host-ide {
   --bg: var(--vscode-editor-background, var(--e-bg));
@@ -96,6 +126,16 @@ body.host-ide {
   --font-mono: var(--vscode-editor-font-family, Consolas, monospace);
 }
 
+/* IDE 深色主题下：同步提亮彩笺紫与图元辅助色 */
+body.host-ide.vscode-dark {
+  --e-primary: #60A5FA;
+  --e-green: #34D399;
+  --e-amber: #FBBF24;
+  --e-violet: #C084FC;
+  --e-violet-soft: rgba(192, 132, 252, 0.16);
+  --e-violet-border: rgba(192, 132, 252, 0.44);
+}
+
 /* IDE 浅色主题下：小字状态色收深，保证浅底高对比度 */
 body.host-ide.vscode-light {
   --ok: #047857;
@@ -104,8 +144,17 @@ body.host-ide.vscode-light {
   --primary: #1D4ED8;
 }
 
-/* IDE 高对比度主题：加强轮廓与焦点可读性 */
-body.host-ide.vscode-high-contrast,
+/* IDE 高对比度主题：加强轮廓、焦点与纯黑底上的语义按钮可读性 */
+body.host-ide.vscode-high-contrast {
+  --border: var(--vscode-contrastBorder, currentColor);
+  --border-soft: var(--vscode-contrastBorder, currentColor);
+  --e-primary: #93C5FD;
+  --e-green: #6EE7B7;
+  --e-amber: #FDE68A;
+  --e-violet: #E9D5FF;
+  --e-violet-soft: rgba(233, 213, 255, 0.16);
+  --e-violet-border: rgba(233, 213, 255, 0.7);
+}
 body.host-ide.vscode-high-contrast-light {
   --border: var(--vscode-contrastBorder, currentColor);
   --border-soft: var(--vscode-contrastBorder, currentColor);
@@ -142,6 +191,17 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 
 .mono { font-family: var(--font-mono); }
 .nums { font-variant-numeric: tabular-nums; }
+.mon-svg-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: inline-block;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .sr-only {
   position: absolute;
   width: 1px;

@@ -334,8 +334,11 @@
   function createCelebrationPlayer(hooks) {
     let rafId = 0;
     let stopTimer = 0;
+    let playing = false;
 
     function stop() {
+      const wasPlaying = playing;
+      playing = false;
       if (rafId && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(rafId);
       }
@@ -351,6 +354,9 @@
         const ctx = canvas.getContext && canvas.getContext("2d");
         if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
         canvas.hidden = true;
+      }
+      if (wasPlaying && typeof hooks.onEnd === "function") {
+        try { hooks.onEnd(); } catch { /* ignore */ }
       }
     }
 
@@ -393,6 +399,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       if (card) card.classList.add("is-celebrating");
+      playing = true;
       const durationMs = Math.max(500, Math.min(1200, Number(hooks.durationMs) || DURATION_MS));
       const particles = buildParticles(effectId, cssW, cssH, createRng((Date.now() ^ Math.floor(Math.random() * 65535)) >>> 0));
       const startTs = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -416,7 +423,7 @@
       return { effectId, reduced: false, playedParticles: true };
     }
 
-    return { play, stop };
+    return { play, stop, isPlaying: () => playing };
   }
 
   return Object.freeze({

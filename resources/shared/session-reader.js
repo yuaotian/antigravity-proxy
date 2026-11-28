@@ -555,14 +555,28 @@ class SessionReader {
           for (const row of rows || []) {
             const sid = String(row?.conversation_id || "").trim();
             if (!sid) continue;
-            const hostSource = normalizeHostSourceFromAppDataDir(row?.app_data_dir, root.hostSource);
+            // 先按 app_data_dir 推断来源；若当前根目录不含该会话文件，则反查物理归属目录以避免双端跨索引产生重复项
+            let ownerRoot = root;
+            const fromAppDir = normalizeHostSourceFromAppDataDir(row?.app_data_dir, "");
+            const existsInDir = (dir) =>
+              fs.existsSync(path.join(dir, "conversations", `${sid}.db`)) ||
+              fs.existsSync(path.join(dir, "brain", sid, ".system_generated", "logs", "transcript.jsonl"));
+            if (fromAppDir) {
+              const matched = this.roots.find((r) => r.hostSource === fromAppDir && r.dir && existsInDir(r.dir));
+              if (matched) ownerRoot = matched;
+            }
+            if (!existsInDir(ownerRoot.dir)) {
+              const physical = this.roots.find((r) => r.dir && existsInDir(r.dir));
+              if (physical) ownerRoot = physical;
+            }
+            const hostSource = ownerRoot.hostSource || fromAppDir || root.hostSource;
             const key = MonitorCore.makeBindingKey(hostSource, sid);
             const killed = Boolean(Number(row?.killed));
             const running = !killed && (
               String(row?.status || "").toUpperCase() === "CASCADE_RUN_STATUS_RUNNING" ||
               Boolean(Number(row?.not_fully_idle))
             );
-            const title = String(row?.title || "").trim() || readAnnotationTitle(root.dir, sid);
+            const title = String(row?.title || "").trim() || readAnnotationTitle(ownerRoot.dir, sid) || readAnnotationTitle(root.dir, sid);
             const candidate = MonitorCore.normalizeSessionCandidate({
               hostSource,
               sessionId: sid,
@@ -574,7 +588,7 @@ class SessionReader {
             });
             if (!candidate) continue;
             byKey.set(key, candidate);
-            this.index.set(key, { rootDir: root.dir, meta: candidate });
+            this.index.set(key, { rootDir: ownerRoot.dir, meta: candidate });
           }
         } catch {
           // SQLite 锁冲突或结构差异时静默降级到目录扫描
@@ -652,7 +666,27 @@ class SessionReader {
       }
     }
 
-    return Array.from(byKey.values()).sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
+    // 按 sessionId 跨目录去重：Antigravity IDE 启动时可能把 antigravity-ide/conversations/<id>.db 迁移复制到 antigravity/，
+    // 若同一 sessionId 同时出现在多个根目录，仅保留较新/信息更完整的一份，避免下拉框出现两条重复会话
+    /** @type {Map<string, any>} */
+    const dedupById = new Map();
+    for (const cand of byKey.values()) {
+      const sidKey = String(cand.sessionId || "").toLowerCase();
+      const prev = dedupById.get(sidKey);
+      if (!prev) {
+        dedupById.set(sidKey, cand);
+        continue;
+      }
+      const prevHasRealTitle = prev.displayName && prev.displayName !== prev.sessionId && prev.displayName !== prev.shortId;
+      const curHasRealTitle = cand.displayName && cand.displayName !== cand.sessionId && cand.displayName !== cand.shortId;
+      const preferCur =
+        (curHasRealTitle && !prevHasRealTitle) ||
+        (curHasRealTitle === prevHasRealTitle && (cand.lastActiveAt || 0) > (prev.lastActiveAt || 0)) ||
+        (curHasRealTitle === prevHasRealTitle && (cand.lastActiveAt || 0) === (prev.lastActiveAt || 0) && cand.hostSource === "ide" && prev.hostSource !== "ide");
+      if (preferCur) dedupById.set(sidKey, cand);
+    }
+
+    return Array.from(dedupById.values()).sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
   }
 
   /**

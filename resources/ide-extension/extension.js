@@ -648,8 +648,12 @@ function activate(context) {
   const startupTimers = [
     setTimeout(() => void ipInfo.get(), 2500),
     setTimeout(() => void runGeminiCheck(), 4000),
-    // 公开重置公告：避开启动高峰，静默拉取并建立基线或同步最新公告
-    setTimeout(() => void monitorService.fetchAnnouncement({ manual: false }), 7500),
+    // 公开重置公告：避开启动高峰；仅在未关闭定时公告检查时自动静默拉取，尊重用户 announcementIntervalSeconds=0 设置
+    setTimeout(() => {
+      if (getSettings().announcementIntervalSeconds > 0) {
+        void monitorService.fetchAnnouncement({ manual: false });
+      }
+    }, 7500),
     // 外部编辑器 ACP 检测放在最后：只读配置文件 + 有界目录扫描，发现未走代理的 Agent 时提示一次
     setTimeout(() => void maybeHintAcp({
       ...acpDeps(),

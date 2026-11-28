@@ -156,6 +156,7 @@ body {
 
 /* ---------- 卡片 ---------- */
 .card {
+  flex-shrink: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px 10px 9px;
