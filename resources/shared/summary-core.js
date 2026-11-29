@@ -1,0 +1,390 @@
+/*
+ * 会话摘要位共享核心（纯函数、零依赖、UMD）：
+ * 供 IDE 插件宿主侧（设置校验、单测）与注入到 Agent 聊天页面的脚本共用，避免两份逻辑漂移。
+ *
+ * 内容：字段注册表、摘要配置校验、数字/时长/百分比格式化、宿主额度结构归一化、分段取值。
+ * 约定：实测 0 显示 "0"，缺失 null 显示 "—"；额度与上下文偏高时除颜色外还会给出 tone（配图标与文字）。
+ */
+(function (root, factory) {
+  "use strict";
+  const api = factory();
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  } else {
+    root.AGPSummaryCore = api;
+  }
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const STYLES = ["a", "b", "c", "d"];
+  const UNITS = ["cn", "en"];
+
+  /**
+   * 字段注册表：group 用于底部摘要在不同类别之间加竖线分隔；icon 为页面内置图标名。
+   * 标签分中英文两套，其它语言回退英文。
+   */
+  const FIELDS = {
+    title: {
+      io: { icon: "swap", zh: "输入 · 输出", en: "Input · Output" },
+      ctx: { icon: "stacks", zh: "上下文占用", en: "Context usage" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)" },
+      hit: { icon: "cached", zh: "缓存命中（上一轮）", en: "Cache hit (last turn)" },
+      total: { icon: "data", zh: "本会话 Token 合计", en: "Session tokens" },
+      ttft: { icon: "timer", zh: "首字时长（上一轮）", en: "Time to first token" },
+      cost: { icon: "cost", zh: "本会话折算费用", en: "Session cost estimate" },
+    },
+    usage: {
+      q5: { icon: "hourglass", zh: "5 小时额度（当前分组）", en: "5-hour quota (current group)", group: "q" },
+      qw: { icon: "schedule", zh: "每周额度（当前分组）", en: "Weekly quota (current group)", group: "q" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", group: "s" },
+      today: { icon: "chart", zh: "今日 Token", en: "Tokens today", group: "d" },
+      todayCost: { icon: "cost", zh: "今日折算费用", en: "Cost today (estimate)", group: "d" },
+      qOther: { icon: "hourglass", zh: "其他分组 5 小时额度", en: "5-hour quota (other group)", group: "q" },
+    },
+  };
+
+  const DEFAULT_FIELDS = {
+    title: [["io", true], ["ctx", true], ["tps", false], ["hit", false], ["total", false], ["ttft", false], ["cost", false]],
+    usage: [["q5", true], ["qw", true], ["tps", true], ["today", true], ["todayCost", false], ["qOther", false]],
+  };
+
+  /** 页面文案（中文 / 英文；俄文等其它语言回退英文） */
+  const TEXT = {
+    zh: {
+      overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
+      sessionTokens: "本会话 Token", speed: "吐字速度", lastAvg: "上一轮 · 会话均值", turnsCount: "共 {n} 轮请求",
+      composition: "Token 构成", cacheNotInInput: "缓存不计入输入", input: "输入", cacheRead: "缓存读取", output: "输出",
+      perTurn: "逐轮用量", recentTurns: "最近 {n} 轮", context: "上下文窗口", limit: "上限 {v}", mainAgent: "当前会话",
+      ctxWarn: "已用 {p}%，接近提醒线", ctxCrit: "已用 {p}%，建议压缩上下文", live: "实时指标", lastVsAvg: "上一轮 / 会话均值",
+      cacheHit: "缓存命中", ttft: "首字时长", reqs: "请求轮数", failed: "失败 {n}", cost: "折算费用", avg: "均值 {v}",
+      costHint: "按自定义价目折算，仅供参考", noPrice: "未设置价目", updatedAt: "数据更新于 {t}", openMonitor: "打开完整监控",
+      quota: "额度", allGroups: "所有分组", currentModel: "当前模型", fiveHour: "5 小时", weekly: "每周",
+      resetIn: "{d}后重置 · {t}", full: "满额", today: "今日", thisSession: "本会话", todayUsage: "今日用量", sessionUsage: "本会话用量",
+      allClients: "本机所有客户端", tokenTotal: "Token 合计", requests: "{n} 次请求", modelShare: "模型消耗占比", byToken: "按 Token",
+      sessionSpeed: "本会话速度", hostData: "宿主数据 · 刷新于 {t}", quotaUnavailable: "暂时拿不到额度数据", editPrices: "编辑价目",
+      fields: "摘要显示字段", selected: "已选 {n} 项", fieldsHint: "勾选要在摘要里常显的字段。序号越小越优先保留，宽度不够时从末尾开始收起。",
+      reset: "恢复默认", done: "完成", style: "摘要风格", styleA: "文字", styleB: "胶囊", styleC: "图标", styleD: "进度条",
+      unit: "单位", customize: "自定义摘要字段", close: "关闭", refresh: "刷新额度", moveUp: "上移", moveDown: "下移",
+      bridgeDown: "插件未连接，暂时没有会话数据", turnN: "第 {n} 轮", expand: "按 Enter 展开详情", none: "未选择常显字段",
+      d: "天", h: "小时", m: "分", lowQuota: "额度偏低", critQuota: "额度告急",
+      lab_ctx: "上下文", lab_tps: "吐字", lab_hit: "缓存", lab_total: "合计", lab_ttft: "首字", lab_cost: "约", lab_week: "周",
+      lab_today: "今日", lab_todayCost: "今日约", lab_input: "输入", lab_output: "输出",
+      thinkingOf: "输出中含思考 {v}", costPartial: "部分模型未设价目，仅供参考",
+    },
+    en: {
+      overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
+      sessionTokens: "Session tokens", speed: "Output speed", lastAvg: "Last turn · session avg", turnsCount: "{n} requests",
+      composition: "Token mix", cacheNotInInput: "Cache not counted as input", input: "Input", cacheRead: "Cache read", output: "Output",
+      perTurn: "Per turn", recentTurns: "Last {n} turns", context: "Context window", limit: "Limit {v}", mainAgent: "This conversation",
+      ctxWarn: "{p}% used, nearing the warning line", ctxCrit: "{p}% used, consider compacting", live: "Live metrics", lastVsAvg: "Last / avg",
+      cacheHit: "Cache hit", ttft: "First token", reqs: "Requests", failed: "{n} failed", cost: "Cost estimate", avg: "avg {v}",
+      costHint: "Estimated from your price table", noPrice: "No prices set", updatedAt: "Updated {t}", openMonitor: "Open full monitor",
+      quota: "Quota", allGroups: "All groups", currentModel: "Current model", fiveHour: "5 hours", weekly: "Weekly",
+      resetIn: "Resets in {d} · {t}", full: "Full", today: "Today", thisSession: "Session", todayUsage: "Usage today", sessionUsage: "Session usage",
+      allClients: "All local clients", tokenTotal: "Tokens", requests: "{n} requests", modelShare: "By model", byToken: "By tokens",
+      sessionSpeed: "Session speed", hostData: "From host · refreshed {t}", quotaUnavailable: "Quota is unavailable right now", editPrices: "Edit prices",
+      fields: "Summary fields", selected: "{n} selected", fieldsHint: "Tick the fields to show. Lower numbers stay visible longer when space runs out.",
+      reset: "Reset", done: "Done", style: "Style", styleA: "Text", styleB: "Pills", styleC: "Icons", styleD: "Meters",
+      unit: "Units", customize: "Customize summary", close: "Close", refresh: "Refresh quota", moveUp: "Move up", moveDown: "Move down",
+      bridgeDown: "Extension not connected, no session data", turnN: "Turn {n}", expand: "Press Enter for details", none: "No fields selected",
+      d: "d ", h: "h ", m: "m", lowQuota: "Quota low", critQuota: "Quota critical",
+      lab_ctx: "Ctx", lab_tps: "", lab_hit: "Cache", lab_total: "Total", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Wk",
+      lab_today: "Today", lab_todayCost: "Today ~", lab_input: "In", lab_output: "Out",
+      thinkingOf: "Output includes {v} thinking", costPartial: "Some models have no price; estimate only",
+    },
+  };
+
+  /** 取文案：缺失时回退英文，再回退键名；{x} 占位替换 */
+  function t(lang, key, params) {
+    const dict = TEXT[lang === "zh" ? "zh" : "en"];
+    let s = dict[key] !== undefined ? dict[key] : (TEXT.en[key] !== undefined ? TEXT.en[key] : key);
+    if (params) for (const k of Object.keys(params)) s = s.split(`{${k}}`).join(String(params[k]));
+    return s;
+  }
+
+  /** 由语言设置得到页面语言（zh / en） */
+  function resolveLang(value) {
+    const v = String(value || "").toLowerCase();
+    return v.startsWith("zh") ? "zh" : "en";
+  }
+
+  function fieldName(kind, id, lang) {
+    const f = FIELDS[kind] && FIELDS[kind][id];
+    if (!f) return id;
+    return lang === "zh" ? f.zh : f.en;
+  }
+
+  /**
+   * 校验字段列表：只保留已知字段、去重，并把遗漏的已知字段按默认顺序补在末尾（未勾选）。
+   * 接受 ["io","ctx"]（只列勾选项）或 [{id,on}] 两种形式。
+   */
+  function sanitizeFields(kind, raw) {
+    const known = FIELDS[kind] ? Object.keys(FIELDS[kind]) : [];
+    const out = [];
+    const seen = new Set();
+    const list = Array.isArray(raw) ? raw : null;
+    if (list) {
+      for (const item of list) {
+        const id = typeof item === "string" ? item : item && typeof item === "object" ? item.id : "";
+        const on = typeof item === "string" ? true : Boolean(item && item.on);
+        if (!known.includes(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, on });
+      }
+    }
+    if (!list) {
+      return DEFAULT_FIELDS[kind].map(([id, on]) => ({ id, on }));
+    }
+    for (const [id] of DEFAULT_FIELDS[kind]) {
+      if (!seen.has(id)) out.push({ id, on: false });
+    }
+    return out;
+  }
+
+  /** 设置里保存的形式：只存勾选项的有序 id 列表 */
+  function serializeFields(list) {
+    return (Array.isArray(list) ? list : []).filter((x) => x && x.on).map((x) => x.id);
+  }
+
+  /** 校验整份摘要配置 */
+  function sanitizeConfig(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const style = STYLES.includes(String(r.style)) ? String(r.style) : "a";
+    const unit = UNITS.includes(String(r.unit)) ? String(r.unit) : "cn";
+    const prices = {};
+    if (r.prices && typeof r.prices === "object" && !Array.isArray(r.prices)) {
+      for (const [k, v] of Object.entries(r.prices).slice(0, 64)) {
+        if (!k || typeof v !== "object" || v === null) continue;
+        const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
+        prices[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
+      }
+    }
+    return {
+      enabled: r.enabled !== false,
+      style,
+      unit,
+      titleFields: sanitizeFields("title", r.titleFields),
+      usageFields: sanitizeFields("usage", r.usageFields),
+      prices,
+    };
+  }
+
+  // ============================================================
+  // 格式化
+  // ============================================================
+
+  function isNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
+  /** Token 数：万/亿 或 K/M；null→“—”，0→“0” */
+  function formatTokens(v, unit) {
+    if (!isNum(v) || v < 0) return "—";
+    const n = Math.trunc(v);
+    if (n === 0) return "0";
+    if (unit === "en") {
+      if (n < 1000) return String(n);
+      if (n < 1e6) { const k = n / 1000; return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}K`; }
+      if (n < 1e9) { const m = n / 1e6; return `${m >= 100 ? Math.round(m) : Number(m.toFixed(2))}M`; }
+      return `${Number((n / 1e9).toFixed(2))}B`;
+    }
+    if (n < 10000) return n.toLocaleString("en-US");
+    if (n < 1e8) { const w = n / 1e4; return `${w >= 1000 ? Math.round(w) : Number(w.toFixed(1))}万`; }
+    return `${Number((n / 1e8).toFixed(2))}亿`;
+  }
+
+  /** 完整千分位（无障碍名称与提示用） */
+  function formatCount(v) {
+    if (!isNum(v) || v < 0) return "—";
+    return Math.trunc(v).toLocaleString("en-US");
+  }
+
+  function formatSpeed(v) {
+    return isNum(v) ? v.toFixed(1) : "—";
+  }
+
+  /** 毫秒 → 秒（一位小数） */
+  function formatSeconds(ms) {
+    return isNum(ms) ? (ms / 1000).toFixed(1) : "—";
+  }
+
+  function formatPct(v) {
+    return isNum(v) ? `${Number(v.toFixed(1))}%` : "—";
+  }
+
+  function formatUsd(v) {
+    if (!isNum(v)) return "—";
+    return v >= 100 ? `$${v.toFixed(0)}` : `$${v.toFixed(2)}`;
+  }
+
+  function formatClock(ms) {
+    if (!isNum(ms) || ms <= 0) return "—";
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  /** 重置时间：“2 小时 13 分后重置 · 18:57”；跨天时附月/日 */
+  function formatReset(resetMs, nowMs, lang) {
+    if (!isNum(resetMs) || resetMs <= 0) return "";
+    const diff = Math.max(0, resetMs - nowMs);
+    const mins = Math.round(diff / 60000);
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    const m = mins % 60;
+    const L = (k) => t(lang, k);
+    const sp = lang === "zh" ? " " : "";
+    let dur;
+    if (days > 0) dur = `${days}${sp}${L("d")}${sp}${hours}${sp}${L("h")}`;
+    else if (hours > 0) dur = `${hours}${sp}${L("h")}${sp}${m}${sp}${L("m")}`;
+    else dur = `${m}${sp}${L("m")}`;
+    const d = new Date(resetMs);
+    const p = (n) => String(n).padStart(2, "0");
+    const sameDay = new Date(nowMs).toDateString() === d.toDateString();
+    const at = sameDay ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    return t(lang, "resetIn", { d: dur.trim(), t: at });
+  }
+
+  // 额度色阶：剩余 ≥30% 常规，10%–30% 偏低，<10% 告急；上下文占用 ≥55% 提醒，≥80% 建议压缩
+  function quotaTone(frac) {
+    if (!isNum(frac)) return "normal";
+    return frac < 0.1 ? "error" : frac < 0.3 ? "warn" : "normal";
+  }
+
+  function ctxTone(frac) {
+    if (!isNum(frac)) return "normal";
+    return frac >= 0.8 ? "error" : frac >= 0.55 ? "warn" : "normal";
+  }
+
+  // ============================================================
+  // 宿主额度结构归一化（retrieveUserQuotaSummary 的 response）
+  // ============================================================
+
+  /**
+   * 把宿主返回的 groups[].buckets[] 归一为 [{ id, name, five, week }]；
+   * bucketId 形如 "gemini-5h" / "gemini-weekly" / "3p-5h"，前缀即分组键。
+   */
+  function normalizeQuota(response) {
+    const groups = response && Array.isArray(response.groups) ? response.groups : [];
+    const out = [];
+    for (const g of groups) {
+      const buckets = Array.isArray(g && g.buckets) ? g.buckets : [];
+      const item = { id: "", name: String((g && g.displayName) || "").trim(), five: null, week: null };
+      for (const b of buckets) {
+        const id = String((b && b.bucketId) || "").toLowerCase();
+        const m = id.match(/^(.+?)-(5h|weekly|week|daily)$/);
+        if (!m) continue;
+        item.id = item.id || m[1];
+        const rem = b.remaining && b.remaining.case === "remainingFraction" ? Number(b.remaining.value) : null;
+        const sec = b.resetTime && b.resetTime.seconds !== undefined ? Number(b.resetTime.seconds) : null;
+        const slot = {
+          frac: isNum(rem) ? Math.max(0, Math.min(1, rem)) : null,
+          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : null,
+          disabled: Boolean(b.disabled),
+        };
+        if (m[2] === "5h") item.five = slot;
+        else if (m[2] === "weekly" || m[2] === "week") item.week = slot;
+      }
+      if (item.id && (item.five || item.week)) out.push(item);
+    }
+    return out;
+  }
+
+  /** 当前所选模型属于哪个额度分组：Gemini 模型归 gemini，其余（Claude / GPT 等）归第三方分组 */
+  function groupIdForModel(modelLabel, groups) {
+    const label = String(modelLabel || "").toLowerCase();
+    const ids = (groups || []).map((g) => g.id);
+    if (/gemini/.test(label) && ids.includes("gemini")) return "gemini";
+    const other = ids.find((id) => id !== "gemini");
+    return other || ids[0] || "";
+  }
+
+  // ============================================================
+  // 摘要分段取值（与具体渲染风格无关）
+  // ============================================================
+
+  /**
+   * @param {"title" | "usage"} kind
+   * @param {string} id
+   * @param {{ lang: string, unit: string, session: any, today: any, quota: any[], groupId: string, isNew: boolean }} ctx
+   * @returns {{ lab: string, val: string, unit?: string, frac?: number, tone?: string, aria: string, in?: string, out?: string } | null}
+   */
+  function fieldValue(kind, id, ctx) {
+    const { lang, unit } = ctx;
+    const L = (k, p) => t(lang, k, p);
+    const s = ctx.session;
+    const last = s && s.last;
+    if (kind === "title") {
+      if (ctx.isNew) return null;
+      switch (id) {
+        case "io": {
+          const i = s && s.totals ? s.totals.input : null;
+          const o = s && s.totals ? s.totals.output : null;
+          return { lab: "", val: "", in: formatTokens(i, unit), out: formatTokens(o, unit), aria: `${L("input")} ${formatCount(i)}, ${L("output")} ${formatCount(o)}` };
+        }
+        case "ctx": {
+          const used = last ? last.contextTokens : null;
+          const lim = last ? last.contextLimit : null;
+          if (!isNum(used) || !isNum(lim) || lim <= 0) return { lab: L("lab_ctx"), val: isNum(used) ? formatTokens(used, unit) : "—", aria: `${L("context")} ${isNum(used) ? formatCount(used) : "—"}` };
+          const frac = Math.min(1, used / lim);
+          const p = Math.round(frac * 100);
+          return { lab: L("lab_ctx"), val: `${p}%`, frac, tone: ctxTone(frac), aria: `${L("context")} ${p}%` };
+        }
+        case "tps": return { lab: L("lab_tps"), val: formatSpeed(last ? last.tps : null), unit: "tok/s", aria: `${L("speed")} ${formatSpeed(last ? last.tps : null)} tok/s` };
+        case "hit": return { lab: L("lab_hit"), val: formatPct(last ? last.hitRate : null), aria: `${L("cacheHit")} ${formatPct(last ? last.hitRate : null)}` };
+        case "total": return { lab: L("lab_total"), val: formatTokens(s && s.totals ? s.totals.total : null, unit), aria: `${L("sessionTokens")} ${formatCount(s && s.totals ? s.totals.total : null)}` };
+        case "ttft": return { lab: L("lab_ttft"), val: formatSeconds(last ? last.ttftMs : null), unit: "s", aria: `${L("ttft")} ${formatSeconds(last ? last.ttftMs : null)} s` };
+        case "cost": return { lab: L("lab_cost"), val: formatUsd(s ? s.cost : null), aria: `${L("cost")} ${formatUsd(s ? s.cost : null)}` };
+        default: return null;
+      }
+    }
+    const groups = ctx.quota || [];
+    const cur = groups.find((g) => g.id === ctx.groupId) || null;
+    const other = groups.find((g) => g.id !== ctx.groupId) || null;
+    const qv = (g, slotKey, lab) => {
+      const slot = g && g[slotKey];
+      if (!slot || !isNum(slot.frac)) return { lab, val: "—", aria: `${lab} —` };
+      const p = Math.round(slot.frac * 100);
+      return { lab, val: `${p}%`, frac: slot.frac, tone: quotaTone(slot.frac), aria: `${g.name || g.id} ${lab} ${p}%` };
+    };
+    switch (id) {
+      case "q5": return qv(cur, "five", "5h");
+      case "qw": return qv(cur, "week", L("lab_week"));
+      case "qOther": return other ? qv(other, "five", `${(other.name || other.id).slice(0, 1).toUpperCase()}·5h`) : null;
+      case "tps": return ctx.isNew ? null : { lab: L("lab_tps"), val: formatSpeed(last ? last.tps : null), unit: "tok/s", aria: `${L("speed")} ${formatSpeed(last ? last.tps : null)} tok/s` };
+      case "today": {
+        const v = ctx.today && ctx.today.totals ? ctx.today.totals.total : null;
+        return { lab: L("lab_today"), val: formatTokens(v, unit), aria: `${L("todayUsage")} ${formatCount(v)}` };
+      }
+      case "todayCost": return { lab: L("lab_todayCost"), val: formatUsd(ctx.today ? ctx.today.cost : null), aria: `${L("todayUsage")} ${L("cost")} ${formatUsd(ctx.today ? ctx.today.cost : null)}` };
+      default: return null;
+    }
+  }
+
+  return Object.freeze({
+    STYLES,
+    UNITS,
+    FIELDS,
+    DEFAULT_FIELDS,
+    TEXT,
+    t,
+    resolveLang,
+    fieldName,
+    sanitizeFields,
+    serializeFields,
+    sanitizeConfig,
+    formatTokens,
+    formatCount,
+    formatSpeed,
+    formatSeconds,
+    formatPct,
+    formatUsd,
+    formatClock,
+    formatReset,
+    quotaTone,
+    ctxTone,
+    normalizeQuota,
+    groupIdForModel,
+    fieldValue,
+  });
+});

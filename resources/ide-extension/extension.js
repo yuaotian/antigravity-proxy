@@ -17,6 +17,7 @@
 
 const vscode = require("vscode");
 const fs = require("fs");
+const path = require("path");
 const Core = require("./lib/core");
 const I18n = require("./media/i18n");
 const { resolveInstallInfo } = require("./lib/installInfo");
@@ -45,6 +46,8 @@ const { previewShortcuts, enableShortcuts, restoreShortcuts } = require("./lib/d
 const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidecarConfig");
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
+const { SummaryBridge } = require("./lib/summaryBridge");
+const { SummaryDataMod, SummaryCore } = require("./lib/monitorShared");
 
 const CONFIG_SECTION = "antigravityProxy";
 // 首次引导只执行一次（全局状态，不随工作区变化）
@@ -356,6 +359,83 @@ function activate(context) {
     lang: currentLang,
     version: extVersion,
   }, opts);
+
+  // ---- 会话摘要位：version.dll 把注入脚本挂进 Agent 聊天页，本插件提供只读数据桥与设置读写 ----
+  const summaryData = new SummaryDataMod.SummaryData();
+  /** 读取并校验摘要设置（字段、风格、单位、价目），附带当前界面语言 */
+  const summaryConfig = () => {
+    const c = vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`);
+    const cfg = SummaryCore.sanitizeConfig({
+      enabled: c.get("enabled", true),
+      style: c.get("style", "a"),
+      unit: c.get("unit", "cn"),
+      titleFields: c.get("titleFields"),
+      usageFields: c.get("usageFields"),
+      prices: c.get("prices", {}),
+    });
+    return { ...cfg, lang: SummaryCore.resolveLang(currentLang()) };
+  };
+  /** 面板里的自定义写回用户全局设置；写入前再次校验，未知字段一律丢弃；改回默认值时删除该项，保持 settings.json 干净 */
+  const updateSummaryConfig = async (/** @type {any} */ patch) => {
+    const c = vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`);
+    const target = vscode.ConfigurationTarget.Global;
+    const defaults = SummaryCore.sanitizeConfig({});
+    const same = (/** @type {any} */ x, /** @type {any} */ y) => JSON.stringify(x) === JSON.stringify(y);
+    const put = (/** @type {string} */ key, /** @type {any} */ value, /** @type {any} */ def) => c.update(key, same(value, def) ? undefined : value, target);
+    if (patch.style !== undefined && SummaryCore.STYLES.includes(patch.style)) await put("style", patch.style, defaults.style);
+    if (patch.unit !== undefined && SummaryCore.UNITS.includes(patch.unit)) await put("unit", patch.unit, defaults.unit);
+    if (patch.titleFields) await put("titleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.titleFields)), SummaryCore.serializeFields(defaults.titleFields));
+    if (patch.usageFields) await put("usageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.usageFields)), SummaryCore.serializeFields(defaults.usageFields));
+  };
+  /** 注入脚本路径：打包后在 media/，仓库内开发时 summary-core.js 位于 resources/shared/ */
+  const summaryScripts = () => {
+    const packagedCore = path.join(context.extensionPath, "media", "summary-core.js");
+    const core = fs.existsSync(packagedCore) ? packagedCore : path.join(context.extensionPath, "..", "shared", "summary-core.js");
+    return [core, path.join(context.extensionPath, "media", "summary-page.js")];
+  };
+  const summaryBridge = new SummaryBridge({
+    data: summaryData,
+    getConfig: summaryConfig,
+    updateConfig: updateSummaryConfig,
+    scripts: summaryScripts(),
+    log,
+    onAction: async ({ type, id }) => {
+      // 多个 IDE 窗口各有一个数据桥，页面会把操作发给全部数据桥；只有当前获得焦点的窗口执行，避免在别的窗口打开页面
+      if (!vscode.window.state.focused) return { handled: false };
+      if (type === "openMonitor") {
+        // IDE 的 Agent 会话可能落在桌面端数据目录，按会话 ID 在候选里找到真实来源再绑定，避免监控页显示“已失联”
+        const cand = id ? monitorService.refreshSessions().find((x) => String(x.sessionId).toLowerCase() === id.toLowerCase()) : undefined;
+        openMonitor(id ? { hostSource: cand ? cand.hostSource : "ide", sessionId: id } : undefined);
+      } else if (type === "openPrices") {
+        await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary.prices`);
+      } else {
+        await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary`);
+      }
+      return { handled: true };
+    },
+  });
+  /** 按设置启停数据桥；登记文件每分钟刷新一次，防止被清理后页面找不到数据源 */
+  let summaryRegistryTimer;
+  const syncSummaryBridge = () => {
+    if (summaryConfig().enabled) {
+      void summaryBridge.start().catch((e) => log("warn", `会话摘要数据桥启动失败：${String(e && e.message || e)}`));
+      if (!summaryRegistryTimer) {
+        summaryRegistryTimer = setInterval(() => { if (summaryBridge.server) summaryBridge.writeRegistry(); }, 60000);
+        if (typeof summaryRegistryTimer.unref === "function") summaryRegistryTimer.unref();
+      }
+    } else {
+      summaryBridge.dispose();
+      if (summaryRegistryTimer) clearInterval(summaryRegistryTimer);
+      summaryRegistryTimer = undefined;
+    }
+  };
+  syncSummaryBridge();
+  context.subscriptions.push({
+    dispose: () => {
+      if (summaryRegistryTimer) clearInterval(summaryRegistryTimer);
+      summaryBridge.dispose();
+    },
+  });
 
   /** 外部编辑器 ACP 代理向导：命令面板、侧栏按钮与启动提示共用同一套依赖 */
   const acpDeps = () => ({ vscode, context, guard, t: tr, log });
@@ -729,6 +809,8 @@ function activate(context) {
         logView?.relocalize();
         void refresh(true);
       }
+      // 会话摘要位开关变化时启停数据桥（字段/风格变化由页面轮询自动拿到）
+      if (e.affectsConfiguration(`${CONFIG_SECTION}.summary.enabled`)) syncSummaryBridge();
       if (e.affectsConfiguration(CONFIG_SECTION)) {
         scheduleTimers();
         updater.stop();

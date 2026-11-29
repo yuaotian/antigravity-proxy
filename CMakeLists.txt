@@ -78,6 +78,7 @@ set(SOURCES_PROXY
   "src/proxy/VersionProxy.cpp"
   "src/update/UpdateChecker.cpp"
   "src/ide/IdeExtensionPrompt.cpp"
+  "src/ide/ConversationSummaryPatch.cpp"
 )
 
 # Resources
@@ -236,6 +237,15 @@ if(BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
   )
   add_test(NAME ide_extension_tests COMMAND ide_extension_tests)
+
+  # 会话摘要位入口改写纯逻辑（package.json main 定位与替换、原入口校验、入口脚本生成）
+  add_executable(conversation_summary_tests
+    "tests/test_conversation_summary.cpp"
+  )
+  target_include_directories(conversation_summary_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  add_test(NAME conversation_summary_tests COMMAND conversation_summary_tests)
 
   add_executable(udp_policy_tests
     "tests/test_udp_policy.cpp"

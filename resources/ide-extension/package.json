@@ -337,6 +337,107 @@
             "https://wget.la/"
           ],
           "description": "%config.updateMirrors%"
+        },
+        "antigravityProxy.summary.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.summaryEnabled%"
+        },
+        "antigravityProxy.summary.style": {
+          "type": "string",
+          "default": "a",
+          "enum": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ],
+          "enumDescriptions": [
+            "%config.summaryStyle.a%",
+            "%config.summaryStyle.b%",
+            "%config.summaryStyle.c%",
+            "%config.summaryStyle.d%"
+          ],
+          "description": "%config.summaryStyle%"
+        },
+        "antigravityProxy.summary.unit": {
+          "type": "string",
+          "default": "cn",
+          "enum": [
+            "cn",
+            "en"
+          ],
+          "enumDescriptions": [
+            "%config.summaryUnit.cn%",
+            "%config.summaryUnit.en%"
+          ],
+          "description": "%config.summaryUnit%"
+        },
+        "antigravityProxy.summary.titleFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "io",
+              "ctx",
+              "tps",
+              "hit",
+              "total",
+              "ttft",
+              "cost"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "io",
+            "ctx"
+          ],
+          "description": "%config.summaryTitleFields%"
+        },
+        "antigravityProxy.summary.usageFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "q5",
+              "qw",
+              "tps",
+              "today",
+              "todayCost",
+              "qOther"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "q5",
+            "qw",
+            "tps",
+            "today"
+          ],
+          "description": "%config.summaryUsageFields%"
+        },
+        "antigravityProxy.summary.prices": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "number",
+                "minimum": 0
+              },
+              "cacheRead": {
+                "type": "number",
+                "minimum": 0
+              },
+              "output": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          },
+          "markdownDescription": "%config.summaryPrices%"
         }
       }
     }

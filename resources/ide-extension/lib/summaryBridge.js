@@ -1,0 +1,221 @@
+// @ts-check
+"use strict";
+
+/**
+ * 会话摘要位数据桥（扩展宿主侧，本机回环 HTTP）。
+ *
+ * 链路：version.dll 让 IDE 主进程加载 out/agp-summary/main-hook.js →
+ *       该脚本把本插件的 summary-core.js + summary-page.js 注入 Agent 聊天页（http://127.0.0.1:<hub>/…?extensionView=true）→
+ *       页面脚本带随机令牌访问本桥读取会话数值、写回摘要设置。
+ *
+ * 安全边界：
+ * - 只监听 127.0.0.1 随机端口；每次启动生成 24 字节随机令牌，只写进当前用户目录下的登记文件；
+ * - 校验 Host（防 DNS 重绑定）、Origin（只接受 http://127.0.0.1:<端口>）与令牌（定长比较）；
+ * - 只返回数值、模型名与时间戳，不含会话标题、提示词或回复正文；请求体限 16 KB，只接受 JSON。
+ */
+
+const http = require("http");
+const crypto = require("crypto");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const ORIGIN_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}$/;
+const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
+const MAX_BODY = 16 * 1024;
+
+/** 登记目录：主进程注入脚本从这里发现可用的数据桥 */
+function defaultRegistryDir(homeDir = os.homedir()) {
+  return path.join(homeDir, ".gemini", "antigravity-proxy", "summary-bridge");
+}
+
+/** 进程是否仍存活（用于清理崩溃残留的登记文件） */
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return /** @type {any} */ (e).code === "EPERM";
+  }
+}
+
+class SummaryBridge {
+  /**
+   * @param {{
+   *   data: { session: (id: string, prices: any) => any, today: (prices: any) => any },
+   *   getConfig: () => any,
+   *   updateConfig: (patch: { style?: string, unit?: string, titleFields?: string[], usageFields?: string[] }) => Promise<void>,
+   *   onAction: (action: { type: string, id?: string }) => Promise<{ handled: boolean } | void> | { handled: boolean } | void,
+   *   scripts: string[],
+   *   log: (level: "debug" | "info" | "warn" | "error", text: string) => void,
+   *   registryDir?: string,
+   * }} deps
+   */
+  constructor(deps) {
+    this.deps = deps;
+    this.registryDir = deps.registryDir || defaultRegistryDir();
+    this.token = crypto.randomBytes(24).toString("hex");
+    this.port = 0;
+    /** @type {http.Server | null} */
+    this.server = null;
+    this.registryFile = path.join(this.registryDir, `bridge-${process.pid}.json`);
+  }
+
+  /** 启动监听并写登记文件；失败只记日志，不影响插件其它功能 */
+  async start() {
+    if (this.server) return this.port;
+    const server = http.createServer((req, res) => {
+      this.handle(req, res).catch((e) => {
+        this.deps.log("warn", `摘要数据桥处理请求失败：${String(e && e.message || e)}`);
+        if (!res.headersSent) this.send(res, req, 500, { error: "internal" });
+      });
+    });
+    server.keepAliveTimeout = 5000;
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve(undefined));
+    });
+    this.server = server;
+    const addr = server.address();
+    this.port = addr && typeof addr === "object" ? addr.port : 0;
+    this.writeRegistry();
+    this.deps.log("info", `会话摘要数据桥已启动：127.0.0.1:${this.port}`);
+    return this.port;
+  }
+
+  /** 写入（或刷新）本进程的登记文件，并顺手清理已退出进程留下的旧文件 */
+  writeRegistry() {
+    try {
+      fs.mkdirSync(this.registryDir, { recursive: true });
+      for (const name of fs.readdirSync(this.registryDir)) {
+        const m = name.match(/^bridge-(\d+)\.json$/);
+        if (m && Number(m[1]) !== process.pid && !isPidAlive(Number(m[1]))) {
+          try { fs.unlinkSync(path.join(this.registryDir, name)); } catch { /* 其它进程可能同时清理 */ }
+        }
+      }
+      const body = JSON.stringify({
+        v: 1,
+        pid: process.pid,
+        port: this.port,
+        token: this.token,
+        scripts: this.deps.scripts,
+        updatedAt: Date.now(),
+      });
+      const tmp = `${this.registryFile}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmp, this.registryFile);
+    } catch (e) {
+      this.deps.log("warn", `会话摘要登记文件写入失败：${String(/** @type {any} */ (e).message || e)}`);
+    }
+  }
+
+  dispose() {
+    try { if (this.server) this.server.close(); } catch { /* ignore */ }
+    this.server = null;
+    try { fs.unlinkSync(this.registryFile); } catch { /* 已不存在 */ }
+  }
+
+  /**
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   * @param {number} status
+   * @param {any} body
+   */
+  send(res, req, status, body) {
+    const origin = String(req.headers.origin || "");
+    const headers = {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    };
+    if (ORIGIN_RE.test(origin)) {
+      Object.assign(headers, {
+        "access-control-allow-origin": origin,
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "content-type, x-agp-token",
+        "access-control-max-age": "600",
+        vary: "Origin",
+      });
+    }
+    res.writeHead(status, headers);
+    res.end(body === null ? "" : JSON.stringify(body));
+  }
+
+  /** 定长比较令牌，避免按字节提前返回带来的时序差异 */
+  tokenOk(value) {
+    const a = Buffer.from(String(value || ""));
+    const b = Buffer.from(this.token);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  /** @param {http.IncomingMessage} req */
+  readJson(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      /** @type {Buffer[]} */
+      const chunks = [];
+      req.on("data", (c) => {
+        size += c.length;
+        if (size > MAX_BODY) { reject(new Error("body too large")); req.destroy(); return; }
+        chunks.push(c);
+      });
+      req.on("end", () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); } catch { reject(new Error("bad json")); }
+      });
+      req.on("error", reject);
+    });
+  }
+
+  /**
+   * @param {http.IncomingMessage} req
+   * @param {http.ServerResponse} res
+   */
+  async handle(req, res) {
+    // Host 必须是本桥地址，拒绝 DNS 重绑定
+    if (String(req.headers.host || "") !== `127.0.0.1:${this.port}`) return this.send(res, req, 403, { error: "host" });
+    const origin = String(req.headers.origin || "");
+    if (origin && !ORIGIN_RE.test(origin)) return this.send(res, req, 403, { error: "origin" });
+    if (req.method === "OPTIONS") return this.send(res, req, 204, null);
+    if (!this.tokenOk(req.headers["x-agp-token"])) return this.send(res, req, 401, { error: "token" });
+
+    const url = new URL(req.url || "/", `http://127.0.0.1:${this.port}`);
+    const cfg = this.deps.getConfig();
+    if (req.method === "GET" && url.pathname === "/v1/config") {
+      return this.send(res, req, 200, { config: cfg });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/session") {
+      const id = String(url.searchParams.get("id") || "");
+      if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+      return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices), config: cfg });
+    }
+    if (req.method === "GET" && url.pathname === "/v1/today") {
+      return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/config") {
+      if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
+      const body = /** @type {any} */ (await this.readJson(req));
+      /** @type {any} */
+      const patch = {};
+      if (typeof body.style === "string") patch.style = body.style;
+      if (typeof body.unit === "string") patch.unit = body.unit;
+      if (Array.isArray(body.titleFields)) patch.titleFields = body.titleFields.filter((x) => typeof x === "string").slice(0, 16);
+      if (Array.isArray(body.usageFields)) patch.usageFields = body.usageFields.filter((x) => typeof x === "string").slice(0, 16);
+      await this.deps.updateConfig(patch);
+      return this.send(res, req, 200, { config: this.deps.getConfig() });
+    }
+    if (req.method === "POST" && url.pathname === "/v1/action") {
+      if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
+      const body = /** @type {any} */ (await this.readJson(req));
+      const type = String(body.type || "");
+      if (!["openMonitor", "openPrices", "openSettings"].includes(type)) return this.send(res, req, 400, { error: "action" });
+      const id = typeof body.id === "string" && SESSION_ID_RE.test(body.id) ? body.id : undefined;
+      const r = await this.deps.onAction({ type, id });
+      // handled=false 表示本窗口没有焦点、未执行（由获得焦点的窗口执行）
+      return this.send(res, req, 200, { ok: true, handled: !(r && r.handled === false) });
+    }
+    return this.send(res, req, 404, { error: "not found" });
+  }
+}
+
+module.exports = { SummaryBridge, defaultRegistryDir, isPidAlive };

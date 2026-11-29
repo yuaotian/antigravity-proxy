@@ -41,5 +41,17 @@
   "config.updateMode.auto": "Скачать и установить автоматически",
   "config.updateInterval": "Интервал проверки обновлений в часах.",
   "config.updateDelay": "Задержка первой проверки после запуска, в секундах.",
-  "config.updateMirrors": "Зеркала GitHub перед прямым доступом; должны проксировать https://api.github.com (например https://gh-proxy.com/)."
+  "config.updateMirrors": "Зеркала GitHub перед прямым доступом; должны проксировать https://api.github.com (например https://gh-proxy.com/).",
+  "config.summaryEnabled": "Показывать сводку беседы в строке заголовка чата Agent и рядом с выбором модели (нужна version.dll из комплекта; после установки DLL перезапустите IDE).",
+  "config.summaryStyle": "Стиль сводки.",
+  "config.summaryStyle.a": "A · Текст",
+  "config.summaryStyle.b": "B · Плашки",
+  "config.summaryStyle.c": "C · Значки",
+  "config.summaryStyle.d": "D · Шкалы",
+  "config.summaryUnit": "Единицы для числа токенов.",
+  "config.summaryUnit.cn": "万 / 亿",
+  "config.summaryUnit.en": "K / M / B",
+  "config.summaryTitleFields": "Поля в строке заголовка чата по приоритету (при нехватке места последние скрываются первыми).",
+  "config.summaryUsageFields": "Поля рядом с выбором модели по приоритету.",
+  "config.summaryPrices": "Необязательный прайс для оценки стоимости, USD за миллион токенов. Ключ — имя модели, как в мониторе, например `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity списывает квоту, поэтому стоимость лишь оценка."
 }

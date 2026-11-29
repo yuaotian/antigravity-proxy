@@ -658,6 +658,7 @@ namespace Core {
         bool trafficLogging = false;    // Phase 3: 是否启用流量监控日志
         bool diagnosticsAgentIpProbe = false; // 默认关闭外部 IP 探测，降低 release 默认联网行为面
         std::string uiLoadNotify = "once";    // 加载提示策略：once/none/messagebox，默认每个版本成功提示一次
+        bool uiConversationSummary = true;     // 会话摘要位：IDE 主进程启动时写入钩子，在 Agent 聊天框标题行与输入框旁显示会话数据
         std::string buildVersion = "0";        // 来自 config.json 的 _version，用于更新检查比较
         UpdateConfig updates;                  // GitHub Release 更新检查配置（默认关闭）
         bool childInjection = true;     // Phase 2: 是否自动注入子进程
@@ -845,6 +846,10 @@ namespace Core {
                 if (j.contains("ui") && j["ui"].is_object()) {
                     const auto& ui = j["ui"];
                     uiLoadNotify = ui.value("load_notify", "once");
+                    // 会话摘要位开关：默认开启；只接受布尔值，其它类型按默认处理
+                    if (ui.contains("conversation_summary") && ui["conversation_summary"].is_boolean()) {
+                        uiConversationSummary = ui["conversation_summary"].get<bool>();
+                    }
                 }
                 trimInPlace(uiLoadNotify);
                 std::transform(uiLoadNotify.begin(), uiLoadNotify.end(), uiLoadNotify.begin(),
@@ -1086,6 +1091,7 @@ namespace Core {
                              ", traffic_logging=" + std::string(trafficLogging ? "true" : "false") +
                              ", diagnostics.agent_ip_probe=" + std::string(diagnosticsAgentIpProbe ? "true" : "false") +
                              ", ui.load_notify=" + uiLoadNotify +
+                             ", ui.conversation_summary=" + std::string(uiConversationSummary ? "true" : "false") +
                              ", updates.enabled=" + std::string(updates.enabled ? "true" : "false") +
                              ", updates.delay_ms=" + std::to_string(updates.check_delay_ms) +
                              ", updates.mirrors=" + std::to_string(updates.mirrors.size()));

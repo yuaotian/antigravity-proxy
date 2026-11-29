@@ -13,6 +13,7 @@
 #include "core/DllIdentity.hpp"
 #include "core/Logger.hpp"
 #include "hooks/ProcessName.hpp"
+#include "ide/ConversationSummaryPatch.hpp"
 #include "ide/IdeExtensionPrompt.hpp"
 #include "update/UpdateChecker.hpp"
 
@@ -296,6 +297,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             : "当前进程 " + processName + " 使用 NetworkService 旁路模式：仅安装进程创建 Hook");
         Hooks::Install(enableNetworkHooks);
         MaybeShowLoadNotifyAsync(true);
+        // IDE 主进程：会话摘要位需要在 Electron 读取 package.json 之前改好入口，因此在 DllMain 内同步执行（仅小文件读写）
+        ConversationSummary::ApplyAtStartup();
         // IDE 主进程：检测配套插件是否安装，未安装时后台询问并一键安装（其它进程内部直接返回）
         IdeExtension::MaybePromptInstallAsync(IsOpenUrlProtocolLaunch());
         // 更新检查默认关闭；启用后也只在后台异步提示，不阻塞 Hook 安装主流程。

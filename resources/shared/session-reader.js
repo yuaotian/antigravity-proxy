@@ -147,6 +147,14 @@ function decodeGenMetadataBlob(rawBytes, genIndex = 0) {
     outputTokens: /** @type {number | null} */ (null),
     cacheWriteTokens: /** @type {number | null} */ (null),
     cacheReadTokens: /** @type {number | null} */ (null),
+    // 输出中的思考 / 正文拆分（usage 字段 9 / 10），缺失为 null
+    thinkingTokens: /** @type {number | null} */ (null),
+    responseTokens: /** @type {number | null} */ (null),
+    // 本轮请求时的上下文占用与模型上下文上限（chatStartMetadata.contextWindowMetadata），缺失为 null
+    contextTokens: /** @type {number | null} */ (null),
+    contextLimit: /** @type {number | null} */ (null),
+    // 宿主展示用模型名（如 "Gemini 4 Neon (XHigh)"），与 model（优先 slug）分开保留
+    modelDisplay: "",
     ttftMs: /** @type {number | null} */ (null),
     decodeMs: /** @type {number | null} */ (null),
     latencyMs: /** @type {number | null} */ (null),
@@ -174,6 +182,8 @@ function decodeGenMetadataBlob(rawBytes, genIndex = 0) {
         else if (fn === 3) { out.outputTokens = v; sawField = true; }
         else if (fn === 4) { out.cacheWriteTokens = v; sawField = true; }
         else if (fn === 5) { out.cacheReadTokens = v; sawField = true; }
+        else if (fn === 9) out.thinkingTokens = v;
+        else if (fn === 10) out.responseTokens = v;
       } else if (fn === 1 && wt === 2) {
         const s = readSafeString(buf, st, uEnd).trim();
         if (s && !modelEnum) modelEnum = s;
@@ -200,12 +210,44 @@ function decodeGenMetadataBlob(rawBytes, genIndex = 0) {
     }
   }
 
+  /** 上下文窗口元数据：字段 1 = 本轮上下文占用，字段 4 = 模型上下文上限 */
+  function decodeContextWindow(cEnd) {
+    while (st.off < cEnd) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, st, cEnd)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (wt === 0 && fn === 1) out.contextTokens = Number(readVarint(buf, st, cEnd));
+      else if (wt === 0 && fn === 4) out.contextLimit = Number(readVarint(buf, st, cEnd));
+      else skipField(buf, st, wt, cEnd);
+    }
+  }
+
+  /** chatStartMetadata：只取字段 10（contextWindowMetadata），其余跳过 */
+  function decodeChatStart(sEnd) {
+    while (st.off < sEnd) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, st, sEnd)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn === 10 && wt === 2) {
+        const cEnd = readSubEnd(buf, st, sEnd);
+        decodeContextWindow(cEnd);
+        st.off = cEnd;
+      } else {
+        skipField(buf, st, wt, sEnd);
+      }
+    }
+  }
+
   function decodeInner(iEnd) {
     while (st.off < iEnd) {
       const tag = Number(BigInt.asUintN(32, readVarint(buf, st, iEnd)));
       const fn = tag >>> 3;
       const wt = tag & 7;
-      if (fn === 3 && wt === 0) {
+      if (fn === 9 && wt === 2) {
+        const sEnd = readSubEnd(buf, st, iEnd);
+        decodeChatStart(sEnd);
+        st.off = sEnd;
+      } else if (fn === 3 && wt === 0) {
         const v = Number(readVarint(buf, st, iEnd));
         if (!modelEnum) modelEnum = decodeModelEnum(v);
       } else if (fn === 4 && wt === 2) {
@@ -256,6 +298,7 @@ function decodeGenMetadataBlob(rawBytes, genIndex = 0) {
   }
 
   out.model = modelSlug || modelDisplay || modelEnum || "";
+  out.modelDisplay = modelDisplay || modelSlug || modelEnum || "";
   if (out.ttftMs !== null && out.decodeMs !== null) {
     out.latencyMs = Math.round((out.ttftMs + out.decodeMs) * 10) / 10;
   } else if (out.ttftMs !== null) {

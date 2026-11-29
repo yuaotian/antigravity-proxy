@@ -808,11 +808,13 @@ if (Test-Path $extSrc) {
     # 2) 共享配置核心与监控共享模块：严禁依赖 .tmp/，全部来自 resources/shared/
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\config-core.js") -Destination (Join-Path $extRoot "media\config-core.js") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\monitor-core.js") -Destination (Join-Path $extRoot "media\monitor-core.js") -Force
+    # 会话摘要位：纯逻辑核心既给插件宿主用，也由 IDE 主进程钩子注入 Agent 聊天页，因此与 summary-page.js 同放 media/
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\summary-core.js") -Destination (Join-Path $extRoot "media\summary-core.js") -Force
     $extSharedDir = Join-Path $extRoot "lib\shared"
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
     # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $extSharedDir -Recurse -Force
-    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "link-pref.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js")) {
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "link-pref.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
     }
 

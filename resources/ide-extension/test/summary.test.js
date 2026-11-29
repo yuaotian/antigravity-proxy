@@ -1,0 +1,369 @@
+// 会话摘要位单测：纯逻辑核心、数据层（合成 SQLite，只读数值）、本机数据桥、IDE 主进程钩子（从 DLL 源码提取）
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const http = require("http");
+const vm = require("vm");
+
+const Core = require("../../shared/summary-core.js");
+const { SummaryData, decodeStepMetadata, buildSessionSummary, startOfToday } = require("../../shared/summary-data.js");
+const { getDatabaseSync } = require("../../shared/session-reader.js");
+const { SummaryBridge } = require("../lib/summaryBridge.js");
+
+const REPO = path.resolve(__dirname, "..", "..", "..");
+
+// ============================================================
+// Protobuf 编码小工具（与 sessionReader.test.js 同款）
+// ============================================================
+
+function encodeVarint(val) {
+  let n = BigInt(val);
+  const bytes = [];
+  do {
+    let b = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n > 0n) b |= 0x80;
+    bytes.push(b);
+  } while (n > 0n);
+  return Buffer.from(bytes);
+}
+const tag = (fn, wt) => encodeVarint((fn << 3) | wt);
+const bytesField = (fn, payload) => {
+  const b = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
+  return Buffer.concat([tag(fn, 2), encodeVarint(b.length), b]);
+};
+const varintField = (fn, v) => Buffer.concat([tag(fn, 0), encodeVarint(v)]);
+
+function genBlob({ input, output, cacheRead, ttftMs, decodeMs, modelSlug, cascadeId }) {
+  const usage = Buffer.concat([varintField(2, input), varintField(3, output), varintField(5, cacheRead)]);
+  const dur = (ms) => Buffer.concat([varintField(1, Math.floor(ms / 1000)), varintField(2, Math.round((ms % 1000) * 1e6))]);
+  const meta = Buffer.concat([bytesField(1, "cascade_id"), bytesField(2, cascadeId)]);
+  const inner = Buffer.concat([bytesField(4, usage), bytesField(11, dur(ttftMs)), bytesField(12, dur(decodeMs)), bytesField(19, modelSlug), bytesField(20, meta)]);
+  return bytesField(1, inner);
+}
+
+/** steps.metadata：字段 1 时间戳、字段 9 usage（表示生成步骤）、字段 20.3 生成序号 */
+function stepMeta({ tsMs, genIndex, generation = true }) {
+  const ts = Buffer.concat([varintField(1, Math.floor(tsMs / 1000)), varintField(2, (tsMs % 1000) * 1e6)]);
+  const parts = [bytesField(1, ts)];
+  if (generation) parts.push(bytesField(9, Buffer.from([0x10, 0x01])));
+  if (genIndex > 0) parts.push(bytesField(20, varintField(3, genIndex)));
+  return Buffer.concat(parts);
+}
+
+// ============================================================
+// summary-core
+// ============================================================
+
+test("Token 格式化：万/亿 与 K/M，0 显示 0，缺失显示 —", () => {
+  assert.equal(Core.formatTokens(0, "cn"), "0");
+  assert.equal(Core.formatTokens(null, "cn"), "—");
+  assert.equal(Core.formatTokens(9999, "cn"), "9,999");
+  assert.equal(Core.formatTokens(124000, "cn"), "12.4万");
+  assert.equal(Core.formatTokens(128000000, "cn"), "1.28亿");
+  assert.equal(Core.formatTokens(1554, "en"), "1.6K");
+  assert.equal(Core.formatTokens(2280000, "en"), "2.28M");
+  assert.equal(Core.formatPct(93.25), "93.3%");
+  assert.equal(Core.formatSeconds(4200), "4.2");
+});
+
+test("字段清单校验：丢弃未知与重复字段，遗漏的已知字段补在末尾且不勾选", () => {
+  const list = Core.sanitizeFields("title", ["ctx", "bogus", "ctx", "tps"]);
+  assert.deepEqual(list.slice(0, 2), [{ id: "ctx", on: true }, { id: "tps", on: true }]);
+  assert.equal(list.length, Object.keys(Core.FIELDS.title).length);
+  assert.ok(list.slice(2).every((x) => x.on === false));
+  assert.deepEqual(Core.serializeFields(list), ["ctx", "tps"]);
+  // 未设置时用默认清单
+  assert.deepEqual(Core.serializeFields(Core.sanitizeFields("usage", undefined)), ["q5", "qw", "tps", "today"]);
+  const cfg = Core.sanitizeConfig({ style: "z", unit: "x", prices: { "M": { input: "2", cache: 0.5, output: -1 }, bad: 3 } });
+  assert.equal(cfg.style, "a");
+  assert.equal(cfg.unit, "cn");
+  assert.deepEqual(cfg.prices, { M: { input: 2, cacheRead: 0.5, output: 0 } });
+});
+
+test("宿主额度归一化与当前分组判定", () => {
+  const groups = Core.normalizeQuota({
+    groups: [
+      { displayName: "Gemini", buckets: [
+        { bucketId: "gemini-5h", remaining: { case: "remainingFraction", value: 0.97 }, resetTime: { seconds: 1764400000 } },
+        { bucketId: "gemini-weekly", remaining: { case: "remainingFraction", value: 0.08 } },
+      ] },
+      { displayName: "Claude and GPT", buckets: [{ bucketId: "3p-5h", remaining: { case: "remainingFraction", value: 1 } }] },
+      { displayName: "Unknown", buckets: [{ bucketId: "misc" }] },
+    ],
+  });
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].id, "gemini");
+  assert.equal(groups[0].five.resetMs, 1764400000 * 1000);
+  assert.equal(Core.groupIdForModel("Gemini 4 Neon Extra High", groups), "gemini");
+  assert.equal(Core.groupIdForModel("Claude Sonnet 4.6 (Thinking)", groups), "3p");
+  const ctx = { lang: "zh", unit: "cn", session: null, today: null, quota: groups, groupId: "gemini", isNew: false };
+  const q5 = Core.fieldValue("usage", "q5", ctx);
+  assert.equal(q5.val, "97%");
+  assert.equal(q5.tone, "normal");
+  // 偏低/告急除颜色外还有 tone（页面据此加图标与文字）
+  assert.equal(Core.fieldValue("usage", "qw", ctx).tone, "error");
+});
+
+test("摘要取值：New Chat 不出会话字段；上下文按上限给出百分比与提醒级别", () => {
+  const session = { totals: { input: 21432, output: 1554, total: 50000 }, last: { contextTokens: 450000, contextLimit: 512000, tps: 61.3 } };
+  const base = { lang: "zh", unit: "cn", session, today: null, quota: [], groupId: "", isNew: false };
+  const io = Core.fieldValue("title", "io", base);
+  assert.equal(io.in, "2.1万");
+  assert.equal(io.out, "1,554");
+  const ctx = Core.fieldValue("title", "ctx", base);
+  assert.equal(ctx.val, "88%");
+  assert.equal(ctx.tone, "error");
+  assert.equal(Core.fieldValue("title", "io", { ...base, isNew: true }), null);
+  assert.equal(Core.fieldValue("usage", "tps", { ...base, isNew: true }), null);
+  // 额度未取到时显示 —，不会误报 0%
+  assert.equal(Core.fieldValue("usage", "q5", base).val, "—");
+});
+
+// ============================================================
+// summary-data（合成会话库）
+// ============================================================
+
+test("steps.metadata 解码：时间戳、生成标记与序号", () => {
+  const m = decodeStepMetadata(stepMeta({ tsMs: 1764400000123, genIndex: 3 }));
+  assert.equal(m.tsMs, 1764400000123);
+  assert.equal(m.isGeneration, true);
+  assert.equal(m.genIndex, 3);
+  const plain = decodeStepMetadata(stepMeta({ tsMs: 1764400000000, genIndex: 0, generation: false }));
+  assert.equal(plain.isGeneration, false);
+  assert.equal(plain.genIndex, 0);
+});
+
+test("会话摘要与今日用量：只读数值列，正文列内容绝不出现在结果里", { skip: !getDatabaseSync() }, () => {
+  const DatabaseSync = getDatabaseSync();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-summary-"));
+  const dir = path.join(home, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const id = "0a1b2c3d-1111-2222-3333-444455556666";
+  const now = Date.now();
+  const yesterday = startOfToday(now) - 3600 * 1000;
+  const db = new DatabaseSync(path.join(dir, `${id}.db`));
+  db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB);");
+  const rows = [
+    { input: 1000, output: 200, cacheRead: 5000, ttftMs: 2000, decodeMs: 4000, modelSlug: "gemini-4-neon", cascadeId: id },
+    { input: 300, output: 600, cacheRead: 9000, ttftMs: 1000, decodeMs: 6000, modelSlug: "gemini-4-neon", cascadeId: id },
+  ];
+  rows.forEach((r, i) => { const b = genBlob(r); db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(i, b, b.length); });
+  const secret = "TOP-SECRET-PROMPT-TEXT";
+  db.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(0, stepMeta({ tsMs: yesterday, genIndex: 0 }), Buffer.from(secret));
+  db.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(1, stepMeta({ tsMs: now - 1000, genIndex: 1 }), Buffer.from(secret));
+  db.close();
+
+  const data = new SummaryData({ homeDir: home });
+  const prices = { "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 12 } };
+  const s = data.session(id, prices);
+  assert.equal(s.found, true);
+  assert.equal(s.reqs, 2);
+  assert.deepEqual([s.totals.input, s.totals.cache, s.totals.output], [1300, 14000, 800]);
+  assert.equal(s.last.tps, 100); // 600 / 6s
+  assert.equal(s.last.ttftMs, 1000);
+  assert.equal(s.turns.length, 2);
+  assert.equal(s.turns[1].tsMs, now - 1000);
+  assert.ok(s.cost > 0 && s.costPartial === false);
+  // 今日只统计时间戳落在今天的那一轮
+  const t = data.today(prices);
+  assert.equal(t.reqs, 1);
+  assert.equal(t.totals.input, 300);
+  assert.equal(JSON.stringify([s, t]).includes(secret), false);
+  // 不存在的会话：found=false，数值为空
+  const none = data.session("ffffffff-0000-0000-0000-000000000000", prices);
+  assert.equal(none.found, false);
+  assert.equal(none.totals, null);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("无价目时费用为空，部分模型缺价目时标记 partial", () => {
+  const turns = [
+    { gen: 0, tsMs: null, model: "a", input: 10, cache: 0, output: 10, thinking: null, ttftMs: null, decodeMs: null, contextTokens: null, contextLimit: null, error: false },
+    { gen: 1, tsMs: null, model: "b", input: 10, cache: 0, output: 10, thinking: null, ttftMs: null, decodeMs: null, contextTokens: null, contextLimit: null, error: false },
+  ];
+  assert.equal(buildSessionSummary("x", { mtimeMs: 1, turns }, {}).cost, null);
+  const partial = buildSessionSummary("x", { mtimeMs: 1, turns }, { a: { input: 1e6, cacheRead: 0, output: 0 } });
+  assert.equal(partial.cost, 10);
+  assert.equal(partial.costPartial, true);
+});
+
+// ============================================================
+// 数据桥
+// ============================================================
+
+function request(port, { method = "GET", path: p = "/", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers }, (res) => {
+      let text = "";
+      res.on("data", (c) => { text += c; });
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, json: text ? JSON.parse(text) : null }));
+    });
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户，操作按焦点窗口执行", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-bridge-"));
+  const patches = [];
+  const actions = [];
+  const bridge = new SummaryBridge({
+    data: { session: (id) => ({ id, found: false }), today: () => ({ reqs: 0 }) },
+    getConfig: () => ({ style: "a", prices: {} }),
+    updateConfig: async (p) => { patches.push(p); },
+    onAction: async (a) => { actions.push(a); return { handled: a.type !== "openSettings" }; },
+    scripts: ["C:/x/antigravity-proxy/media/summary-core.js"],
+    log: () => {},
+    registryDir: dir,
+  });
+  const port = await bridge.start();
+  try {
+    const reg = JSON.parse(fs.readFileSync(path.join(dir, `bridge-${process.pid}.json`), "utf8"));
+    assert.equal(reg.port, port);
+    assert.match(reg.token, /^[0-9a-f]{48}$/);
+    const host = `127.0.0.1:${port}`;
+    const origin = "http://127.0.0.1:14826";
+    const ok = { host, origin, "x-agp-token": reg.token };
+
+    assert.equal((await request(port, { path: "/v1/config", headers: { host, origin } })).status, 401);
+    assert.equal((await request(port, { path: "/v1/config", headers: { ...ok, origin: "https://evil.example" } })).status, 403);
+    assert.equal((await request(port, { path: "/v1/config", headers: { ...ok, host: `localhost:${port}` } })).status, 403);
+    const pre = await request(port, { method: "OPTIONS", path: "/v1/session", headers: { host, origin } });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers["access-control-allow-origin"], origin);
+
+    assert.equal((await request(port, { path: "/v1/session?id=../../etc", headers: ok })).status, 400);
+    const s = await request(port, { path: "/v1/session?id=0a1b2c3d-1111", headers: ok });
+    assert.equal(s.status, 200);
+    assert.equal(s.json.session.id, "0a1b2c3d-1111");
+
+    assert.equal((await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "text/plain" }, body: "{}" })).status, 415);
+    const c = await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ style: "b", titleFields: ["io", 3, "ctx"], evil: true }) });
+    assert.equal(c.status, 200);
+    assert.deepEqual(patches[0], { style: "b", titleFields: ["io", "ctx"] });
+
+    assert.equal((await request(port, { method: "POST", path: "/v1/action", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ type: "runShell" }) })).status, 400);
+    const a1 = await request(port, { method: "POST", path: "/v1/action", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ type: "openMonitor", id: "0a1b2c3d-1111" }) });
+    assert.equal(a1.json.handled, true);
+    const a2 = await request(port, { method: "POST", path: "/v1/action", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ type: "openSettings", id: "bad id!" }) });
+    assert.equal(a2.json.handled, false);
+    assert.deepEqual(actions, [{ type: "openMonitor", id: "0a1b2c3d-1111" }, { type: "openSettings", id: undefined }]);
+  } finally {
+    bridge.dispose();
+  }
+  assert.equal(fs.existsSync(path.join(dir, `bridge-${process.pid}.json`)), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ============================================================
+// IDE 主进程钩子（原文在 DLL 源码的原始字符串里）
+// ============================================================
+
+function rawString(name) {
+  const src = fs.readFileSync(path.join(REPO, "src", "ide", "ConversationSummaryHookJs.hpp"), "utf8");
+  const start = src.indexOf(`inline const char* ${name}()`);
+  assert.ok(start >= 0, `缺少 ${name}`);
+  const open = src.indexOf('R"AGPJS(', start) + 'R"AGPJS('.length;
+  const close = src.indexOf(')AGPJS"', open);
+  return src.slice(open, close);
+}
+
+/** 用假的 electron 运行钩子，返回事件触发器与执行记录 */
+function runHook(home) {
+  const handlers = {};
+  const executed = [];
+  const frames = [];
+  const fakeElectron = {
+    app: {
+      on: (ev, fn) => { handlers[ev] = fn; },
+      whenReady: () => Promise.resolve(),
+    },
+    webContents: { getAllWebContents: () => [{ isDestroyed: () => false, mainFrame: { framesInSubtree: frames } }] },
+    webFrameMain: { fromId: (pid, rid) => frames.find((f) => f.pid === pid && f.rid === rid) || null },
+  };
+  const fakeOs = { ...os, homedir: () => home };
+  // fs.watch 换成空实现，避免测试进程被目录监听挂住
+  const fakeFs = { ...fs, watch: () => ({ on() {} }) };
+  const req = (m) => (m === "electron" ? fakeElectron : m === "os" ? fakeOs : m === "fs" ? fakeFs : require(m));
+  const intervals = [];
+  vm.runInNewContext(rawString("HookScript"), {
+    require: req, process, console, Buffer,
+    setTimeout, clearTimeout,
+    setInterval: (fn, ms) => { const h = setInterval(fn, ms); intervals.push(h); return h; },
+  }, { filename: "agp-summary-hook.cjs" });
+  const addFrame = (url, pid, rid) => {
+    const f = { url, pid, rid, executeJavaScript: (code) => { executed.push({ url, code }); return Promise.resolve(); } };
+    frames.push(f);
+    return f;
+  };
+  const load = (f) => {
+    const wcHandlers = {};
+    handlers["web-contents-created"]({}, { on: (ev, fn) => { wcHandlers[ev] = fn; } });
+    wcHandlers["did-frame-finish-load"]({}, false, f.pid, f.rid);
+  };
+  return { executed, addFrame, load, stop: () => intervals.forEach(clearInterval) };
+}
+
+test("主进程钩子：只注入本机聊天页；有数据桥时下发脚本与地址，没有时只清理界面", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-hook-"));
+  const reg = path.join(home, ".gemini", "antigravity-proxy", "summary-bridge");
+  const ext = path.join(home, "ext", "yuaotian.antigravity-proxy-9.9.9", "media");
+  fs.mkdirSync(reg, { recursive: true });
+  fs.mkdirSync(ext, { recursive: true });
+  fs.writeFileSync(path.join(ext, "summary-core.js"), "window.CORE_LOADED=1;");
+  fs.writeFileSync(path.join(ext, "summary-page.js"), "window.PAGE_LOADED=1;");
+  const hook = runHook(home);
+  try {
+    const chat = hook.addFrame("http://127.0.0.1:14826/c/abc?extensionView=true&ideVersion=1", 1, 2);
+    const other = hook.addFrame("https://example.com/?extensionView=true", 1, 3);
+
+    hook.load(chat);
+    assert.equal(hook.executed.length, 1);
+    assert.match(hook.executed[0].code, /__agpSummary\.destroy/);
+    assert.doesNotMatch(hook.executed[0].code, /CORE_LOADED/);
+
+    fs.writeFileSync(path.join(reg, `bridge-${process.pid}.json`), JSON.stringify({
+      v: 1, pid: process.pid, port: 51234, token: "ab".repeat(24), updatedAt: Date.now(),
+      scripts: [path.join(ext, "summary-page.js"), path.join(ext, "summary-core.js"), "C:/evil/summary-page.js"],
+    }));
+    hook.load(chat);
+    hook.load(other);
+    assert.equal(hook.executed.length, 2);
+    const code = hook.executed[1].code;
+    assert.ok(code.indexOf("CORE_LOADED") < code.indexOf("PAGE_LOADED"), "core 必须先于 page");
+    assert.match(code, /"port":51234/);
+
+    // 登记里的进程已退出：视为没有数据桥
+    fs.writeFileSync(path.join(reg, `bridge-${process.pid}.json`), JSON.stringify({ v: 1, pid: 999999, port: 1, token: "ab".repeat(24), scripts: [] }));
+    hook.load(chat);
+    assert.match(hook.executed[2].code, /__agpSummary\.destroy/);
+  } finally {
+    hook.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("入口模板：先导入钩子再导入原入口，并保留还原标记", () => {
+  const entry = rawString("EntryTemplate").split("{{ORIGINAL}}").join("main.js");
+  assert.ok(entry.indexOf('import "./agp-summary-hook.cjs";') < entry.indexOf('import "./main.js";'));
+  assert.match(entry, /agp-original-main: \.\/out\/main\.js/);
+  // 钩子脚本必须是合法的 CommonJS 脚本
+  assert.doesNotThrow(() => new vm.Script(rawString("HookScript")));
+});
+
+test("页面注入脚本：语法合法，重复注入同版本只更新数据桥", () => {
+  const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  assert.doesNotThrow(() => new vm.Script(code, { filename: "summary-page.js" }));
+  // 已有同版本实例时只调用 setBridges，不重复创建界面
+  let got = null;
+  const win = { __agpSummary: { version: "1", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  vm.runInNewContext(code, { window: win });
+  assert.deepEqual(got, [{ port: 1, token: "x" }]);
+});

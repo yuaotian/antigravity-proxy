@@ -41,5 +41,17 @@
   "config.updateMode.auto": "Download and install automatically",
   "config.updateInterval": "Update check interval in hours.",
   "config.updateDelay": "Delay before the first update check after startup, in seconds.",
-  "config.updateMirrors": "GitHub mirrors tried before direct access. They must forward https://api.github.com (for example https://gh-proxy.com/)."
+  "config.updateMirrors": "GitHub mirrors tried before direct access. They must forward https://api.github.com (for example https://gh-proxy.com/).",
+  "config.summaryEnabled": "Show the conversation summary in the Agent chat title row and next to the model picker (needs the bundled version.dll; restart the IDE after installing the DLL).",
+  "config.summaryStyle": "Summary style.",
+  "config.summaryStyle.a": "A · Text",
+  "config.summaryStyle.b": "B · Pills",
+  "config.summaryStyle.c": "C · Icons",
+  "config.summaryStyle.d": "D · Meters",
+  "config.summaryUnit": "Number units for token counts.",
+  "config.summaryUnit.cn": "万 / 亿",
+  "config.summaryUnit.en": "K / M / B",
+  "config.summaryTitleFields": "Fields shown in the chat title row, in priority order (the last ones fold first when space runs out).",
+  "config.summaryUsageFields": "Fields shown next to the model picker, in priority order.",
+  "config.summaryPrices": "Optional price table for cost estimates, in USD per million tokens. Keys are model names as shown in the monitor, for example `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity bills by quota, so costs are estimates only."
 }

@@ -41,5 +41,17 @@
   "config.updateMode.auto": "自动下载并安装",
   "config.updateInterval": "更新检查间隔（小时）。",
   "config.updateDelay": "启动后首次检查的延迟（秒）。",
-  "config.updateMirrors": "优先于直连使用的 GitHub 镜像，必须能转发 https://api.github.com（例如 https://gh-proxy.com/）。"
+  "config.updateMirrors": "优先于直连使用的 GitHub 镜像，必须能转发 https://api.github.com（例如 https://gh-proxy.com/）。",
+  "config.summaryEnabled": "在 Agent 聊天框标题行与模型选择旁显示会话摘要（需要配套的 version.dll；首次安装 DLL 后重启 IDE 生效）。",
+  "config.summaryStyle": "摘要风格。",
+  "config.summaryStyle.a": "A · 文字",
+  "config.summaryStyle.b": "B · 胶囊",
+  "config.summaryStyle.c": "C · 图标",
+  "config.summaryStyle.d": "D · 进度条",
+  "config.summaryUnit": "Token 数字单位。",
+  "config.summaryUnit.cn": "万 / 亿",
+  "config.summaryUnit.en": "K / M / B",
+  "config.summaryTitleFields": "标题行摘要显示的字段，按优先级排序（空间不够时从末尾开始收起）。",
+  "config.summaryUsageFields": "模型选择旁摘要显示的字段，按优先级排序。",
+  "config.summaryPrices": "可选的折算价目（美元 / 百万 Token），键为监控里显示的模型名，例如 `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`。Antigravity 按额度计费，费用仅供参考。"
 }

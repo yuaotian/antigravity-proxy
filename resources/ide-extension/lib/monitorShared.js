@@ -20,9 +20,14 @@ function loadModule(packagedPath, devPath) {
 const MonitorCore = loadModule("../media/monitor-core.js", "../../shared/monitor-core.js");
 const AnnouncementCore = loadModule("./shared/announcement-core.js", "../../shared/announcement-core.js");
 const SessionReaderMod = loadModule("./shared/session-reader.js", "../../shared/session-reader.js");
+// 会话摘要位：数据层（只读数值）与纯逻辑核心（页面注入脚本也使用同一份 summary-core.js）
+const SummaryDataMod = loadModule("./shared/summary-data.js", "../../shared/summary-data.js");
+const SummaryCore = loadModule("../media/summary-core.js", "../../shared/summary-core.js");
 
 module.exports = {
   MonitorCore,
   AnnouncementCore,
   SessionReaderMod,
+  SummaryDataMod,
+  SummaryCore,
 };
