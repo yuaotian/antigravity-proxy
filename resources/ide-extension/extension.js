@@ -30,18 +30,21 @@ const { LogService } = require("./lib/logService");
 const { LogViewProvider } = require("./lib/logView");
 const { IpInfoService } = require("./lib/ipInfo");
 const { checkGemini } = require("./lib/geminiCheck");
-const { ExtensionUpdater } = require("./lib/updater");
+const { ExtensionUpdater, DEFAULT_MIRRORS } = require("./lib/updater");
 const { probeProxy } = require("./lib/proxyProbe");
 const { scanLocalProxies } = require("./lib/proxyScan");
 const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
-const { prepareAgyLaunch, openAgyTerminal } = require("./lib/agyTerminal");
+const { prepareAgyLaunch, openAgyTerminal, detectShell } = require("./lib/agyTerminal");
+const { installPwsh } = require("./lib/pwshInstaller");
+const { readLoadStatus, decideNotice } = require("./lib/loadStatus");
+const { candidateLogDirs } = require("./lib/logTail");
 const { detectDesktopPlugin } = require("./lib/desktopPluginDeploy");
 const { createDesktopHub } = require("./lib/desktopHub");
-const { launchClient, userDataDir: desktopUserDataDir } = require("./lib/desktopLauncher");
-const { createI18nHost } = require("./lib/desktopI18nHost");
+const { userDataDir: desktopUserDataDir } = require("./lib/desktopLauncher");
+const { createI18nHost, sharedDir: i18nSharedDir } = require("./lib/desktopI18nHost");
 const { previewShortcuts, enableShortcuts, restoreShortcuts } = require("./lib/desktopShortcutManager");
 const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidecarConfig");
 const { MonitorService } = require("./lib/monitorService");
@@ -68,7 +71,7 @@ function activate(context) {
   if (!info.supported) {
     // 非 Windows：代理补丁为 version.dll 劫持方案，不适用；命令给出明确说明而不是静默失败
     const unsupported = () => vscode.window.showInformationMessage(tr("ext.unsupported"));
-    for (const id of ["openSettings", "openMonitor", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal", "launchDesktopI18n", "stopDesktopI18n", "enableDesktopShortcuts", "restoreDesktopShortcuts"]) {
+    for (const id of ["openSettings", "openMonitor", "testProxy", "repairPatch", "restartIde", "openLogs", "scanProxy", "openLogsWindow", "checkGemini", "refreshIp", "checkUpdate", "focusSidebar", "switchLanguage", "setupAcp", "checkClientPatch", "openAgyTerminal", "installPwsh", "stopDesktopI18n", "enableDesktopShortcuts", "restoreDesktopShortcuts"]) {
       context.subscriptions.push(vscode.commands.registerCommand(`${CONFIG_SECTION}.${id}`, unsupported));
     }
     return;
@@ -371,6 +374,10 @@ function activate(context) {
       unit: c.get("unit", "cn"),
       titleFields: c.get("titleFields"),
       usageFields: c.get("usageFields"),
+      // 桌面客户端独立的一套：放置位置与两组字段
+      clientPlacement: c.get("clientPlacement"),
+      clientTitleFields: c.get("clientTitleFields"),
+      clientUsageFields: c.get("clientUsageFields"),
       prices: c.get("prices", {}),
     });
     return { ...cfg, lang: SummaryCore.resolveLang(currentLang()) };
@@ -386,6 +393,10 @@ function activate(context) {
     if (patch.unit !== undefined && SummaryCore.UNITS.includes(patch.unit)) await put("unit", patch.unit, defaults.unit);
     if (patch.titleFields) await put("titleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.titleFields)), SummaryCore.serializeFields(defaults.titleFields));
     if (patch.usageFields) await put("usageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.usageFields)), SummaryCore.serializeFields(defaults.usageFields));
+    // 桌面客户端的放置位置与字段（与 IDE 各存一份）；写入前同样按注册表校验，改回默认值时删除该项
+    if (patch.clientPlacement !== undefined && SummaryCore.PLACEMENTS.includes(patch.clientPlacement)) await put("clientPlacement", patch.clientPlacement, defaults.clientPlacement);
+    if (patch.clientTitleFields) await put("clientTitleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.clientTitleFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientTitleFields));
+    if (patch.clientUsageFields) await put("clientUsageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.clientUsageFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientUsageFields));
   };
   /** 注入脚本路径：打包后在 media/，仓库内开发时 summary-core.js 位于 resources/shared/ */
   const summaryScripts = () => {
@@ -399,9 +410,10 @@ function activate(context) {
     updateConfig: updateSummaryConfig,
     scripts: summaryScripts(),
     log,
-    onAction: async ({ type, id }) => {
-      // 多个 IDE 窗口各有一个数据桥，页面会把操作发给全部数据桥；只有当前获得焦点的窗口执行，避免在别的窗口打开页面
-      if (!vscode.window.state.focused) return { handled: false };
+    onAction: async ({ type, id, client }) => {
+      // IDE 聊天页：多个窗口各有一个数据桥，页面把操作发给全部数据桥，只有当前获得焦点的窗口执行，避免在别的窗口打开页面；
+      // 桌面客户端里点击时没有 IDE 窗口获得焦点，页面只发给最近活跃的一个数据桥并带 client 标记，此时直接执行
+      if (!client && !vscode.window.state.focused) return { handled: false };
       if (type === "openMonitor") {
         // IDE 的 Agent 会话可能落在桌面端数据目录，按会话 ID 在候选里找到真实来源再绑定，避免监控页显示“已失联”
         const cand = id ? monitorService.refreshSessions().find((x) => String(x.sessionId).toLowerCase() === id.toLowerCase()) : undefined;
@@ -436,6 +448,49 @@ function activate(context) {
       summaryBridge.dispose();
     },
   });
+
+  // ---- 桌面客户端钩子的常驻登记：客户端目录里的 DLL 钩子读取它，找到本插件的翻译与摘要脚本；
+  //      不随 IDE 退出而删除，因此不开 IDE 直接打开客户端，界面翻译也能自动生效（会话数值需要 IDE 的数据桥） ----
+  const clientHookFile = path.join(require("os").homedir(), ".gemini", "antigravity-proxy", "client-hook.json");
+  const writeClientHookRegistry = () => {
+    try {
+      const shared = i18nSharedDir();
+      const cfg = summaryConfig();
+      const body = {
+        v: 1,
+        updatedAt: Date.now(),
+        i18n: { core: path.join(shared, "i18n-engine-core.js"), engine: path.join(shared, "dom-translator.js"), dictDir: path.join(shared, "i18n-dict") },
+        summary: { enabled: cfg.enabled, scripts: summaryScripts(), config: cfg },
+      };
+      fs.mkdirSync(path.dirname(clientHookFile), { recursive: true });
+      const tmp = `${clientHookFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(body), { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmp, clientHookFile);
+    } catch (e) {
+      log("warn", `写入桌面客户端钩子登记失败：${String((e && e.message) || e)}`);
+    }
+  };
+
+  // ---- 桌面客户端界面翻译默认跟随界面语言：中文 → zh-cn，俄文 → ru，其余 → off；DLL 钩子在客户端打开时读取该偏好 ----
+  const I18N_AUTO_KEY = "antigravityProxy.client.i18nAutoLang";
+  const syncClientI18nPref = () => {
+    try {
+      const lang = currentLang();
+      const want = lang === "zh-cn" || lang === "ru" ? lang : "off";
+      const prev = context.globalState.get(I18N_AUTO_KEY);
+      // 只在“按界面语言解析出的结果”发生变化时写入：用户手动执行“停止桌面界面翻译”后，不会在下次激活时被覆盖回去
+      if (prev === want) return;
+      void context.globalState.update(I18N_AUTO_KEY, want);
+      // 首次记录且解析为 off 时不动已有偏好（用户可能早先手动选过中/俄文翻译）
+      if (want === "off" && prev === undefined) return;
+      require(path.join(i18nSharedDir(), "i18n-pref.js")).writePref(want);
+      log("info", `桌面客户端界面翻译偏好已按界面语言设为 ${want}`);
+    } catch (e) {
+      log("warn", `同步桌面客户端界面翻译偏好失败：${String((e && e.message) || e)}`);
+    }
+  };
+  writeClientHookRegistry();
+  syncClientI18nPref();
 
   /** 外部编辑器 ACP 代理向导：命令面板、侧栏按钮与启动提示共用同一套依赖 */
   const acpDeps = () => ({ vscode, context, guard, t: tr, log });
@@ -528,7 +583,7 @@ function activate(context) {
     publish: (settings) => sidebar?.post({ type: "settings", settings }),
   });
 
-  // ---- 桌面界面翻译（中/俄）：带调试端口启动桌面客户端，守护经 CDP 注入词典翻译（不改 app.asar、不结束进程） ----
+  // ---- 桌面界面翻译（中/俄）的 CDP 兜底通道：客户端经快捷方式带调试端口启动时由守护注入词典；默认通道是客户端目录里的 DLL 钩子（打开客户端即按界面语言自动翻译） ----
   const I18N_LANG_KEY = "antigravityProxy.client.i18nLang";
   const i18nHost = createI18nHost({
     userDataDir: desktopUserDataDir(),
@@ -537,7 +592,6 @@ function activate(context) {
     log,
   });
   context.subscriptions.push({ dispose: () => void i18nHost.stop() });
-  const i18nLangLabel = (/** @type {string} */ l) => (l === "ru" ? tr("client.i18nLangRu") : tr("client.i18nLangZh"));
 
   /** 选择翻译语言：显式参数优先；侧栏按钮在界面语言为中/俄时直接沿用，其余情况弹出选择 */
   const pickI18nLang = async (/** @type {string | undefined} */ explicit, /** @type {boolean} */ forcePick) => {
@@ -549,47 +603,6 @@ function activate(context) {
       { title: tr("client.i18nPickTitle") },
     );
     return pick ? pick.lang : "";
-  };
-
-  /**
-   * 以中/俄文界面启动桌面客户端：客户端已在运行时不启动第二个实例；
-   * 若它已带调试端口（例如经快捷方式启动）则直接附加注入，否则提示用户先完全退出。
-   * @param {string} [explicitLang]
-   * @param {boolean} [forcePick]
-   */
-  const launchDesktopI18n = async (explicitLang, forcePick = false) => {
-    try {
-      const dirs = findClientDirs({ ideInstallDir: info.installDir });
-      if (dirs.length === 0) {
-        void vscode.window.showInformationMessage(tr("client.notFound"));
-        return;
-      }
-      const lang = await pickI18nLang(explicitLang, forcePick);
-      if (!lang) return;
-      const label = i18nLangLabel(lang);
-      const r = await launchClient({ clientDir: dirs[0] });
-      if (r.ok) {
-        await context.globalState.update(I18N_LANG_KEY, lang);
-        await i18nHost.setLang(lang);
-        log("info", `已启动桌面客户端并开启 ${lang} 界面翻译（pid=${r.pid}）`);
-        void vscode.window.showInformationMessage(tr("client.i18nLaunched", { lang: label }));
-        return;
-      }
-      if (r.reason === "running") {
-        if (i18nHost.hasDebugPort()) {
-          await context.globalState.update(I18N_LANG_KEY, lang);
-          await i18nHost.setLang(lang);
-          void vscode.window.showInformationMessage(tr("client.i18nAttaching", { lang: label }));
-        } else {
-          void vscode.window.showWarningMessage(tr("client.i18nRunningNoPort"));
-        }
-        return;
-      }
-      log("warn", `桌面客户端启动失败：${r.reason}${r.error ? `（${r.error}）` : ""}`);
-      void vscode.window.showErrorMessage(tr("client.i18nLaunchFailed", { error: r.error || r.reason }));
-    } catch (e) {
-      log("warn", `界面翻译启动异常：${/** @type {Error} */ (e).message || String(e)}`);
-    }
   };
 
   /** 停止翻译守护并把页面还原为英文，同时清除“自动附加”偏好 */
@@ -687,6 +700,74 @@ function activate(context) {
     }
   };
 
+  // ---- PowerShell 7 安装：agy 终端优先使用 pwsh；打开终端后缺失时提示一次，也可由命令 / 侧栏按钮主动安装 ----
+  const PWSH_NEVER_KEY = "antigravityProxy.pwshOfferDisabled";
+  let pwshInstalling = false;
+  let pwshOffered = false;
+
+  /** 下载镜像：与插件更新共用 update.mirrors，未设置时回退默认镜像 */
+  const pwshMirrors = () => {
+    const m = vscode.workspace.getConfiguration(CONFIG_SECTION).get("update.mirrors");
+    return Array.isArray(m) && m.length > 0 ? m.map(String) : [...DEFAULT_MIRRORS];
+  };
+
+  /** 下载 → 校验 SHA256 → 提权运行 msiexec；同一时间只允许一个安装在跑 */
+  const runInstallPwsh = async () => {
+    if (pwshInstalling) {
+      void vscode.window.showInformationMessage(tr("pwsh.busy"));
+      return;
+    }
+    const present = detectShell();
+    if (present && present.kind === "pwsh") {
+      void vscode.window.showInformationMessage(tr("pwsh.present", { path: present.path }));
+      return;
+    }
+    pwshInstalling = true;
+    try {
+      const r = /** @type {any} */ (await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: tr("pwsh.install"), cancellable: false },
+        (progress) => installPwsh({
+          proxy: getProxy(),
+          mirrors: pwshMirrors(),
+          onStage: (stage, data) => {
+            const d = data || {};
+            if (stage === "source") { log("info", `PowerShell 7 下载源：${d.label}`); return; }
+            const key = stage === "find" ? "pwsh.stageFind" : stage === "download" ? "pwsh.stageDownload" : "pwsh.stageInstall";
+            progress.report({ message: tr(key, { tag: d.tag || "" }) });
+            log("info", `PowerShell 7 安装阶段：${stage}${d.tag ? `（${d.tag}）` : ""}`);
+          },
+        }),
+      ));
+      if (r.ok) {
+        log("info", `PowerShell 7 已安装：${r.tag}${r.reboot ? "（Windows 要求重启）" : ""}`);
+        void vscode.window.showInformationMessage(tr(r.reboot ? "pwsh.doneReboot" : "pwsh.done", { tag: r.tag }));
+        return;
+      }
+      log("warn", `PowerShell 7 安装未完成：${r.reason}${r.error ? `（${r.error}）` : ""}`);
+      const text = tr(`pwsh.err.${r.reason}`, { error: r.error || r.reason });
+      if (r.reason === "cancelled") void vscode.window.showInformationMessage(text);
+      else void vscode.window.showErrorMessage(text);
+    } catch (e) {
+      const msg = /** @type {Error} */ (e).message || String(e);
+      log("warn", `PowerShell 7 安装异常：${msg}`);
+      void vscode.window.showErrorMessage(tr("pwsh.err.failed", { error: msg }));
+    } finally {
+      pwshInstalling = false;
+    }
+  };
+
+  /** 打开 agy 终端后若不是 PS7，每个会话最多提示一次；选“不再提示”后写入全局状态不再出现 */
+  const offerPwsh = async (/** @type {string} */ shellName) => {
+    if (pwshOffered || context.globalState.get(PWSH_NEVER_KEY)) return;
+    pwshOffered = true;
+    const install = tr("pwsh.btnInstall");
+    const later = tr("pwsh.btnLater");
+    const never = tr("pwsh.btnNever");
+    const pick = await vscode.window.showInformationMessage(tr("pwsh.offer", { shell: shellName }), install, later, never);
+    if (pick === install) await runInstallPwsh();
+    else if (pick === never) await context.globalState.update(PWSH_NEVER_KEY, true);
+  };
+
   // ---- 带代理的 agy 终端：代理只通过终端级环境变量生效，不写 $PROFILE、不改系统环境 ----
   const openAgy = () => {
     const launch = prepareAgyLaunch({ proxy: getProxy() });
@@ -695,8 +776,12 @@ function activate(context) {
       return;
     }
     openAgyTerminal(vscode, launch);
-    log("info", `已打开带代理的 agy 终端：${launch.agyPath}（代理 ${launch.proxyUrl}）`);
-    void vscode.window.showInformationMessage(tr("agy.opened", { proxy: launch.proxyUrl }));
+    // shell 为空（一个都没探测到）时终端直接运行 agy.exe
+    const shellName = launch.shell ? path.basename(launch.shell.path) : "agy.exe";
+    log("info", `已打开 agy 终端（${shellName}）：${launch.agyPath}（临时代理 ${launch.proxyUrl}）`);
+    void vscode.window.showInformationMessage(tr("agy.opened", { shell: shellName, proxy: launch.proxyUrl }));
+    // 终端不是 PowerShell 7 时提示一次安装：不阻塞终端打开，选“安装”才会下载并弹出提权窗口
+    if (!launch.shell || launch.shell.kind !== "pwsh") void offerPwsh(shellName).catch(() => {});
   };
 
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
@@ -704,7 +789,9 @@ function activate(context) {
     openMonitor: () => openMonitor(),
     desktopMonitorAction: (/** @type {string} */ shown, /** @type {number} */ targetRevision) => desktopHub.action(shown, targetRevision),
     refreshDesktopMonitor: () => desktopHub.refresh(),
-    launchDesktopI18n: () => launchDesktopI18n(),
+    // 侧栏“打开 agy 终端临时代理”按钮（原“翻译界面启动桌面客户端”已并入客户端默认行为）
+    openAgyTerminal: openAgy,
+    installPwsh: runInstallPwsh,
     enableDesktopShortcuts,
     openSettings,
     scanProxy: () => ConfigPanel.show(panelDeps(), { intent: "scan" }),
@@ -796,7 +883,7 @@ function activate(context) {
     vscode.commands.registerCommand(`${CONFIG_SECTION}.setupAcp`, setupAcp),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => desktopHub.check(true))),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.openAgyTerminal`, openAgy),
-    vscode.commands.registerCommand(`${CONFIG_SECTION}.launchDesktopI18n`, () => launchDesktopI18n(undefined, true)),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.installPwsh`, runInstallPwsh),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.stopDesktopI18n`, stopDesktopI18n),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.enableDesktopShortcuts`, enableDesktopShortcuts),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.restoreDesktopShortcuts`, restoreDesktopShortcuts),
@@ -811,6 +898,11 @@ function activate(context) {
       }
       // 会话摘要位开关变化时启停数据桥（字段/风格变化由页面轮询自动拿到）
       if (e.affectsConfiguration(`${CONFIG_SECTION}.summary.enabled`)) syncSummaryBridge();
+      // 摘要设置或界面语言变化时，刷新桌面客户端钩子的常驻登记，并让客户端翻译偏好跟随界面语言
+      if (e.affectsConfiguration(`${CONFIG_SECTION}.summary`) || e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
+        writeClientHookRegistry();
+        syncClientI18nPref();
+      }
       if (e.affectsConfiguration(CONFIG_SECTION)) {
         scheduleTimers();
         updater.stop();
@@ -907,8 +999,32 @@ function activate(context) {
     else if (!r.ok) log("warn", `ACP：包装器更新跳过（${r.error}）`);
   }
 
+  // ---- DLL 加载状态：DLL 把加载结果写进日志目录的 load-status.json，这里用 IDE 内置通知告知（取代原来的 Windows 原生弹窗）。
+  //      成功按 DLL 版本只提示一次；失败（BYPASS 模式）每个新状态提示一次，并给出“打开日志目录”按钮 ----
+  const LOAD_SEEN_KEY = "antigravityProxy.loadStatus.seen";
+  const showLoadStatus = async () => {
+    try {
+      const status = readLoadStatus(candidateLogDirs(info.installDir));
+      const notice = decideNotice(status, context.globalState.get(LOAD_SEEN_KEY));
+      if (!status || !notice) return;
+      await context.globalState.update(LOAD_SEEN_KEY, notice.seen);
+      if (notice.kind === "success") {
+        log("info", `DLL 加载状态：加载成功（${status.process || "?"}，PID ${status.pid}）`);
+        void vscode.window.showInformationMessage(tr("load.ok"));
+        return;
+      }
+      log("warn", `DLL 加载状态：配置读取失败，已进入 BYPASS 模式（${status.process || "?"}，PID ${status.pid}）`);
+      const openLogs = tr("load.openLogs");
+      const pick = await vscode.window.showWarningMessage(tr("load.failed"), openLogs);
+      if (pick === openLogs) await openLogsFolder();
+    } catch (e) {
+      log("warn", `读取 DLL 加载状态失败：${/** @type {Error} */ (e).message || String(e)}`);
+    }
+  };
+
   // 出口 IP 与 Gemini 检测延后执行：避开启动高峰，且保证激活流程尽快返回
   const startupTimers = [
+    setTimeout(() => void showLoadStatus(), 3000),
     setTimeout(() => void ipInfo.get(), 2500),
     setTimeout(() => void runGeminiCheck(), 4000),
     // 公开重置公告：避开启动高峰；仅在未关闭定时公告检查时自动静默拉取，尊重用户 announcementIntervalSeconds=0 设置

@@ -272,6 +272,11 @@
     diagnostics: {
       agent_ip_probe: false,
     },
+    // 桌面客户端钩子：client_hook 为总开关；client_hook_mode 为方式（asar=等长改写 app.asar 内 package.json 的 main，默认；overlay=resources/app 覆盖目录）
+    ui: {
+      client_hook: true,
+      client_hook_mode: "asar",
+    },
     child_injection: true,
     child_injection_mode: "filtered",
     child_injection_exclude: [],
@@ -386,6 +391,10 @@
     out.traffic_logging = normalizeBool(j.traffic_logging, base.traffic_logging);
     const diagnostics = j.diagnostics && typeof j.diagnostics === "object" ? j.diagnostics : {};
     out.diagnostics.agent_ip_probe = normalizeBool(diagnostics.agent_ip_probe, base.diagnostics.agent_ip_probe);
+    // ui：只接管桌面客户端钩子的两个键，其余 ui.* 键（如 load_notify）在导出时随原配置保留
+    const uiRaw = j.ui && typeof j.ui === "object" ? j.ui : {};
+    out.ui.client_hook = normalizeBool(uiRaw.client_hook, base.ui.client_hook);
+    out.ui.client_hook_mode = normalizeEnum(uiRaw.client_hook_mode, ["asar", "overlay"], base.ui.client_hook_mode);
     out.child_injection = normalizeBool(j.child_injection, base.child_injection);
     out.child_injection_mode = normalizeEnum(j.child_injection_mode, ["filtered", "inherit"], base.child_injection_mode);
     out.child_injection_exclude = Array.isArray(j.child_injection_exclude)
@@ -454,6 +463,9 @@
     out.traffic_logging = !!form.traffic_logging;
     const outDiagnostics = ensureObjIn(out, "diagnostics");
     outDiagnostics.agent_ip_probe = !!form.diagnostics.agent_ip_probe;
+    const outUi = ensureObjIn(out, "ui");
+    outUi.client_hook = !!form.ui.client_hook;
+    outUi.client_hook_mode = form.ui.client_hook_mode;
     out.child_injection = !!form.child_injection;
     out.child_injection_mode = form.child_injection_mode;
     out.child_injection_exclude = deepClone(form.child_injection_exclude);
@@ -645,6 +657,10 @@
     if (typeof form.traffic_logging !== "boolean") err("traffic_logging", "bool");
     if (typeof form.diagnostics.agent_ip_probe !== "boolean") {
       err("diagnostics.agent_ip_probe", "bool");
+    }
+    if (typeof form.ui.client_hook !== "boolean") err("ui.client_hook", "bool");
+    if (!["asar", "overlay"].includes(form.ui.client_hook_mode)) {
+      err("ui.client_hook_mode", "mustBe", { values: "asar/overlay" });
     }
     if (typeof form.child_injection !== "boolean") err("child_injection", "bool");
 

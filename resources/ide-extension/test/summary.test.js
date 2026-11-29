@@ -363,7 +363,54 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   assert.doesNotThrow(() => new vm.Script(code, { filename: "summary-page.js" }));
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
-  const win = { __agpSummary: { version: "1", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  // 页面脚本版本 2 起支持桌面客户端模式：已有实例的版本号必须与脚本一致，否则会被当成旧实例销毁重建
+  const win = { __agpSummary: { version: "2", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
+});
+
+test("页面注入脚本：已有同版本实例时，客户端钩子下发的设置快照经 setHost 更新，令牌不留在全局", () => {
+  const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  let host = null;
+  let bridges = null;
+  const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
+  const win = {
+    __agpSummary: { version: "2", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __AGP_SUMMARY_HOST: hostInfo,
+    __AGP_SUMMARY_BRIDGES: [],
+  };
+  vm.runInNewContext(code, { window: win });
+  assert.deepEqual(host, hostInfo);
+  assert.deepEqual(bridges, []);
+  // 宿主信息读完即从全局删除
+  assert.equal("__AGP_SUMMARY_HOST" in win, false);
+});
+
+test("桌面客户端摘要设置：默认放在标题栏，字段与 IDE 各用一套，额度字段不依赖数据桥", () => {
+  const cfg = Core.sanitizeConfig({});
+  assert.equal(cfg.clientPlacement, "titlebar");
+  assert.deepEqual(Core.serializeFields(cfg.clientTitleFields), ["ctx"]);
+  assert.deepEqual(Core.serializeFields(cfg.clientUsageFields), ["q5", "today"]);
+  // IDE 的默认字段不受影响
+  assert.deepEqual(Core.serializeFields(cfg.titleFields), ["io", "ctx"]);
+  assert.deepEqual(Core.serializeFields(cfg.usageFields), ["q5", "qw", "tps", "today"]);
+  // 放置位置：三种合法，非法值回退标题栏
+  for (const p of ["titlebar", "composer", "dock"]) assert.equal(Core.sanitizeConfig({ clientPlacement: p }).clientPlacement, p);
+  assert.equal(Core.sanitizeConfig({ clientPlacement: "bogus" }).clientPlacement, "titlebar");
+  // 字段清单键名：客户端与 IDE 分开
+  assert.equal(Core.fieldsKey("title", true), "clientTitleFields");
+  assert.equal(Core.fieldsKey("usage", true), "clientUsageFields");
+  assert.equal(Core.fieldsKey("title", false), "titleFields");
+  assert.equal(Core.fieldsKey("usage", false), "usageFields");
+  // 额度字段由宿主页面自己取，IDE 没开（没有数据桥）时仍可显示；会话与今日用量字段依赖数据桥
+  assert.equal(Core.needsBridge("usage", "q5"), false);
+  assert.equal(Core.needsBridge("usage", "qw"), false);
+  assert.equal(Core.needsBridge("usage", "qOther"), false);
+  assert.equal(Core.needsBridge("usage", "today"), true);
+  assert.equal(Core.needsBridge("title", "ctx"), true);
+  // 用户只勾选了部分客户端字段：遗漏的字段按客户端默认顺序补在末尾且不勾选
+  const list = Core.sanitizeFields("title", ["io"], Core.CLIENT_DEFAULT_FIELDS);
+  assert.deepEqual(list[0], { id: "io", on: true });
+  assert.equal(list.length, Object.keys(Core.FIELDS.title).length);
+  assert.ok(list.slice(1).every((x) => x.on === false));
 });

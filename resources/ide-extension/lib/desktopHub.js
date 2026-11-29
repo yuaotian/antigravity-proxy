@@ -23,7 +23,7 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   let detail = "";
   let busy = false;
   let lastPrompt = "";
-  const settings = () => ({ desktopMonitorState: state, desktopMonitorRevision: revision, desktopClientInstalled: Boolean(dir), desktopTranslationAvailable: Boolean(defaultDir()) });
+  const settings = () => ({ desktopMonitorState: state, desktopMonitorRevision: revision, desktopClientInstalled: Boolean(dir) });
   const setState = (/** @type {string} */ value) => { state = value; publish(settings()); };
 
   async function detect() {

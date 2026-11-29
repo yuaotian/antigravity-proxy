@@ -1,7 +1,9 @@
 /*
  * 会话摘要位 · Agent 聊天页注入脚本（由 version.dll 生成的 IDE 主进程钩子注入，见 docs/conversation-title-summary.md）。
  *
- * 运行位置：Agent 面板的 jetski iframe（http://127.0.0.1:<hub>/c/<会话ID>?extensionView=true）。
+ * 运行位置：Agent 面板的 jetski iframe（http://127.0.0.1:<hub>/c/<会话ID>?extensionView=true）；
+ *           以及桌面客户端主界面（https://127.0.0.1:<端口>/，由 version.dll 生成的客户端主进程钩子注入，见 src/ide/ClientHookJs.hpp）。
+ *           客户端与 IDE 聊天页是同一套组件；客户端模式下两个摘要位挨在一起，按设置放在标题栏 / 输入框最右侧或右侧固定面板。
  * 职责：
  * - 在每个窗格的标题行与输入框工具栏各插入一个摘要按钮，点击展开“会话概览 / 额度与用量”面板；
  * - 会话 ID 取自该窗格 React 组件自身的 cascadeId（按窗格隔离，切换会话立即跟随，New Chat 时为空）；
@@ -12,10 +14,16 @@
 (function () {
   "use strict";
 
-  const VERSION = "1";
+  // 版本 2：新增桌面客户端模式（放置位置、独立字段、右侧固定面板）
+  const VERSION = "2";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
+  // 桌面客户端的主进程钩子会附带 { kind: "client", config }（config 为插件最近一次写下的摘要设置快照，IDE 未运行时也能沿用）
+  const rawHost = window.__AGP_SUMMARY_HOST;
+  const hostFromLoader = rawHost && typeof rawHost === "object" ? rawHost : null;
+  try { delete window.__AGP_SUMMARY_HOST; } catch { window.__AGP_SUMMARY_HOST = undefined; }
   if (prev && prev.version === VERSION) {
+    if (typeof prev.setHost === "function") prev.setHost(hostFromLoader);
     prev.setBridges(bridgesFromLoader);
     return;
   }
@@ -91,8 +99,26 @@
     panes: new Map(),
     timers: /** @type {number[]} */ ([]),
     destroyed: false,
+    /** 是否运行在桌面客户端主界面（由主进程钩子告知；IDE 聊天页为 false） */
+    client: Boolean(hostFromLoader && hostFromLoader.kind === "client"),
+    /** 右侧固定模式下用户手动关闭了面板（点摘要按钮可重新打开；仅保存在内存里） */
+    dockClosed: false,
   };
   const L = (key, params) => Core.t(state.lang, key, params);
+
+  /** 当前页面使用的字段清单（客户端与 IDE 各用一套设置） */
+  const fieldList = (kind) => state.config[Core.fieldsKey(kind, state.client)];
+  /** 客户端摘要的放置位置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
+  const placement = () => (state.client ? state.config.clientPlacement : "");
+  const isDock = () => placement() === "dock";
+  /** 数据桥不可用时的提示：客户端里多半是 IDE 没开 */
+  const bridgeDownText = () => L(state.client ? "noBridgeClient" : "bridgeDown");
+
+  // 客户端：先用钩子带来的设置快照（含界面语言），连上数据桥后以数据桥为准
+  if (hostFromLoader && hostFromLoader.config && typeof hostFromLoader.config === "object") {
+    state.config = Core.sanitizeConfig(hostFromLoader.config);
+    if (typeof hostFromLoader.config.lang === "string") state.lang = Core.resolveLang(hostFromLoader.config.lang);
+  }
 
   // ============================================================
   // DOM 工具（不使用 innerHTML）
@@ -307,6 +333,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-fl input[type="checkbox"]{accent-color:var(--agp-accent);margin:0}
 .agp-ord{flex:0 0 auto;width:16px;font-size:11px;color:var(--agp-fg3);text-align:right;font-variant-numeric:tabular-nums}
 .agp-fl-act{display:flex;justify-content:flex-end;gap:6px}
+.agp-slot.agp-at-bar{margin:0 2px 0 0}
+.agp-slot.agp-at-bar+.agp-slot.agp-at-bar{margin-left:0}
+.agp-slot.agp-at-bar.agp-k-usage{margin-right:6px}
+.agp-pop.agp-docked{border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.agp-pop.agp-light.agp-docked{box-shadow:0 4px 16px rgba(60,64,67,.12)}
 `;
 
   function ensureStyle() {
@@ -525,6 +556,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         unit: c.unit,
         titleFields: Core.serializeFields(c.titleFields),
         usageFields: Core.serializeFields(c.usageFields),
+        // 桌面客户端独立保存的三项
+        clientPlacement: c.clientPlacement,
+        clientTitleFields: Core.serializeFields(c.clientTitleFields),
+        clientUsageFields: Core.serializeFields(c.clientUsageFields),
       };
       const patch = {};
       for (const k of dirtyKeys) patch[k] = all[k];
@@ -532,15 +567,21 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const json = await bridgeFetch("/v1/config", patch);
       state.pendingSave = false;
       if (json && json.config) applyConfig(json.config);
-      else state.note = L("bridgeDown");
+      else state.note = bridgeDownText();
       renderAll();
     }, 400);
   }
 
-  /** 操作发给全部数据桥（每个 IDE 窗口一个），由获得焦点的窗口执行；任一窗口执行即视为成功 */
+  /**
+   * 操作发给全部数据桥（每个 IDE 窗口一个），由获得焦点的窗口执行；任一窗口执行即视为成功。
+   * 桌面客户端里点击时没有 IDE 窗口获得焦点：只发给最近活跃的一个数据桥，并标记 client 让它直接执行。
+   */
   async function sendAction(type, id) {
-    const body = JSON.stringify(id ? { type, id } : { type });
-    const results = await Promise.all(state.bridges.map(async (b) => {
+    const payload = id ? { type, id } : { type };
+    if (state.client) payload.client = true;
+    const body = JSON.stringify(payload);
+    const targets = state.client ? state.bridges.slice(0, 1) : state.bridges;
+    const results = await Promise.all(targets.map(async (b) => {
       try {
         const res = await fetch(`http://127.0.0.1:${b.port}/v1/action`, {
           method: "POST",
@@ -614,6 +655,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return Boolean(cached && !(cached.data && cached.data.reqs > 0));
   }
 
+  /** 会话摘要不显示的情形：New Chat，或客户端没有可用数据桥（会话数值一定取不到） */
+  function sessionUnavailable(pane) {
+    return paneIsNew(pane) || (state.client && state.bridges.length === 0);
+  }
+
   /** 摘要取值所需的上下文 */
   function valueCtx(pane) {
     const cached = pane.id ? state.sessions.get(pane.id) : null;
@@ -626,7 +672,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   function buildChip(kind, pane) {
     const ctx = valueCtx(pane);
     const style = state.config.style;
-    const list = kind === "title" ? state.config.titleFields : state.config.usageFields;
+    const list = fieldList(kind);
+    // 客户端没有可用数据桥（IDE 未运行）时，只显示宿主自己能给出的额度字段，不显示一排“—”
+    const noBridge = state.client && state.bridges.length === 0;
     const segs = [];
     const arias = [];
     const keyParts = [kind, style, state.lang, ctx.unit, pane.running ? 1 : 0, isLight() ? 1 : 0];
@@ -634,6 +682,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     let order = 0;
     for (const item of list) {
       if (!item.on) continue;
+      if (noBridge && Core.needsBridge(kind, item.id)) continue;
       const v = Core.fieldValue(kind, item.id, ctx);
       if (!v) continue;
       order += 1;
@@ -667,7 +716,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function renderChip(kind, pane) {
     const slot = kind === "title" ? pane.titleSlot : pane.usageSlot;
-    const hide = !state.config.enabled || (kind === "title" && paneIsNew(pane));
+    const hide = !state.config.enabled || (kind === "title" && sessionUnavailable(pane));
     if (hide) {
       if (!slot.hidden || slot.firstChild) { slot.hidden = true; slot.replaceChildren(); }
       slot.dataset.key = "";
@@ -678,7 +727,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const key = `${chip.key}|${open ? 1 : 0}`;
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
-    slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}`;
+    const atBar = state.client && placement() !== "composer";
+    slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
       type: "button",
@@ -721,8 +771,34 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return pane.bar.clientWidth - widthOf(toolbar) - px(cs.paddingLeft) - px(cs.paddingRight) - others - Math.min(crumbNatural, TITLE_MIN) - gap - 10;
   }
 
-  /** 输入框工具栏可给摘要的宽度：左侧控件保持自然宽度，不挤压模型选择 */
-  function usageBudget(pane) {
+  /**
+   * 客户端“标题栏最右侧”可给某个摘要位的宽度：标题至少保留 TITLE_MIN，窗格工具栏（⋮ / Open IDE）不被挤压，
+   * 再扣掉另一个摘要位当前占的宽度（两者都放在工具栏左侧）。
+   */
+  function barBudget(pane, slot) {
+    const bar = pane.bar;
+    const cs = getComputedStyle(bar);
+    const toolbar = bar.querySelector('[data-testid="pane-titlebar-toolbar"]');
+    let leftNeed = 0;
+    const left = pane.barLeft;
+    if (left) {
+      const lcs = getComputedStyle(left);
+      const gap = px(lcs.columnGap);
+      for (const c of left.children) {
+        if (c === pane.crumb) continue;
+        const w = widthOf(c);
+        if (w > 0) leftNeed += w + gap;
+      }
+      const crumbList = pane.crumb ? pane.crumb.querySelector("ol") || pane.crumb : null;
+      leftNeed += Math.min(crumbList ? crumbList.scrollWidth : 0, TITLE_MIN) + px(lcs.paddingLeft) + px(lcs.paddingRight);
+    }
+    const other = slot === pane.titleSlot ? pane.usageSlot : pane.titleSlot;
+    const otherW = other.hidden || other.parentElement !== bar ? 0 : widthOf(other) + 4;
+    return bar.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight) - widthOf(toolbar) - leftNeed - otherW - 12;
+  }
+
+  /** 输入框工具栏可给摘要的宽度：左侧控件保持自然宽度，不挤压模型选择；客户端“输入框”位置时两个摘要位共用右侧 */
+  function usageBudget(pane, slot = pane.usageSlot) {
     const foot = pane.footer;
     const cs = getComputedStyle(foot);
     let leftNatural = 0;
@@ -738,11 +814,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     let rightOthers = 0;
     const rcs = getComputedStyle(pane.footerRight);
     for (const c of pane.footerRight.children) {
-      if (c === pane.usageSlot) continue;
+      if (c === pane.usageSlot || c === pane.titleSlot) continue;
       const w = widthOf(c);
       if (w > 0) rightOthers += w + px(rcs.columnGap);
     }
-    return foot.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.columnGap) - leftNatural - rightOthers - 6;
+    const other = slot === pane.titleSlot ? pane.usageSlot : pane.titleSlot;
+    const otherW = other.hidden || other.parentElement !== pane.footerRight ? 0 : widthOf(other) + px(rcs.columnGap);
+    return foot.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.columnGap) - leftNatural - rightOthers - otherW - 6;
   }
 
   function fitSlot(slot, budgetFn) {
@@ -777,8 +855,18 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   function fitPane(pane) {
-    if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => titleBudget(pane));
-    if (pane.usageSlot.firstChild) fitSlot(pane.usageSlot, () => usageBudget(pane));
+    if (!state.client) {
+      if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => titleBudget(pane));
+      if (pane.usageSlot.firstChild) fitSlot(pane.usageSlot, () => usageBudget(pane));
+      return;
+    }
+    // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
+    const budget = placement() === "composer" ? (slot) => usageBudget(pane, slot) : (slot) => barBudget(pane, slot);
+    const usageWasHidden = pane.usageSlot.hidden;
+    pane.usageSlot.hidden = true;
+    if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => budget(pane.titleSlot));
+    pane.usageSlot.hidden = usageWasHidden;
+    if (pane.usageSlot.firstChild) fitSlot(pane.usageSlot, () => budget(pane.usageSlot));
   }
 
   // ============================================================
@@ -908,7 +996,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const last = s && s.last;
     const avg = s && s.avg;
     const nd = !t;
-    const emptyText = state.bridgeDown ? L("bridgeDown") : L("noData");
+    const emptyText = state.bridgeDown ? bridgeDownText() : L("noData");
 
     const hero = h("div", { class: "agp-tiles" },
       tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) }),
@@ -979,7 +1067,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const costOk = data && isNum(data.cost);
     const usage = h("div", { class: "agp-sec" }, secH("chart", L(period === "today" ? "todayUsage" : "sessionUsage"), "", toggle),
       h("div", { class: "agp-tiles" },
-        tile({ ic: "data", label: L("tokenTotal"), value: empty ? "—" : tok(totals.total), sub: empty ? (state.bridgeDown ? L("bridgeDown") : L("noData")) : `${L("requests", { n: reqs })}${period === "today" ? ` · ${L("allClients")}` : ""}` }),
+        tile({ ic: "data", label: L("tokenTotal"), value: empty ? "—" : tok(totals.total), sub: empty ? (state.bridgeDown ? bridgeDownText() : L("noData")) : `${L("requests", { n: reqs })}${period === "today" ? ` · ${L("allClients")}` : ""}` }),
         tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(data.cost) : "—", sub: costOk ? L(data.costPartial ? "costPartial" : "costHint") : L("noPrice") })),
       composition(empty ? null : totals, L(period === "today" ? "todayUsage" : "sessionUsage")));
 
@@ -1012,12 +1100,15 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function editorBody(kind) {
     const c = state.config;
-    const list = kind === "title" ? c.titleFields : c.usageFields;
+    const list = fieldList(kind);
     const seg = (act, items, cur) => h("span", { class: "agp-segbtns", role: "group" },
       items.map(([id, text]) => h("button", { type: "button", "data-act": act, "data-id": id, "data-fkey": `${act}:${id}`, "aria-pressed": cur === id ? "true" : "false" }, text)));
     const look = h("div", { class: "agp-sec" },
       h("div", { class: "agp-opt" }, h("span", { text: L("style") }), seg("style", [["a", `A ${L("styleA")}`], ["b", `B ${L("styleB")}`], ["c", `C ${L("styleC")}`], ["d", `D ${L("styleD")}`]], c.style)),
-      h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)));
+      h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
+      // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placement") }),
+        seg("place", [["titlebar", L("placeTitlebar")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null);
     let ord = 0;
     const items = list.map((x, i) => {
       const f = Core.FIELDS[kind][x.id];
@@ -1049,26 +1140,48 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return slot.querySelector(".agp-sum");
   }
 
-  function togglePop(kind, pane) {
-    const o = state.open;
-    if (o && o.kind === kind && o.pane === pane) { closePop(false); return; }
+  /** 打开某个面板（不处理焦点）；右侧固定模式下也用它自动打开 */
+  function openPop(kind, pane) {
     if (popEl) { popEl.remove(); popEl = null; }
     state.open = { kind, pane, editing: false, period: "today", key: "" };
     state.note = "";
+    state.dockClosed = false;
     if (kind === "usage") {
       loadQuota().then(renderAll);
       loadToday().then(renderAll);
     }
     if (pane.id) loadSession(pane.id).then(renderAll);
+  }
+
+  function togglePop(kind, pane) {
+    const o = state.open;
+    if (o && o.kind === kind && o.pane === pane) { closePop(false); return; }
+    openPop(kind, pane);
     renderAll();
     // 打开后把焦点移进面板：键盘用户按 Tab 直接在面板里切换，Esc 收起后焦点回到摘要
     if (popEl) popEl.focus({ preventScroll: true });
   }
 
-  function closePop(refocus) {
+  /**
+   * 右侧固定模式：面板常驻在窗格右侧，用户没有手动关闭时自动打开；
+   * 会话摘要不可用（New Chat / 无数据桥）时显示额度与用量。
+   */
+  function ensureDock() {
+    if (!isDock() || state.dockClosed || !state.config.enabled) return;
+    const pane = Array.from(state.panes.values()).find((p) => p.bar.isConnected);
+    if (!pane) return;
+    const o = state.open;
+    if (o && o.pane === pane && !(o.kind === "title" && sessionUnavailable(pane))) return;
+    openPop(sessionUnavailable(pane) ? "usage" : "title", pane);
+  }
+
+  /** @param {boolean} refocus @param {boolean} [byUser] 用户主动关闭（按钮 / Esc / 再次点击摘要）；页面变化导致的自动收起传 false */
+  function closePop(refocus, byUser = true) {
     const o = state.open;
     state.open = null;
     state.note = "";
+    // 右侧固定模式下手动关闭后不再自动打开，直到用户再次点击摘要
+    if (isDock() && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
     if (o) {
       renderPane(o.pane);
@@ -1083,7 +1196,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const d = s ? s.data : null;
     const t = state.today;
     const c = state.config;
-    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(c.titleFields), Core.serializeFields(c.usageFields),
+    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
       state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane),
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null]);
   }
@@ -1091,7 +1204,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   function renderPop() {
     const o = state.open;
     if (!o) return;
-    if (!o.pane.bar.isConnected || (o.kind === "title" && paneIsNew(o.pane)) || !state.config.enabled) { closePop(false); return; }
+    if (!o.pane.bar.isConnected || (o.kind === "title" && sessionUnavailable(o.pane)) || !state.config.enabled) { closePop(false, false); return; }
     const key = popKey(o);
     if (!popEl || o.key !== key) {
       const active = /** @type {HTMLElement | null} */ (document.activeElement);
@@ -1100,7 +1213,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
       const parts = o.editing ? editorBody(o.kind) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
-      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}`;
+      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDock() ? " agp-docked" : ""}`;
       el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
       // 编辑页没有底栏时 foot 为 null，replaceChildren 会把 null 当成文字插入，这里过滤掉
       el.replaceChildren(...[popHead(o.kind, o.pane), h("div", { class: "agp-pop-scroll" }, parts.body), parts.foot].filter(Boolean));
@@ -1118,7 +1231,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   const CSS_ESCAPE = (s) => (window.CSS && window.CSS.escape ? window.CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
 
   function createPop() {
-    popEl = h("div", { role: "dialog", "aria-modal": "false", tabindex: "-1" });
+    // translate=no：桌面客户端的界面翻译引擎跳过本面板（文案已按语言生成，避免被二次替换）
+    popEl = h("div", { role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no" });
     popEl.addEventListener("click", onPopClick);
     popEl.addEventListener("change", onPopChange);
     // 面板内的按键不交给宿主的全局快捷键（例如输入框抢焦点）；Esc 由文档级监听统一处理
@@ -1127,22 +1241,43 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return popEl;
   }
 
-  /** 固定定位：会话概览贴在标题栏下方，额度与用量贴在输入框上方，右对齐窗格 */
+  /**
+   * 固定定位，右对齐窗格：摘要在上半屏（标题行 / 客户端标题栏）时面板贴在标题栏下方，在下半屏（输入框旁）时贴在输入框上方；
+   * 客户端右侧固定模式：面板从标题栏下方一直延伸到窗格底部。
+   */
   function positionPop() {
     const o = state.open;
     if (!o || !popEl) return;
     const pane = o.pane;
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
-    const width = Math.max(220, Math.min(400, box.width - 16, innerWidth - 16));
+    const width = Math.max(220, Math.min(isDock() ? 340 : 400, box.width - 16, innerWidth - 16));
     const left = Math.max(8, Math.min(box.right - 8 - width, innerWidth - 8 - width));
     popEl.style.width = `${width}px`;
     popEl.style.left = `${left}px`;
-    if (o.kind === "title") {
+    const chip = chipOf(o);
+    const chipTop = chip ? chip.getBoundingClientRect().top : -1;
+    const atTop = chipTop >= 0 ? chipTop < innerHeight / 2 : o.kind === "title";
+    if (isDock()) {
+      const top = pane.bar.getBoundingClientRect().bottom + 4;
+      // 面板与输入框水平方向有重叠时止于输入框上方，不遮挡发送按钮
+      let bottom = Math.min(box.bottom, innerHeight);
+      const input = pane.footer && pane.footer.closest('[data-testid="agent-input-box"]');
+      if (input) {
+        const r = input.getBoundingClientRect();
+        if (r.right > left && r.left < left + width) bottom = Math.min(bottom, r.top);
+      }
+      popEl.style.top = `${top}px`;
+      popEl.style.bottom = "";
+      popEl.style.maxHeight = "";
+      popEl.style.height = `${Math.max(160, bottom - top - 8)}px`;
+    } else if (atTop) {
+      popEl.style.height = "";
       const top = pane.bar.getBoundingClientRect().bottom - 2;
       popEl.style.top = `${top}px`;
       popEl.style.bottom = "";
       popEl.style.maxHeight = `${Math.max(160, Math.min(560, innerHeight - top - 12))}px`;
     } else {
+      popEl.style.height = "";
       const anchor = (pane.footer && pane.footer.closest('[data-testid="agent-input-box"]')) || pane.footer;
       const top = anchor ? anchor.getBoundingClientRect().top : innerHeight;
       popEl.style.top = "";
@@ -1165,21 +1300,31 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const act = btn.getAttribute("data-act");
     const id = btn.getAttribute("data-id") || "";
     const c = state.config;
-    const listKey = o.kind === "title" ? "titleFields" : "usageFields";
+    const listKey = Core.fieldsKey(o.kind, state.client);
     state.note = "";
     switch (act) {
       case "close": closePop(true); return;
       case "edit": o.editing = !o.editing; break;
       case "done": o.editing = false; break;
-      case "reset": c[listKey] = Core.sanitizeFields(o.kind, null); saveConfig(listKey); break;
+      case "reset": c[listKey] = Core.sanitizeFields(o.kind, null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
+      case "place":
+        // 客户端切换显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
+        if (state.client && Core.PLACEMENTS.includes(id)) {
+          c.clientPlacement = id;
+          state.dockClosed = false;
+          saveConfig("clientPlacement");
+          for (const p of state.panes.values()) p.needFit = true;
+          queueScan();
+        }
+        break;
       case "up": moveField(c[listKey], id, -1); saveConfig(listKey); break;
       case "down": moveField(c[listKey], id, 1); saveConfig(listKey); break;
       case "style": if (Core.STYLES.includes(id)) { c.style = id; saveConfig("style"); } break;
       case "unit": if (Core.UNITS.includes(id)) { c.unit = id; saveConfig("unit"); } break;
       case "period": o.period = id === "session" ? "session" : "today"; break;
       case "refresh": loadQuota().then(renderAll); loadToday().then(renderAll); break;
-      case "monitor": sendAction("openMonitor", o.pane.id).then((r) => { if (!r) { state.note = L("bridgeDown"); renderAll(); } }); break;
-      case "prices": sendAction("openPrices").then((r) => { if (!r) { state.note = L("bridgeDown"); renderAll(); } }); break;
+      case "monitor": sendAction("openMonitor", o.pane.id).then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
+      case "prices": sendAction("openPrices").then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
       default: return;
     }
     renderAll();
@@ -1190,16 +1335,17 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (!(input instanceof HTMLInputElement) || !state.open) return;
     const id = input.getAttribute("data-field");
     if (!id) return;
-    const list = state.open.kind === "title" ? state.config.titleFields : state.config.usageFields;
+    const list = fieldList(state.open.kind);
     const item = list.find((x) => x.id === id);
     if (!item) return;
     item.on = input.checked;
-    saveConfig(state.open.kind === "title" ? "titleFields" : "usageFields");
+    saveConfig(Core.fieldsKey(state.open.kind, state.client));
     renderAll();
   }
 
   function onDocPointerDown(e) {
-    if (!state.open || !popEl) return;
+    // 右侧固定面板不随点击外部收起
+    if (!state.open || !popEl || isDock()) return;
     const t = e.target;
     const chip = chipOf(state.open);
     if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)))) return;
@@ -1211,6 +1357,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const chip = chipOf(state.open);
     const a = document.activeElement;
     const inside = a && ((popEl && popEl.contains(a)) || (chip && chip.contains(a)));
+    // 右侧固定面板只在焦点位于面板内时响应 Esc（在输入框里按 Esc 停止生成不应收起面板）
+    if (isDock() && !inside) return;
     // 焦点在面板里时独占 Esc（避免宿主把 Esc 当成“停止生成”）；焦点在别处时只顺带收起面板
     if (inside) { e.preventDefault(); e.stopPropagation(); }
     closePop(Boolean(inside));
@@ -1245,6 +1393,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const kids = footer ? Array.from(footer.children).filter((c) => !c.classList.contains("agp-slot")) : [];
     pane.footerLeft = kids.length >= 2 ? kids[0] : null;
     pane.footerRight = kids.length >= 2 ? kids[kids.length - 1] : null;
+    if (state.client) {
+      placeClientSlots(pane, toolbar);
+      return;
+    }
     // 宿主重渲染可能替换父节点；从 New Chat 进入会话时宿主会把标题追加到摘要位后面，
     // 所以每次扫描都确认摘要位紧跟在标题之后
     const titleMisplaced = pane.crumb ? pane.crumb.nextElementSibling !== pane.titleSlot : pane.titleSlot.parentElement !== pane.barLeft;
@@ -1256,14 +1408,43 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       pane.footerRight.prepend(pane.usageSlot);
       pane.needFit = true;
     }
+    pane.usageHome = Boolean(pane.footerRight);
+  }
+
+  /**
+   * 桌面客户端：两个摘要位挨在一起（会话摘要在前），按设置放在
+   * - titlebar / dock：窗格标题栏最右侧，紧挨在宿主工具栏（⋮ / Open IDE）左边；
+   * - composer：聊天输入框工具栏最右侧那一组控件的最前面（权限选择、发送按钮的左边）。
+   * 每次扫描都确认位置，宿主重渲染把它们挤走时放回去。
+   */
+  function placeClientSlots(pane, toolbar) {
+    const t = pane.titleSlot;
+    const u = pane.usageSlot;
+    if (placement() === "composer") {
+      const right = pane.footerRight;
+      pane.usageHome = Boolean(right);
+      if (right && (right.firstElementChild !== t || t.nextElementSibling !== u)) {
+        right.prepend(t, u);
+        pane.needFit = true;
+      }
+      return;
+    }
+    pane.usageHome = Boolean(toolbar);
+    if (toolbar && (toolbar.previousElementSibling !== u || u.previousElementSibling !== t)) {
+      toolbar.before(t, u);
+      pane.needFit = true;
+    }
   }
 
   function newPane(bar) {
     const pane = {
       bar, id: "", running: false, needFit: true,
       root: null, barLeft: null, crumb: null, footer: null, footerLeft: null, footerRight: null,
-      titleSlot: h("span", { class: "agp-scope agp-slot agp-k-title", hidden: true, "data-agp": "title" }),
-      usageSlot: h("span", { class: "agp-scope agp-slot agp-k-usage", hidden: true, "data-agp": "usage" }),
+      /** 额度摘要位是否找到了落脚处（IDE：输入框工具栏；客户端：按放置位置） */
+      usageHome: false,
+      // translate=no：桌面客户端的界面翻译引擎跳过摘要位
+      titleSlot: h("span", { class: "agp-scope agp-slot agp-k-title", hidden: true, "data-agp": "title", translate: "no" }),
+      usageSlot: h("span", { class: "agp-scope agp-slot agp-k-usage", hidden: true, "data-agp": "usage", translate: "no" }),
     };
     resizeObs.observe(bar);
     state.panes.set(bar, pane);
@@ -1271,7 +1452,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   function dropPane(pane) {
-    if (state.open && state.open.pane === pane) closePop(false);
+    if (state.open && state.open.pane === pane) closePop(false, false);
     pane.titleSlot.remove();
     pane.usageSlot.remove();
     resizeObs.unobserve(pane.bar);
@@ -1281,7 +1462,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function renderPane(pane) {
     const a = renderChip("title", pane);
-    const b = pane.footerRight ? renderChip("usage", pane) : false;
+    const b = pane.usageHome ? renderChip("usage", pane) : false;
     if (a || b || pane.needFit) {
       pane.needFit = false;
       fitPane(pane);
@@ -1291,6 +1472,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   function renderAll() {
     if (state.destroyed) return;
     for (const pane of state.panes.values()) renderPane(pane);
+    ensureDock();
     renderPop();
   }
 
@@ -1409,9 +1591,17 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 令牌只通过参数传入，读完即从全局删除，避免长期挂在 window 上
   try { delete window.__AGP_SUMMARY_BRIDGES; } catch { window.__AGP_SUMMARY_BRIDGES = undefined; }
 
+  /** 主进程钩子重新下发时更新客户端设置快照（数据桥在线时以数据桥为准，快照不覆盖） */
+  function setHost(host) {
+    if (!state.client || !host || typeof host !== "object" || !host.config || state.bridges.length > 0) return;
+    applyConfig(host.config);
+    queueScan();
+  }
+
   window.__agpSummary = Object.freeze({
     version: VERSION,
     setBridges,
+    setHost,
     destroy,
     /** 验收与排障用：只返回窗格状态和适配结果，不含令牌 */
     debug: () => ({
@@ -1423,6 +1613,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       })),
       bridges: state.bridges.length, bridgeDown: state.bridgeDown, quotaGroups: state.quota.map((g) => g.id),
       today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit },
+      client: state.client, placement: placement(), dockClosed: state.dockClosed,
       open: state.open ? { kind: state.open.kind, editing: state.open.editing } : null,
     }),
   });

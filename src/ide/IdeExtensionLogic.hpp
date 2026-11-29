@@ -75,6 +75,16 @@ inline bool IsIdeMainProcess(const std::wstring& exeBaseName, const std::wstring
     return cmdLine.find(L"--type=") == std::wstring::npos;
 }
 
+// 是否为桌面客户端 Antigravity.exe 的主（浏览器）进程：判定方式与 IDE 相同。
+// 客户端的 Sidecar 以 ELECTRON_RUN_AS_NODE=1 + --import=… 运行同一个 exe，命令行里没有 --type=，
+// 靠 runAsNode 排除；为防环境变量被清理，再排除带 Node 专用参数 --import= 的命令行。
+inline bool IsClientMainProcess(const std::wstring& exeBaseName, const std::wstring& cmdLine, bool runAsNode) {
+    if (runAsNode) return false;
+    if (!EqualsIgnoreCase(exeBaseName, L"Antigravity.exe")) return false;
+    if (cmdLine.find(L"--import=") != std::wstring::npos) return false;
+    return cmdLine.find(L"--type=") == std::wstring::npos;
+}
+
 // 从 product.json 文本中读取 dataFolderName（用户数据目录名，如 ".antigravity-ide"）；读取失败返回默认值
 inline std::string ParseDataFolderName(const std::string& productJson) {
     const std::string key = "\"dataFolderName\"";

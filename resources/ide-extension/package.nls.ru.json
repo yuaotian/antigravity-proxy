@@ -1,7 +1,6 @@
 {
   "description": "Визуальные настройки, строка состояния, живой журнал, внешний IP и защита патча для Antigravity-Proxy (восстанавливает version.dll после обновлений IDE)",
   "command.openMonitor": "Открыть монитор сессии",
-  "command.launchDesktopI18n": "Запустить клиент с переводом интерфейса",
   "command.stopDesktopI18n": "Остановить перевод интерфейса клиента",
   "command.enableDesktopShortcuts": "Включить перевод для ярлыков клиента",
   "command.restoreDesktopShortcuts": "Восстановить ярлыки клиента",
@@ -20,6 +19,7 @@
   "command.setupAcp": "Настроить ACP-прокси для других редакторов (JetBrains / Zed / VS Code)",
   "command.checkClientPatch": "Проверить патч настольного клиента (Antigravity.exe)",
   "command.openAgyTerminal": "Открыть терминал agy с прокси",
+  "command.installPwsh": "Установить PowerShell 7",
   "config.clientDetect": "При запуске и при периодическом обновлении состояния проверять, есть ли у настольного клиента (Antigravity.exe) патч прокси, и предлагать скопировать его (один раз для каждого состояния отсутствия; после выбора «Больше не спрашивать» проверка отключается).",
   "view.containerTitle": "Прокси Antigravity",
   "view.statusTitle": "Состояние и действия",
@@ -53,5 +53,11 @@
   "config.summaryUnit.en": "K / M / B",
   "config.summaryTitleFields": "Поля в строке заголовка чата по приоритету (при нехватке места последние скрываются первыми).",
   "config.summaryUsageFields": "Поля рядом с выбором модели по приоритету.",
+  "config.summaryClientPlacement": "Где показывать сводку в настольном клиенте (Antigravity.exe).",
+  "config.summaryClientPlacement.titlebar": "Справа в строке заголовка",
+  "config.summaryClientPlacement.composer": "Справа в поле ввода",
+  "config.summaryClientPlacement.dock": "Закреплённая панель справа",
+  "config.summaryClientTitleFields": "Поля сводки беседы в настольном клиенте по приоритету (данные беседы требуют запущенной Antigravity IDE с этим расширением).",
+  "config.summaryClientUsageFields": "Поля сводки квоты и использования в настольном клиенте по приоритету (поля квоты не требуют IDE).",
   "config.summaryPrices": "Необязательный прайс для оценки стоимости, USD за миллион токенов. Ключ — имя модели, как в мониторе, например `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity списывает квоту, поэтому стоимость лишь оценка."
 }

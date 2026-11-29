@@ -170,11 +170,6 @@
     refs["desktop-monitor-label"].textContent = T(labelKey);
     primary.title = T(labelKey);
     primary.disabled = status === "checking";
-    // 翻译启动器要求它自己的默认安装位置，不因选中了自定义监控目录而启用。
-    const launch = /** @type {HTMLButtonElement} */ (refs["i18n-launch-btn"]);
-    launch.disabled = !(state.settings.desktopTranslationAvailable ?? state.settings.desktopClientInstalled);
-    launch.title = T(!launch.disabled ? "client.i18nLaunch" :
-      (state.settings.desktopClientInstalled ? "client.hubTranslationDefaultOnly" : "client.i18nNoClient"));
   }
 
   function buildSkeleton() {
@@ -200,7 +195,7 @@
       updateBtn,
     );
 
-    // 桌面监控为主操作；翻译启动器保留独立入口，不参与插件安装。
+    // 桌面监控为主操作；下方为带临时代理的 agy 终端入口，不参与插件安装。
     const hubTitle = h("div", { class: "card-head" }, h("span", { text: T("client.desktopHubTitle") }));
     const hubHint = h("div", { id: "desktop-monitor-hint", class: "meta", role: "status" });
     const hubLabel = h("span");
@@ -208,15 +203,20 @@
       // 回传本次点击看到的状态；旧按钮不能在异步刷新期间变成对另一操作的同意。
       on: { click: () => post({ type: "action", action: "desktopMonitorAction", shown: state.settings.desktopMonitorState, targetRevision: state.settings.desktopMonitorRevision }) },
     }, icon("pulse"), hubLabel);
-    const i18nLaunchBtn = h("button", {
-      class: "act desktop-translation-btn", id: "i18n-launch-btn",
-      on: { click: () => post({ type: "action", action: "launchDesktopI18n" }) },
-    }, icon("globe"), h("span", { text: T("client.i18nLaunch") }));
-    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn, i18nLaunchBtn);
+    // 原“翻译界面启动桌面客户端”已并入默认行为（客户端打开即按界面语言自动翻译），此处入口改为带临时代理的 agy 终端
+    const agyTermBtn = h("button", {
+      class: "act desktop-translation-btn", id: "agy-term-btn", title: T("agy.openTemp"),
+      on: { click: () => post({ type: "action", action: "openAgyTerminal" }) },
+    }, icon("terminal"), h("span", { text: T("agy.openTemp") }));
+    // PowerShell 7 安装入口：agy 终端优先使用 pwsh，缺失时可在此主动安装；点击只回传动作名，下载与提权都在宿主侧执行
+    const pwshBtn = h("button", {
+      class: "act desktop-translation-btn", id: "pwsh-install-btn", title: T("pwsh.install"),
+      on: { click: () => post({ type: "action", action: "installPwsh" }) },
+    }, icon("cloud-download"), h("span", { text: T("pwsh.install") }));
+    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn, agyTermBtn, pwshBtn);
     refs["desktop-monitor-hint"] = hubHint;
     refs["desktop-monitor-label"] = hubLabel;
     refs["desktop-monitor-btn"] = hubBtn;
-    refs["i18n-launch-btn"] = i18nLaunchBtn;
     applyDesktopSettings();
 
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----

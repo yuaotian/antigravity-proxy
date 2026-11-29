@@ -61,7 +61,7 @@ test("点击检测只选择已有桌面目录，不安装或启用翻译", async
   const { hub, calls } = fixture({ noDefault: true, selection: "CUSTOM" });
   assert.equal(hub.settings().desktopMonitorState, "noClient");
   await click(hub);
-  assert.deepEqual(hub.settings(), {desktopClientInstalled: true, desktopTranslationAvailable: false, desktopMonitorState: "missing", desktopMonitorRevision: 1});
+  assert.deepEqual(hub.settings(), {desktopClientInstalled: true, desktopMonitorState: "missing", desktopMonitorRevision: 1});
   assert.equal(calls.installs, 0);
 });
 

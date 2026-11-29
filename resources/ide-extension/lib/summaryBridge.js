@@ -10,7 +10,7 @@
  *
  * 安全边界：
  * - 只监听 127.0.0.1 随机端口；每次启动生成 24 字节随机令牌，只写进当前用户目录下的登记文件；
- * - 校验 Host（防 DNS 重绑定）、Origin（只接受 http://127.0.0.1:<端口>）与令牌（定长比较）；
+ * - 校验 Host（防 DNS 重绑定）、Origin（只接受 http(s)://127.0.0.1:<端口>，后者为桌面客户端主界面）与令牌（定长比较）；
  * - 只返回数值、模型名与时间戳，不含会话标题、提示词或回复正文；请求体限 16 KB，只接受 JSON。
  */
 
@@ -20,7 +20,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const ORIGIN_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}$/;
+// IDE 聊天页是 http://127.0.0.1:<端口>，桌面客户端主界面是 https://127.0.0.1:<端口>；两者都只认回环地址
+const ORIGIN_RE = /^https?:\/\/127\.0\.0\.1:\d{2,5}$/;
 const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const MAX_BODY = 16 * 1024;
 
@@ -45,8 +46,8 @@ class SummaryBridge {
    * @param {{
    *   data: { session: (id: string, prices: any) => any, today: (prices: any) => any },
    *   getConfig: () => any,
-   *   updateConfig: (patch: { style?: string, unit?: string, titleFields?: string[], usageFields?: string[] }) => Promise<void>,
-   *   onAction: (action: { type: string, id?: string }) => Promise<{ handled: boolean } | void> | { handled: boolean } | void,
+   *   updateConfig: (patch: { style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[] }) => Promise<void>,
+   *   onAction: (action: { type: string, id?: string, client?: boolean }) => Promise<{ handled: boolean } | void> | { handled: boolean } | void,
    *   scripts: string[],
    *   log: (level: "debug" | "info" | "warn" | "error", text: string) => void,
    *   registryDir?: string,
@@ -201,6 +202,10 @@ class SummaryBridge {
       if (typeof body.unit === "string") patch.unit = body.unit;
       if (Array.isArray(body.titleFields)) patch.titleFields = body.titleFields.filter((x) => typeof x === "string").slice(0, 16);
       if (Array.isArray(body.usageFields)) patch.usageFields = body.usageFields.filter((x) => typeof x === "string").slice(0, 16);
+      // 桌面客户端的放置位置与字段（取值由 updateConfig 再按注册表校验）
+      if (typeof body.clientPlacement === "string") patch.clientPlacement = body.clientPlacement;
+      if (Array.isArray(body.clientTitleFields)) patch.clientTitleFields = body.clientTitleFields.filter((x) => typeof x === "string").slice(0, 16);
+      if (Array.isArray(body.clientUsageFields)) patch.clientUsageFields = body.clientUsageFields.filter((x) => typeof x === "string").slice(0, 16);
       await this.deps.updateConfig(patch);
       return this.send(res, req, 200, { config: this.deps.getConfig() });
     }
@@ -210,7 +215,10 @@ class SummaryBridge {
       const type = String(body.type || "");
       if (!["openMonitor", "openPrices", "openSettings"].includes(type)) return this.send(res, req, 400, { error: "action" });
       const id = typeof body.id === "string" && SESSION_ID_RE.test(body.id) ? body.id : undefined;
-      const r = await this.deps.onAction({ type, id });
+      // client=true 表示请求来自桌面客户端主界面（此时没有 IDE 窗口获得焦点）；只在为 true 时才带上该字段，其余请求的参数保持不变
+      const action = /** @type {{ type: string, id?: string, client?: boolean }} */ ({ type, id });
+      if (body.client === true) action.client = true;
+      const r = await this.deps.onAction(action);
       // handled=false 表示本窗口没有焦点、未执行（由获得焦点的窗口执行）
       return this.send(res, req, 200, { ok: true, handled: !(r && r.handled === false) });
     }

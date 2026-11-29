@@ -132,6 +132,8 @@
         ] },
         { path: "traffic_logging", title: T("row.trafficLogging"), kind: "check", label: T("row.trafficLoggingLabel"), desc: T("row.trafficLoggingDesc") },
         { path: "diagnostics.agent_ip_probe", title: T("row.ipProbe"), kind: "check", label: T("row.ipProbeLabel"), desc: T("row.ipProbeDesc") },
+        { path: "ui.client_hook", title: T("row.clientHook"), kind: "check", label: T("row.clientHookLabel"), desc: T("row.clientHookDesc") },
+        { path: "ui.client_hook_mode", title: T("row.clientHookMode"), kind: "select", options: [opt("asar", "opt.clientHookAsar"), opt("overlay", "opt.clientHookOverlay")], desc: T("row.clientHookModeDesc") },
         { path: "updates.enabled", title: T("row.updates"), kind: "check", label: T("row.updatesLabel"), desc: T("row.updatesDesc") },
         { id: "updates.timing", title: T("row.updatesTiming"), kind: "group", desc: T("row.updatesTimingDesc"), fields: [
           { path: "updates.check_delay_ms", label: T("row.updatesDelay"), kind: "number", width: "w-s" },

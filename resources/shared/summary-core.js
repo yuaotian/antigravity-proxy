@@ -48,6 +48,15 @@
     usage: [["q5", true], ["qw", true], ["tps", true], ["today", true], ["todayCost", false], ["qOther", false]],
   };
 
+  // 桌面客户端的摘要默认更精简（标题栏默认「上下文 · 5h 额度 · 今日 Token」）；字段集合与 IDE 相同，只是默认勾选与顺序不同
+  const CLIENT_DEFAULT_FIELDS = {
+    title: [["ctx", true], ["io", false], ["tps", false], ["hit", false], ["total", false], ["ttft", false], ["cost", false]],
+    usage: [["q5", true], ["today", true], ["qw", false], ["tps", false], ["todayCost", false], ["qOther", false]],
+  };
+
+  // 桌面客户端摘要的放置位置：顶部标题栏最右侧（默认）/ 聊天输入框最右侧 / 右侧固定面板
+  const PLACEMENTS = ["titlebar", "composer", "dock"];
+
   /** 页面文案（中文 / 英文；俄文等其它语言回退英文） */
   const TEXT = {
     zh: {
@@ -70,6 +79,8 @@
       lab_ctx: "上下文", lab_tps: "吐字", lab_hit: "缓存", lab_total: "合计", lab_ttft: "首字", lab_cost: "约", lab_week: "周",
       lab_today: "今日", lab_todayCost: "今日约", lab_input: "输入", lab_output: "输出",
       thinkingOf: "输出中含思考 {v}", costPartial: "部分模型未设价目，仅供参考",
+      placement: "显示位置", placeTitlebar: "标题栏", placeComposer: "输入框", placeDock: "右侧固定",
+      noBridgeClient: "打开 Antigravity IDE（已装本插件）后显示会话数据",
     },
     en: {
       overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
@@ -91,6 +102,8 @@
       lab_ctx: "Ctx", lab_tps: "", lab_hit: "Cache", lab_total: "Total", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Wk",
       lab_today: "Today", lab_todayCost: "Today ~", lab_input: "In", lab_output: "Out",
       thinkingOf: "Output includes {v} thinking", costPartial: "Some models have no price; estimate only",
+      placement: "Position", placeTitlebar: "Title bar", placeComposer: "Input box", placeDock: "Docked right",
+      noBridgeClient: "Open Antigravity IDE (with this extension) to see session data",
     },
   };
 
@@ -117,8 +130,10 @@
   /**
    * 校验字段列表：只保留已知字段、去重，并把遗漏的已知字段按默认顺序补在末尾（未勾选）。
    * 接受 ["io","ctx"]（只列勾选项）或 [{id,on}] 两种形式。
+   * table 为默认清单（IDE 用 DEFAULT_FIELDS，桌面客户端用 CLIENT_DEFAULT_FIELDS）；未设置时按它给出默认勾选与顺序。
    */
-  function sanitizeFields(kind, raw) {
+  function sanitizeFields(kind, raw, table) {
+    const defaults = (table || DEFAULT_FIELDS)[kind] || [];
     const known = FIELDS[kind] ? Object.keys(FIELDS[kind]) : [];
     const out = [];
     const seen = new Set();
@@ -133,9 +148,9 @@
       }
     }
     if (!list) {
-      return DEFAULT_FIELDS[kind].map(([id, on]) => ({ id, on }));
+      return defaults.map(([id, on]) => ({ id, on }));
     }
-    for (const [id] of DEFAULT_FIELDS[kind]) {
+    for (const [id] of defaults) {
       if (!seen.has(id)) out.push({ id, on: false });
     }
     return out;
@@ -165,8 +180,23 @@
       unit,
       titleFields: sanitizeFields("title", r.titleFields),
       usageFields: sanitizeFields("usage", r.usageFields),
+      // 桌面客户端独立的一套：放置位置与两组字段（与 IDE 互不影响）
+      clientPlacement: PLACEMENTS.includes(String(r.clientPlacement)) ? String(r.clientPlacement) : "titlebar",
+      clientTitleFields: sanitizeFields("title", r.clientTitleFields, CLIENT_DEFAULT_FIELDS),
+      clientUsageFields: sanitizeFields("usage", r.clientUsageFields, CLIENT_DEFAULT_FIELDS),
       prices,
     };
+  }
+
+  /** 摘要所用字段清单在配置里的键名：桌面客户端与 IDE 各用一套 */
+  function fieldsKey(kind, client) {
+    if (client) return kind === "title" ? "clientTitleFields" : "clientUsageFields";
+    return kind === "title" ? "titleFields" : "usageFields";
+  }
+
+  /** 字段是否依赖插件数据桥（额度类字段由宿主页面自己取，不依赖数据桥） */
+  function needsBridge(kind, id) {
+    return !(kind === "usage" && (id === "q5" || id === "qw" || id === "qOther"));
   }
 
   // ============================================================
@@ -366,6 +396,10 @@
     UNITS,
     FIELDS,
     DEFAULT_FIELDS,
+    CLIENT_DEFAULT_FIELDS,
+    PLACEMENTS,
+    fieldsKey,
+    needsBridge,
     TEXT,
     t,
     resolveLang,

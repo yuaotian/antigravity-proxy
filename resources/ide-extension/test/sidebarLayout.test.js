@@ -144,12 +144,15 @@ test("日志：暂停状态下跨折叠、筛选、语言切换保持快照；�
   assert.doesNotMatch(list.textContent, /sample-1/);
 });
 
-test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译启动保留为独立操作", () => {
+test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译启动已并入默认行为，入口改为 agy 临时代理终端", () => {
   const view = mount("sidebar");
   view.send({ type: "init", settings: { desktopClientInstalled: false, desktopMonitorState: "noClient" } });
-  const main = view.find("#desktop-monitor-btn"), translation = view.find("#i18n-launch-btn");
+  const main = view.find("#desktop-monitor-btn"), agy = view.find("#agy-term-btn");
   assert.equal(main.textContent, "client.hubDetect");
-  assert.equal(translation.disabled, true);
+  // 原翻译启动按钮已移除；agy 终端不依赖桌面客户端，始终可点
+  assert.equal(view.find("#i18n-launch-btn"), null);
+  assert.equal(agy.disabled, false);
+  assert.equal(agy.textContent, "agy.openTemp");
   for (const [state, key] of Object.entries({ checking: "Detect", missing: "Install", missingUnverified: "Install", incomplete: "Repair", partialUnverified: "Repair", disabled: "Inspect", ready: "Open", copied: "Inspect", conflict: "Inspect", unknown: "Inspect" })) {
     view.send({ type: "settings", settings: { desktopMonitorState: state, desktopClientInstalled: true, desktopMonitorRevision: 3 } });
     assert.equal(view.find("#desktop-monitor-btn"), main);
@@ -159,8 +162,10 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   }
   main.click(); assert.equal(view.messages.at(-1).action, "desktopMonitorAction");
   assert.equal(view.messages.at(-1).shown, "unknown"); assert.equal(view.messages.at(-1).targetRevision, 3);
-  translation.click(); assert.equal(view.messages.at(-1).action, "launchDesktopI18n");
-  view.send({ type: "settings", settings: { desktopTranslationAvailable: false } });
-  assert.equal(translation.disabled, true);
-  assert.equal(translation.title, "client.hubTranslationDefaultOnly");
+  agy.click(); assert.equal(view.messages.at(-1).action, "openAgyTerminal");
+  // PowerShell 7 安装入口：不依赖桌面客户端，始终可点，点击只回传动作名
+  const pwsh = view.find("#pwsh-install-btn");
+  assert.equal(pwsh.disabled, false);
+  assert.equal(pwsh.textContent, "pwsh.install");
+  pwsh.click(); assert.equal(view.messages.at(-1).action, "installPwsh");
 });

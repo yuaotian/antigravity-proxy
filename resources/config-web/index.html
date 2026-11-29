@@ -339,6 +339,37 @@
                   </label>
                   <div class="field-error" data-error-for="diagnostics.agent_ip_probe"></div>
                 </div>
+
+                <div class="field">
+                  <label class="field-label">
+                    <span class="font-mono">ui.client_hook</span>
+                    <span class="tip">
+                      <i class="fa-solid fa-circle-info"></i>
+                      <span class="tip-pop">作用：桌面客户端（Antigravity.exe）钩子总开关，打开客户端时自动注入界面翻译与会话摘要。取值：布尔值。影响：关闭后下次启动客户端会还原入口并清理产物。建议：保持开启，修改后重启客户端生效。</span>
+                    </span>
+                  </label>
+                  <label class="toggle">
+                    <input type="checkbox" data-bind="ui.client_hook" />
+                    <span class="toggle-ui"></span>
+                    <span class="text-sm text-slate-700 dark:text-slate-200">启用</span>
+                  </label>
+                  <div class="field-error" data-error-for="ui.client_hook"></div>
+                </div>
+
+                <div class="field">
+                  <label class="field-label" for="ui_client_hook_mode">
+                    <span class="font-mono">ui.client_hook_mode</span>
+                    <span class="tip">
+                      <i class="fa-solid fa-circle-info"></i>
+                      <span class="tip-pop">作用：选择客户端钩子的实现方式。取值：asar/overlay。影响：asar（默认）等长改写 app.asar 内 package.json 的 main，写入前备份、可还原，安装目录不出现 resources/app；overlay 只在 resources/app 生成覆盖目录，不改 app.asar，删除该目录即还原。注意：当前客户端（2.36.0）实测不会加载 resources/app，overlay 不会生效。建议：保持默认 asar；修改后重启客户端生效。</span>
+                    </span>
+                  </label>
+                  <select id="ui_client_hook_mode" class="field-input" data-bind="ui.client_hook_mode">
+                    <option value="asar">asar</option>
+                    <option value="overlay">overlay</option>
+                  </select>
+                  <div class="field-error" data-error-for="ui.client_hook_mode"></div>
+                </div>
               </fieldset>
             </div>
           </section>
@@ -1408,6 +1439,7 @@
           "updates",
           "traffic_logging",
           "diagnostics",
+          "ui",
           "child_injection",
           "child_injection_mode",
           "child_injection_exclude",
@@ -1447,6 +1479,8 @@
           "updates.mirrors[]",
           "traffic_logging",
           "diagnostics.agent_ip_probe",
+          "ui.client_hook",
+          "ui.client_hook_mode",
           "child_injection",
           "child_injection_mode",
           "child_injection_exclude[]",
@@ -1494,6 +1528,8 @@
           "updates.allow_insecure_mirrors",
           "traffic_logging",
           "diagnostics.agent_ip_probe",
+          "ui.client_hook",
+          "ui.client_hook_mode",
           "child_injection",
           "child_injection_mode",
           "proxy_rules.dns_mode",
@@ -1619,6 +1655,8 @@
             "updates.mirrors",
             "traffic_logging",
             "diagnostics.agent_ip_probe",
+          "ui.client_hook",
+          "ui.client_hook_mode",
             "child_injection",
             "child_injection_mode",
             "child_injection_exclude",

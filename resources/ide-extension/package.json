@@ -192,12 +192,6 @@
         "icon": "$(desktop-download)"
       },
       {
-        "command": "antigravityProxy.launchDesktopI18n",
-        "title": "%command.launchDesktopI18n%",
-        "category": "Antigravity Proxy",
-        "icon": "$(globe)"
-      },
-      {
         "command": "antigravityProxy.stopDesktopI18n",
         "title": "%command.stopDesktopI18n%",
         "category": "Antigravity Proxy",
@@ -214,6 +208,12 @@
         "title": "%command.restoreDesktopShortcuts%",
         "category": "Antigravity Proxy",
         "icon": "$(discard)"
+      },
+      {
+        "command": "antigravityProxy.installPwsh",
+        "title": "%command.installPwsh%",
+        "category": "Antigravity Proxy",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "antigravityProxy.openAgyTerminal",
@@ -415,6 +415,61 @@
             "today"
           ],
           "description": "%config.summaryUsageFields%"
+        },
+        "antigravityProxy.summary.clientPlacement": {
+          "type": "string",
+          "default": "titlebar",
+          "enum": [
+            "titlebar",
+            "composer",
+            "dock"
+          ],
+          "enumDescriptions": [
+            "%config.summaryClientPlacement.titlebar%",
+            "%config.summaryClientPlacement.composer%",
+            "%config.summaryClientPlacement.dock%"
+          ],
+          "description": "%config.summaryClientPlacement%"
+        },
+        "antigravityProxy.summary.clientTitleFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "io",
+              "ctx",
+              "tps",
+              "hit",
+              "total",
+              "ttft",
+              "cost"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "ctx"
+          ],
+          "description": "%config.summaryClientTitleFields%"
+        },
+        "antigravityProxy.summary.clientUsageFields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "q5",
+              "qw",
+              "tps",
+              "today",
+              "todayCost",
+              "qOther"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "q5",
+            "today"
+          ],
+          "description": "%config.summaryClientUsageFields%"
         },
         "antigravityProxy.summary.prices": {
           "type": "object",

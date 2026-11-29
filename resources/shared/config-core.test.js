@@ -23,6 +23,28 @@ test("默认配置导出后校验无错误", () => {
   assert.equal(out.proxy.port, 7890);
 });
 
+test("规范化：ui 的客户端钩子两个键有默认值，非法值回退，导出保留其它 ui 键", () => {
+  const def = Core.defaultForm("2.5");
+  assert.equal(def.ui.client_hook, true);
+  assert.equal(def.ui.client_hook_mode, "asar");
+  // 方式大小写被容忍；非法方式与非布尔开关回退默认
+  assert.equal(Core.normalizeForm({ ui: { client_hook_mode: "Overlay" } }).ui.client_hook_mode, "overlay");
+  assert.equal(Core.normalizeForm({ ui: { client_hook_mode: "zip" } }).ui.client_hook_mode, "asar");
+  assert.equal(Core.normalizeForm({ ui: { client_hook: "maybe" } }).ui.client_hook, true);
+  assert.equal(Core.normalizeForm({ ui: { client_hook: false } }).ui.client_hook, false);
+  // 保存时只改 client_hook / client_hook_mode，ui 里的其它键（如 load_notify）原样保留
+  const form = Core.normalizeForm({ ui: { client_hook: false, client_hook_mode: "overlay" } });
+  const out = Core.exportObject(form, { ui: { load_notify: "none", conversation_summary: false } }, "2.5");
+  assert.deepEqual(out.ui, { load_notify: "none", conversation_summary: false, client_hook: false, client_hook_mode: "overlay" });
+  // 校验：非法方式与非布尔开关都报错
+  const bad = Core.deepClone(Core.defaultForm("2.5"));
+  bad.ui.client_hook_mode = "zip";
+  bad.ui.client_hook = "yes";
+  const { errors } = Core.validateForm(bad);
+  assert.ok(errors["ui.client_hook_mode"]);
+  assert.ok(errors["ui.client_hook"]);
+});
+
 test("规范化：端口越界回退 7890，0 保留并给出警告", () => {
   assert.equal(Core.normalizeForm({ proxy: { port: 70000 } }).proxy.port, 7890);
   assert.equal(Core.normalizeForm({ proxy: { port: -1 } }).proxy.port, 7890);

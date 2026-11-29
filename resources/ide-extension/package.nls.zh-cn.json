@@ -1,7 +1,6 @@
 {
   "description": "Antigravity-Proxy 可视化配置面板、状态栏、实时日志、出口 IP 与补丁守护（IDE 更新后自动恢复 version.dll）",
   "command.openMonitor": "打开会话监控面板",
-  "command.launchDesktopI18n": "翻译界面启动桌面客户端",
   "command.stopDesktopI18n": "停止桌面界面翻译",
   "command.enableDesktopShortcuts": "为桌面快捷方式启用翻译",
   "command.restoreDesktopShortcuts": "恢复桌面快捷方式",
@@ -20,6 +19,7 @@
   "command.setupAcp": "配置外部编辑器 ACP 代理（JetBrains / Zed / VS Code）",
   "command.checkClientPatch": "检查桌面客户端补丁（Antigravity.exe）",
   "command.openAgyTerminal": "打开带代理的 agy 终端",
+  "command.installPwsh": "安装 PowerShell 7",
   "config.clientDetect": "启动及定时刷新状态时，检测桌面客户端（Antigravity.exe）是否缺少代理补丁，缺失时提示一键复制（同一缺失状态只提示一次；选择“不再提示”后不再检测）。",
   "view.containerTitle": "Antigravity 代理",
   "view.statusTitle": "代理状态与快捷操作",
@@ -53,5 +53,11 @@
   "config.summaryUnit.en": "K / M / B",
   "config.summaryTitleFields": "标题行摘要显示的字段，按优先级排序（空间不够时从末尾开始收起）。",
   "config.summaryUsageFields": "模型选择旁摘要显示的字段，按优先级排序。",
+  "config.summaryClientPlacement": "桌面客户端（Antigravity.exe）里摘要的显示位置。",
+  "config.summaryClientPlacement.titlebar": "顶部标题栏最右侧",
+  "config.summaryClientPlacement.composer": "聊天输入框最右侧",
+  "config.summaryClientPlacement.dock": "右侧固定面板",
+  "config.summaryClientTitleFields": "桌面客户端会话摘要显示的字段，按优先级排序（会话数据需要运行已装本插件的 Antigravity IDE）。",
+  "config.summaryClientUsageFields": "桌面客户端额度与用量摘要显示的字段，按优先级排序（额度字段不依赖 IDE）。",
   "config.summaryPrices": "可选的折算价目（美元 / 百万 Token），键为监控里显示的模型名，例如 `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`。Antigravity 按额度计费，费用仅供参考。"
 }

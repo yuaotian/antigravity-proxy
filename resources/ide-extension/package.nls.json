@@ -1,7 +1,6 @@
 {
   "description": "Visual settings panel, status bar, live logs, egress IP and patch guard for Antigravity-Proxy (restores version.dll after IDE updates)",
   "command.openMonitor": "Open Session Monitor",
-  "command.launchDesktopI18n": "Launch Desktop Client with Translated UI",
   "command.stopDesktopI18n": "Stop Desktop UI Translation",
   "command.enableDesktopShortcuts": "Enable Translation for Desktop Shortcuts",
   "command.restoreDesktopShortcuts": "Restore Desktop Shortcuts",
@@ -20,6 +19,7 @@
   "command.setupAcp": "Set Up ACP Proxy for Other Editors (JetBrains / Zed / VS Code)",
   "command.checkClientPatch": "Check Desktop Client Patch (Antigravity.exe)",
   "command.openAgyTerminal": "Open agy Terminal with Proxy",
+  "command.installPwsh": "Install PowerShell 7",
   "config.clientDetect": "At startup and on the periodic status refresh, detect whether the desktop client (Antigravity.exe) is missing the proxy patch and offer to copy it (prompted once per missing state; choosing \"Don't ask again\" turns the check off).",
   "view.containerTitle": "Antigravity Proxy",
   "view.statusTitle": "Proxy Status & Actions",
@@ -53,5 +53,11 @@
   "config.summaryUnit.en": "K / M / B",
   "config.summaryTitleFields": "Fields shown in the chat title row, in priority order (the last ones fold first when space runs out).",
   "config.summaryUsageFields": "Fields shown next to the model picker, in priority order.",
+  "config.summaryClientPlacement": "Where the summary appears in the desktop client (Antigravity.exe).",
+  "config.summaryClientPlacement.titlebar": "Title bar, far right",
+  "config.summaryClientPlacement.composer": "Input box, far right",
+  "config.summaryClientPlacement.dock": "Docked panel on the right",
+  "config.summaryClientTitleFields": "Session fields shown in the desktop client summary, in priority order (session data needs Antigravity IDE running with this extension).",
+  "config.summaryClientUsageFields": "Quota and usage fields shown in the desktop client summary, in priority order (quota fields work without the IDE).",
   "config.summaryPrices": "Optional price table for cost estimates, in USD per million tokens. Keys are model names as shown in the monitor, for example `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity bills by quota, so costs are estimates only."
 }
