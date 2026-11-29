@@ -21,25 +21,25 @@
 
   /**
    * 字段注册表：group 用于底部摘要在不同类别之间加竖线分隔；icon 为页面内置图标名。
-   * 标签分中英文两套，其它语言回退英文。
+   * 标签分中 / 英 / 俄三套，俄文缺失时回退英文，其它语言一律用英文。
    */
   const FIELDS = {
     title: {
-      io: { icon: "swap", zh: "输入 · 输出", en: "Input · Output" },
-      ctx: { icon: "stacks", zh: "上下文占用", en: "Context usage" },
-      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)" },
-      hit: { icon: "cached", zh: "缓存命中（上一轮）", en: "Cache hit (last turn)" },
-      total: { icon: "data", zh: "本会话 Token 合计", en: "Session tokens" },
-      ttft: { icon: "timer", zh: "首字时长（上一轮）", en: "Time to first token" },
-      cost: { icon: "cost", zh: "本会话折算费用", en: "Session cost estimate" },
+      io: { icon: "swap", zh: "输入 · 输出", en: "Input · Output", ru: "Вход · Выход" },
+      ctx: { icon: "stacks", zh: "上下文占用", en: "Context usage", ru: "Занятость контекста" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", ru: "Скорость вывода (последний ход)" },
+      hit: { icon: "cached", zh: "缓存命中（上一轮）", en: "Cache hit (last turn)", ru: "Попадания в кэш (последний ход)" },
+      total: { icon: "data", zh: "本会话 Token 合计", en: "Session tokens", ru: "Токены сессии" },
+      ttft: { icon: "timer", zh: "首字时长（上一轮）", en: "Time to first token", ru: "Время до первого токена" },
+      cost: { icon: "cost", zh: "本会话折算费用", en: "Session cost estimate", ru: "Оценка стоимости сессии" },
     },
     usage: {
-      q5: { icon: "hourglass", zh: "5 小时额度（当前分组）", en: "5-hour quota (current group)", group: "q" },
-      qw: { icon: "schedule", zh: "每周额度（当前分组）", en: "Weekly quota (current group)", group: "q" },
-      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", group: "s" },
-      today: { icon: "chart", zh: "今日 Token", en: "Tokens today", group: "d" },
-      todayCost: { icon: "cost", zh: "今日折算费用", en: "Cost today (estimate)", group: "d" },
-      qOther: { icon: "hourglass", zh: "其他分组 5 小时额度", en: "5-hour quota (other group)", group: "q" },
+      q5: { icon: "hourglass", zh: "5 小时额度（当前分组）", en: "5-hour quota (current group)", ru: "Квота 5 часов (текущая группа)", group: "q" },
+      qw: { icon: "schedule", zh: "每周额度（当前分组）", en: "Weekly quota (current group)", ru: "Недельная квота (текущая группа)", group: "q" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", ru: "Скорость вывода (последний ход)", group: "s" },
+      today: { icon: "chart", zh: "今日 Token", en: "Tokens today", ru: "Токены за сегодня", group: "d" },
+      todayCost: { icon: "cost", zh: "今日折算费用", en: "Cost today (estimate)", ru: "Стоимость за сегодня (оценка)", group: "d" },
+      qOther: { icon: "hourglass", zh: "其他分组 5 小时额度", en: "5-hour quota (other group)", ru: "Квота 5 часов (другая группа)", group: "q" },
     },
   };
 
@@ -54,10 +54,10 @@
     usage: [["q5", true], ["today", true], ["qw", false], ["tps", false], ["todayCost", false], ["qOther", false]],
   };
 
-  // 桌面客户端摘要的放置位置：顶部标题栏最右侧（默认）/ 聊天输入框最右侧 / 右侧固定面板
-  const PLACEMENTS = ["titlebar", "composer", "dock"];
+  // 桌面客户端摘要的放置位置：顶部标题栏最右侧（默认）/ 聊天输入框里模型选择的右边 / 聊天输入框最右侧 / 右侧固定面板
+  const PLACEMENTS = ["titlebar", "model", "composer", "dock"];
 
-  /** 页面文案（中文 / 英文；俄文等其它语言回退英文） */
+  /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
   const TEXT = {
     zh: {
       overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
@@ -79,8 +79,10 @@
       lab_ctx: "上下文", lab_tps: "吐字", lab_hit: "缓存", lab_total: "合计", lab_ttft: "首字", lab_cost: "约", lab_week: "周",
       lab_today: "今日", lab_todayCost: "今日约", lab_input: "输入", lab_output: "输出",
       thinkingOf: "输出中含思考 {v}", costPartial: "部分模型未设价目，仅供参考",
-      placement: "显示位置", placeTitlebar: "标题栏", placeComposer: "输入框", placeDock: "右侧固定",
+      placement: "显示位置", placeTitlebar: "标题栏", placeModel: "模型旁", placeComposer: "输入框", placeDock: "右侧固定",
       noBridgeClient: "打开 Antigravity IDE（已装本插件）后显示会话数据",
+      range3: "3 天", range7: "7 天", range30: "30 天", usage3d: "近 3 天用量", usage7d: "近 7 天用量", usage30d: "近 30 天用量",
+      loading: "加载中…", unknownTsNote: "另有 {n} 轮缺时间戳，未计入区间",
     },
     en: {
       overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
@@ -102,29 +104,58 @@
       lab_ctx: "Ctx", lab_tps: "", lab_hit: "Cache", lab_total: "Total", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Wk",
       lab_today: "Today", lab_todayCost: "Today ~", lab_input: "In", lab_output: "Out",
       thinkingOf: "Output includes {v} thinking", costPartial: "Some models have no price; estimate only",
-      placement: "Position", placeTitlebar: "Title bar", placeComposer: "Input box", placeDock: "Docked right",
+      placement: "Position", placeTitlebar: "Title bar", placeModel: "Beside model", placeComposer: "Input box", placeDock: "Docked right",
       noBridgeClient: "Open Antigravity IDE (with this extension) to see session data",
+      range3: "3d", range7: "7d", range30: "30d", usage3d: "Usage, last 3 days", usage7d: "Usage, last 7 days", usage30d: "Usage, last 30 days",
+      loading: "Loading…", unknownTsNote: "{n} more turns have no timestamp and are not counted",
+    },
+    ru: {
+      overview: "Обзор сессии", usage: "Квоты и использование", running: "Выполняется", idle: "Простаивает", noData: "Данных пока нет", newChat: "Новый чат",
+      sessionTokens: "Токены сессии", speed: "Скорость вывода", lastAvg: "Последний ход · среднее по сессии", turnsCount: "Запросов: {n}",
+      composition: "Состав токенов", cacheNotInInput: "Кэш не входит во вход", input: "Вход", cacheRead: "Чтение кэша", output: "Выход",
+      perTurn: "По ходам", recentTurns: "Последние ходы: {n}", context: "Окно контекста", limit: "Лимит {v}", mainAgent: "Этот диалог",
+      ctxWarn: "Занято {p}%, близко к порогу", ctxCrit: "Занято {p}%, стоит сжать контекст", live: "Текущие показатели", lastVsAvg: "Последний / среднее",
+      cacheHit: "Попадания в кэш", ttft: "Первый токен", reqs: "Запросы", failed: "Ошибок: {n}", cost: "Оценка стоимости", avg: "в среднем {v}",
+      costHint: "Оценка по вашей таблице цен", noPrice: "Цены не заданы", updatedAt: "Обновлено {t}", openMonitor: "Открыть полный монитор",
+      quota: "Квота", allGroups: "Все группы", currentModel: "Текущая модель", fiveHour: "5 часов", weekly: "Неделя",
+      resetIn: "Сброс через {d} · {t}", full: "Полная", today: "Сегодня", thisSession: "Сессия", todayUsage: "Использование сегодня", sessionUsage: "Использование сессии",
+      allClients: "Все локальные клиенты", tokenTotal: "Токены", requests: "Запросов: {n}", modelShare: "По моделям", byToken: "По токенам",
+      sessionSpeed: "Скорость сессии", hostData: "От хоста · обновлено {t}", quotaUnavailable: "Квота сейчас недоступна", editPrices: "Изменить цены",
+      fields: "Поля сводки", selected: "Выбрано: {n}", fieldsHint: "Отметьте поля для показа. При нехватке места первыми скрываются поля с большим номером.",
+      reset: "Сбросить", done: "Готово", style: "Стиль", styleA: "Текст", styleB: "Плашки", styleC: "Значки", styleD: "Шкалы",
+      unit: "Единицы", customize: "Настроить сводку", close: "Закрыть", refresh: "Обновить квоту", moveUp: "Вверх", moveDown: "Вниз",
+      bridgeDown: "Расширение не подключено, данных сессии нет", turnN: "Ход {n}", expand: "Нажмите Enter для подробностей", none: "Поля не выбраны",
+      d: "д", h: "ч", m: "мин", lowQuota: "Квота на исходе", critQuota: "Квота почти исчерпана",
+      lab_ctx: "Контекст", lab_tps: "", lab_hit: "Кэш", lab_total: "Всего", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Нед.",
+      lab_today: "Сегодня", lab_todayCost: "Сегодня ~", lab_input: "Вх", lab_output: "Вых",
+      thinkingOf: "В выводе рассуждения: {v}", costPartial: "Для некоторых моделей нет цен; только оценка",
+      placement: "Расположение", placeTitlebar: "Строка заголовка", placeModel: "Рядом с моделью", placeComposer: "Поле ввода", placeDock: "Панель справа",
+      noBridgeClient: "Откройте Antigravity IDE (с этим расширением), чтобы увидеть данные сессии",
+      range3: "3 дн.", range7: "7 дн.", range30: "30 дн.", usage3d: "Использование за 3 дня", usage7d: "Использование за 7 дней", usage30d: "Использование за 30 дней",
+      loading: "Загрузка…", unknownTsNote: "Ещё {n} ходов без времени, не учтены",
     },
   };
 
   /** 取文案：缺失时回退英文，再回退键名；{x} 占位替换 */
   function t(lang, key, params) {
-    const dict = TEXT[lang === "zh" ? "zh" : "en"];
+    const dict = lang === "zh" || lang === "ru" ? TEXT[lang] : TEXT.en;
     let s = dict[key] !== undefined ? dict[key] : (TEXT.en[key] !== undefined ? TEXT.en[key] : key);
     if (params) for (const k of Object.keys(params)) s = s.split(`{${k}}`).join(String(params[k]));
     return s;
   }
 
-  /** 由语言设置得到页面语言（zh / en） */
+  /** 由语言设置得到页面语言（zh / ru / en；其它一律 en） */
   function resolveLang(value) {
     const v = String(value || "").toLowerCase();
-    return v.startsWith("zh") ? "zh" : "en";
+    if (v.startsWith("zh")) return "zh";
+    return v.startsWith("ru") ? "ru" : "en";
   }
 
   function fieldName(kind, id, lang) {
     const f = FIELDS[kind] && FIELDS[kind][id];
     if (!f) return id;
-    return lang === "zh" ? f.zh : f.en;
+    // 俄文标签缺失时回退英文
+    return lang === "zh" ? f.zh : lang === "ru" ? (f.ru || f.en) : f.en;
   }
 
   /**
@@ -263,7 +294,7 @@
     const hours = Math.floor((mins % 1440) / 60);
     const m = mins % 60;
     const L = (k) => t(lang, k);
-    const sp = lang === "zh" ? " " : "";
+    const sp = lang === "zh" || lang === "ru" ? " " : "";
     let dur;
     if (days > 0) dur = `${days}${sp}${L("d")}${sp}${hours}${sp}${L("h")}`;
     else if (hours > 0) dur = `${hours}${sp}${L("h")}${sp}${m}${sp}${L("m")}`;

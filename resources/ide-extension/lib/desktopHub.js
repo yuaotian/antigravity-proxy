@@ -157,7 +157,28 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
     });
   }
 
-  return { settings, action, check, refresh: () => exclusive(detect) };
+  /**
+   * 配置面板「客户端」页签：DLL 或配置改动后重启桌面客户端（先模态确认，只请求正常关闭主窗口，不强杀进程）。
+   * 返回 true 表示客户端已被重开或原本没运行而被打开；用户取消、窗口身份不确定或失败返回 false。
+   */
+  async function restart() {
+    const target = preferredDir();
+    if (!target) return false;
+    const before = await ops.inspectDesktop(target);
+    if (before.state === "unknown") { void ui.showWarningMessage(t("client.hubManualRestart")); return false; }
+    const running = before.state === "running";
+    // 没有可确认的窗口身份时不代用户关闭客户端
+    if (running && !before.instanceKey) { void ui.showWarningMessage(t("client.hubManualRestart")); return false; }
+    const button = t(running ? "client.hubRestart" : "client.hubOpen");
+    const choice = await ui.showInformationMessage(t(running ? "client.cfgConfirmRestart" : "client.cfgConfirmOpen", { dir: target }), { modal: true }, button);
+    if (choice !== button) return false;
+    const r = await ops.reopenDesktop(target, { allowClose: running, instanceKey: before.instanceKey });
+    if (!r.ok) { log("warn", `桌面客户端未重开：${r.reason || r.action}`); void ui.showWarningMessage(t("client.hubManualRestart")); return false; }
+    return r.action !== "alreadyRunning";
+  }
+
+  // clientDir / restart：配置面板「客户端」页签用。不改 settings() 的返回形状：现有测试对它做全等断言
+  return { settings, action, check, refresh: () => exclusive(detect), clientDir: preferredDir, restart };
 }
 
 module.exports = { createDesktopHub };

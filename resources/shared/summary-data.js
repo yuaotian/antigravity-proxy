@@ -338,7 +338,11 @@ function dbStamp(dbPath) {
   try { st = fs.statSync(dbPath); } catch { return null; }
   if (!st.isFile()) return null;
   let wal = null;
-  try { wal = fs.statSync(`${dbPath}-wal`); } catch { /* 没有 WAL 或已检查点 */ }
+  try {
+    const w = fs.statSync(`${dbPath}-wal`);
+    // 0 字节的 WAL 不含任何记录：只读打开 WAL 模式的库会留下空的 -wal/-shm，其修改时间不代表数据变化，忽略它，避免预筛选与缓存键被误触发
+    if (w.size > 0) wal = w;
+  } catch { /* 没有 WAL 或已检查点 */ }
   return {
     mtimeMs: Math.max(st.mtimeMs, wal ? wal.mtimeMs : 0),
     key: `${st.mtimeMs}:${st.size}:${wal ? `${wal.mtimeMs}:${wal.size}` : "-"}`,
@@ -356,6 +360,9 @@ class SummaryData {
     this.cache = new Map();
     /** @type {{ key: string, value: any } | null} */
     this.todayCache = null;
+    /** 区间用量缓存（periods）：会话库指纹与价目都没变时直接复用 */
+    /** @type {{ key: string, value: any } | null} */
+    this.periodsCache = null;
   }
 
   /** 由会话 ID 定位会话库（按 mtime 取最新的一份，兼容 IDE 与桌面共用/迁移目录） */
@@ -400,24 +407,8 @@ class SummaryData {
   today(prices) {
     const now = this.now();
     const since = startOfToday(now);
-    /** @type {Map<string, { path: string, mtimeMs: number, key: string }>} */
-    const latest = new Map();
-    for (const r of this.roots) {
-      const dir = path.join(r.dir, "conversations");
-      let names = [];
-      try { names = fs.readdirSync(dir); } catch { continue; }
-      for (const n of names) {
-        if (!n.endsWith(".db")) continue;
-        const p = path.join(dir, n);
-        const st = dbStamp(p);
-        if (!st || st.mtimeMs < since) continue;
-        const id = n.slice(0, -3);
-        const prev = latest.get(id);
-        // 同一会话在多个根目录各有一份时只取最新的一份，避免重复累计
-        if (!prev || st.mtimeMs > prev.mtimeMs) latest.set(id, { path: p, mtimeMs: st.mtimeMs, key: st.key });
-      }
-    }
-    const files = Array.from(latest.entries()).sort((a, b) => b[1].mtimeMs - a[1].mtimeMs).slice(0, MAX_SCAN_FILES);
+    // 选库逻辑与 periods() 共用 listDbs：按 mtime 预筛选、同一会话取最新一份、最多 MAX_SCAN_FILES 个
+    const { files } = this.listDbs(since);
     const key = `${since}|${files.map(([id, f]) => `${id}:${f.key}`).join(",")}|${JSON.stringify(prices || {})}`;
     if (this.todayCache && this.todayCache.key === key) return this.todayCache.value;
 
@@ -451,10 +442,101 @@ class SummaryData {
     this.todayCache = { key, value };
     return value;
   }
+
+  /**
+   * 区间用量：今天 / 近 3 天 / 近 7 天 / 近 30 天（自然日对齐、含今天，与 startOfToday 口径一致）。
+   * 以 30 天为下限只扫一遍会话库，再按轮次时间戳分桶；读库复用 readTurns 的 mtime 缓存，重复调用不重复解码。
+   * 没有时间戳的轮次无法归入任何区间：计入 unknownTs 交给界面提示，不再静默丢弃。
+   * @param {Record<string, any>} prices
+   */
+  periods(prices) {
+    const now = this.now();
+    const sinces = { today: startOfDay(now, 0), d3: startOfDay(now, 2), d7: startOfDay(now, 6), d30: startOfDay(now, 29) };
+    const names = Object.keys(sinces);
+    const { files, total } = this.listDbs(sinces.d30);
+    const key = `${sinces.d30}|${files.map(([id, f]) => `${id}:${f.key}`).join(",")}|${JSON.stringify(prices || {})}`;
+    if (this.periodsCache && this.periodsCache.key === key) return this.periodsCache.value;
+
+    /** @type {Record<string, Turn[]>} */
+    const buckets = {};
+    /** @type {Record<string, Set<string>>} */
+    const ids = {};
+    for (const k of names) { buckets[k] = []; ids[k] = new Set(); }
+    let unknownTs = 0;
+    for (const [id, f] of files) {
+      const data = this.readTurns(f.path, id);
+      if (!data) continue;
+      for (const t of data.turns) {
+        if (t.tsMs === null) { unknownTs += 1; continue; }
+        if (t.tsMs > now + 60000) continue;
+        for (const k of names) {
+          if (t.tsMs >= sinces[k]) { buckets[k].push(t); ids[k].add(id); }
+        }
+      }
+    }
+    /** @type {Record<string, any>} */
+    const periods = {};
+    for (const k of names) periods[k] = { since: sinces[k], ...rangeSummary(buckets[k], prices, ids[k].size) };
+    const value = { sampledAt: now, unknownTs, truncated: total > files.length, periods };
+    this.periodsCache = { key, value };
+    return value;
+  }
+
+  /**
+   * 列出修改时间不早于 since 的会话库：同一会话在多个根目录各有一份时只取最新的一份，按新到旧排序，最多 MAX_SCAN_FILES 个。
+   * @param {number} since
+   * @returns {{ files: [string, { path: string, mtimeMs: number, key: string }][], total: number }}
+   */
+  listDbs(since) {
+    /** @type {Map<string, { path: string, mtimeMs: number, key: string }>} */
+    const latest = new Map();
+    for (const r of this.roots) {
+      const dir = path.join(r.dir, "conversations");
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      for (const n of names) {
+        if (!n.endsWith(".db")) continue;
+        const p = path.join(dir, n);
+        const st = dbStamp(p);
+        if (!st || st.mtimeMs < since) continue;
+        const id = n.slice(0, -3);
+        const prev = latest.get(id);
+        if (!prev || st.mtimeMs > prev.mtimeMs) latest.set(id, { path: p, mtimeMs: st.mtimeMs, key: st.key });
+      }
+    }
+    const all = Array.from(latest.entries()).sort((a, b) => b[1].mtimeMs - a[1].mtimeMs);
+    return { files: all.slice(0, MAX_SCAN_FILES), total: all.length };
+  }
+}
+
+/** 本地时区当天 0 点再向前回溯 back 天（用 setDate 回溯，跨夏令时也落在 0 点） */
+function startOfDay(nowMs, back) {
+  const d = new Date(nowMs);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - back);
+  return d.getTime();
+}
+
+/** 把一组轮次汇总成区间用量（按模型聚合 + 折算费用）；字段形状与 today() 保持一致，供 periods() 复用 */
+function rangeSummary(turns, prices, conversations) {
+  const rows = groupByModel(turns, prices);
+  const totals = rows.reduce((s, r) => ({
+    input: add(s.input, r.input), cache: add(s.cache, r.cache), output: add(s.output, r.output), reqs: s.reqs + r.reqs,
+  }), { input: null, cache: null, output: null, reqs: 0 });
+  const cost = costOf(rows, prices);
+  return {
+    conversations,
+    reqs: totals.reqs,
+    totals: { ...totals, total: (totals.input || 0) + (totals.cache || 0) + (totals.output || 0) },
+    byModel: rows,
+    cost: cost ? cost.usd : null,
+    costPartial: cost ? cost.partial : false,
+  };
 }
 
 module.exports = {
   SummaryData,
+  startOfDay,
   decodeStepMetadata,
   readConversationTurns,
   buildSessionSummary,

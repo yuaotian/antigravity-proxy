@@ -124,12 +124,30 @@ test('安装 IDE 插件：只经 IDE 命令行安装本地 VSIX；无 VSIX 时�
   }
 });
 
+test('打开 IDE 插件页：只经系统协议处理器打开固定地址，不安装；无 IDE 或打开失败时给出原因', async () => {
+  const t = setup();
+  try {
+    const url = 'antigravity-ide:extension/yuaotian.antigravity-proxy';
+    const calls = [];
+    const r = (await call(makeServer(t, calls), 'monitor_link_open_ide_page')).result.structuredContent;
+    assert.deepEqual(r.linkAction, { kind: 'openIdePage', ok: true });
+    assert.deepEqual(calls.filter((a) => a.includes(url)), [[url]]);
+    assert.equal(calls.filter((a) => a.includes('--install-extension')).length, 0);
+    const none = (await call(makeServer(t, [], { ideDir: '' }), 'monitor_link_open_ide_page')).result.structuredContent;
+    assert.equal(none.linkAction.reason, 'noIde');
+    const bad = (await call(makeServer(t, [], { run: async () => ({ ok: false, output: 'boom' }) }), 'monitor_link_open_ide_page')).result.structuredContent;
+    assert.equal(bad.linkAction.reason, 'openFailed');
+  } finally {
+    rm(t);
+  }
+});
+
 test('联动工具均为仅面板可见（app-only），且 inputSchema 禁止额外字段', async () => {
   const t = setup();
   try {
     const s = makeServer(t, []);
     const list = (await s.handleMessage({ jsonrpc: '2.0', id: 900, method: 'tools/list' })).result.tools;
-    for (const name of ['monitor_link_status', 'monitor_link_restore_dll', 'monitor_link_install_ide', 'monitor_link_set_pref']) {
+    for (const name of ['monitor_link_status', 'monitor_link_restore_dll', 'monitor_link_install_ide', 'monitor_link_open_ide_page', 'monitor_link_set_pref']) {
       const tool = list.find((x) => x.name === name);
       assert.ok(tool, name);
       assert.deepEqual(tool._meta.ui.visibility, ['app']);

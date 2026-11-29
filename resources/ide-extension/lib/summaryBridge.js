@@ -193,6 +193,10 @@ class SummaryBridge {
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });
     }
+    // 区间用量（今天 / 近 3 / 7 / 30 天）：与 /v1/today 并存，旧接口保持不变
+    if (req.method === "GET" && url.pathname === "/v1/periods") {
+      return this.send(res, req, 200, { periods: this.deps.data.periods(cfg.prices) });
+    }
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));

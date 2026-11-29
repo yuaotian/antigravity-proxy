@@ -234,7 +234,14 @@
   /** @param {any} m */
   function onInit(m) {
     setLang(m.lang);
-    S.langPref = m.languagePref || "auto";
+    S.langPref = m.languagePref || "en";
+    // 切换页签（IDE / 客户端）后清掉上一个目标的连通测试、扫描结果与提示：它们属于另一份配置
+    const prevTarget = S.meta ? S.meta.target : undefined;
+    if (prevTarget !== undefined && m.meta && prevTarget !== m.meta.target) {
+      S.probe = { status: "idle" };
+      S.scan = { status: "idle" };
+      S.banner = null;
+    }
     S.meta = m.meta;
     S.readStatus = m.read.status;
     S.readError = m.read.error || "";
@@ -269,7 +276,7 @@
       S.baseRaw = exportCurrent();
       S.saved = clone(S.form);
       if (m.meta) S.meta = m.meta;
-      S.banner = { kind: "info", key: "ui.savedBanner" };
+      S.banner = { kind: "info", key: S.meta && S.meta.target === "client" ? "ui.clientSavedBanner" : "ui.savedBanner" };
       // 保存成功即完成引导：撤下引导说明与高亮
       S.onboarding = false;
       setAttention(false);
@@ -303,9 +310,9 @@
     app.replaceChildren();
     R.rows = new Map();
     if (S.phase === "loading") return app.append(renderSkeleton());
-    if (S.phase === "empty") return app.append(renderTopbar(false), renderEmpty());
-    if (S.phase === "error") return app.append(renderTopbar(false), renderError());
-    app.append(renderTopbar(true), renderStatusbandEl(), renderBody(), renderBannerEl(), h("div", { class: "toasts", role: "status", "aria-live": "polite", id: "toasts" }));
+    if (S.phase === "empty") return app.append(renderTopbar(false), renderTargetTabs(), renderEmpty());
+    if (S.phase === "error") return app.append(renderTopbar(false), renderTargetTabs(), renderError());
+    app.append(renderTopbar(true), renderTargetTabs(), renderStatusbandEl(), renderBody(), renderBannerEl(), h("div", { class: "toasts", role: "status", "aria-live": "polite", id: "toasts" }));
     refreshAll();
     renderStatusband();
     renderBanner();
@@ -420,6 +427,21 @@
   // ============================================================
   // 状态带：补丁 / 待重启 / 连通 / 配置
   // ============================================================
+  /** 页签条：IDE / 桌面客户端。只在本机找到桌面客户端时显示；每个页签对应一个 config.json（宿主按目标读写，表单渲染完全复用） */
+  function renderTargetTabs() {
+    if (!S.meta || !S.meta.clientAvailable) return document.createDocumentFragment();
+    const cur = S.meta.target === "client" ? "client" : "ide";
+    const tab = (/** @type {string} */ target, /** @type {string} */ label) => h("button", { type: "button", class: "tab", role: "tab", "aria-selected": String(cur === target), on: { click: () => switchTarget(target) } }, label);
+    return h("div", { class: "tabs target-tabs", role: "tablist", "aria-label": T("ui.targetTabs") }, tab("ide", T("ui.tabIde")), tab("client", T("ui.tabClient")));
+  }
+
+  /** 切换页签：有未保存的修改时拒绝切换（不用 confirm()：Webview 里通常被禁用），先保存或还原；切换由宿主换目标并重发 init */
+  function switchTarget(/** @type {string} */ target) {
+    if ((S.meta && S.meta.target === "client" ? "client" : "ide") === target) return;
+    if (S.phase === "ready" && isDirty()) { toast("warn", T("ui.switchBlocked")); return; }
+    post({ type: "setTarget", target });
+  }
+
   function renderStatusbandEl() {
     R.band = h("section", { class: "statusband", "aria-label": T("ui.bandAria") });
     return R.band;
@@ -431,6 +453,11 @@
     const p = S.meta.patch || {};
     if (!p.dllExists) {
       chips.push(chip("err", "error", T("ui.chipPatchMissing"), h("button", { class: "link-btn", on: { click: () => post({ type: "repair" }) } }, T("ui.repair"))));
+    } else if (S.meta.target === "client" && p.dllStatus === "different") {
+      // 客户端：DLL 与插件内置版本不同，提供「更新 DLL」（用户点击才执行，新 DLL 在客户端下次启动时加载）
+      chips.push(chip("warn", "cloud-download", T("ui.chipDllDifferent"), h("button", { class: "link-btn", on: { click: () => post({ type: "updateDll" }) } }, T("ui.updateDll"))));
+    } else if (S.meta.target === "client" && p.dllStatus === "same") {
+      chips.push(chip("ok", "pass-filled", T("ui.chipDllSame")));
     } else if (p.dllLoaded === true) {
       chips.push(chip("ok", "pass-filled", T("ui.chipPatchActive")));
     } else if (p.dllLoaded === false) {
@@ -439,7 +466,7 @@
       chips.push(chip("muted", "info", T("ui.chipPatchReady")));
     }
     if (S.meta.pendingRestart) {
-      chips.push(chip("warn", "debug-restart", T("ui.chipPending"), h("button", { class: "link-btn", on: { click: () => post({ type: "restart" }) } }, T("common.restartNow"))));
+      chips.push(chip("warn", "debug-restart", S.meta.target === "client" ? T("ui.chipClientPending") : T("ui.chipPending"), h("button", { class: "link-btn", on: { click: () => post({ type: "restart" }) } }, T("common.restartNow"))));
     }
     if (S.form && S.form.proxy.port === 0) {
       chips.push(chip("muted", "circle-slash", T("ui.chipDisabled")));
@@ -1173,7 +1200,7 @@
       h("span", { class: "banner-text", text: T(b.key, b.params) }),
       b.kind === "error"
         ? h("button", { class: "btn secondary", on: { click: save } }, icon("refresh"), T("ui.retry"))
-        : h("button", { class: "btn primary", on: { click: () => post({ type: "restart" }) } }, icon("debug-restart"), T("ui.restartIde")),
+        : h("button", { class: "btn primary", on: { click: () => post({ type: "restart" }) } }, icon("debug-restart"), T(S.meta && S.meta.target === "client" ? "ui.restartClient" : "ui.restartIde")),
       dismiss);
   }
 

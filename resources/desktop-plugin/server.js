@@ -375,6 +375,13 @@ function createDesktopMcpServer(opts = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "monitor_link_open_ide_page",
+      title: "Open IDE Extension Page",
+      description: "App-only tool that opens the Antigravity Proxy extension page inside the IDE through its URL protocol (a fixed address). It does not install or download anything; the user still clicks Install in the IDE.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "monitor_link_set_pref",
       title: "Save Link Preference",
       description: "App-only tool that saves the opt-in auto-restore switch (off by default).",
@@ -603,7 +610,7 @@ function createDesktopMcpServer(opts = {}) {
         };
       }
 
-      if (["monitor_link_status", "monitor_link_restore_dll", "monitor_link_install_ide", "monitor_link_set_pref"].includes(name)) {
+      if (["monitor_link_status", "monitor_link_restore_dll", "monitor_link_install_ide", "monitor_link_open_ide_page", "monitor_link_set_pref"].includes(name)) {
         const ctx = getLinkContext();
         /** @type {any} */
         let action = null;
@@ -615,6 +622,10 @@ function createDesktopMcpServer(opts = {}) {
         } else if (name === "monitor_link_install_ide") {
           const r = await LinkCore.installIdeExtension({ ideDir: ctx.ideDir, vsixPath: ctx.vsixPath, run: ctx.run });
           action = { kind: "installIde", ...r };
+        } else if (name === "monitor_link_open_ide_page") {
+          // 兜底：只打开插件详情页（固定地址，经系统协议处理器），不安装；安装仍由用户在 IDE 页面里点击
+          const r = await LinkCore.openIdeExtensionPage({ ideDir: ctx.ideDir, run: ctx.run });
+          action = { kind: "openIdePage", ...r };
         } else if (name === "monitor_link_set_pref") {
           const w = LinkPref.writeLinkPref({ autoRestoreDll: args.autoRestoreDll }, opts.home);
           action = { kind: "setPref", ok: w.ok };

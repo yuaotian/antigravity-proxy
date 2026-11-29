@@ -888,6 +888,9 @@
     restoreBtn.disabled = !(client && client.found && client.needsPatch);
     const installBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkInstallIde" }) } }, T("mon.linkInstallBtn"));
     installBtn.disabled = !(ide && ide.found && ide.vsixFound && ide.installed !== true);
+    // 没有本地 VSIX 时的兜底：经 URL 协议在 IDE 里打开插件详情页，仍由用户在页面里点「安装」
+    const openPageBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkOpenIdePage" }) } }, T("mon.linkOpenPageBtn"));
+    openPageBtn.disabled = !(ide && ide.found && !ide.vsixFound && ide.installed !== true);
     const autoBtn = h("button", {
       type: "button", class: "btn sm", "aria-pressed": pref.autoRestoreDll ? "true" : "false",
       on: { click: () => post({ type: "linkSetPref", autoRestoreDll: !pref.autoRestoreDll }) },
@@ -907,6 +910,7 @@
     if (act) {
       if (!act.ok) actText = T("mon.linkResultFailed", { reason: act.reason || "error" });
       else if (act.kind === "installIde") actText = T("mon.linkResultInstalled");
+      else if (act.kind === "openIdePage") actText = T("mon.linkResultOpened");
       else if (act.kind === "setPref") actText = T("mon.linkResultPrefSaved");
       else actText = T("mon.linkResultRestored", { files: (act.restored || []).join(", ") || "—" });
     }
@@ -917,7 +921,7 @@
       ),
       h("div", { class: "card-bd" },
         h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: clientText }), restoreBtn),
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: ideText }), installBtn),
+        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: ideText }), installBtn, openPageBtn),
         h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: T("mon.linkAutoHint") }), autoBtn),
         actText ? h("div", { class: "card-sub", "aria-live": "polite", text: actText }) : null,
       ),

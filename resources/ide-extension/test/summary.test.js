@@ -182,6 +182,56 @@ test("会话摘要与今日用量：只读数值列，正文列内容绝不出�
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("区间用量：今天 / 近 3 / 7 / 30 天按自然日分桶，缺时间戳的轮次计入 unknownTs", { skip: !getDatabaseSync() }, () => {
+  const DatabaseSync = getDatabaseSync();
+  const { startOfDay } = require("../../shared/summary-data.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-periods-"));
+  const dir = path.join(home, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const id = "0a1b2c3d-aaaa-bbbb-cccc-ddddeeeeffff";
+  const now = Date.now();
+  // 取前 back 天的中午，避免落在日界线上
+  const noon = (back) => startOfDay(now, back) + 12 * 3600 * 1000;
+  // 每轮输入 Token 取 1 / 10 / 100 / 1000 / 10000 / 100000，便于从合计值反推落入了哪些区间
+  const turns = [
+    { input: 1, ts: now - 1000 },
+    { input: 10, ts: noon(2) },
+    { input: 100, ts: noon(5) },
+    { input: 1000, ts: noon(20) },
+    { input: 10000, ts: noon(40) },
+    { input: 100000, ts: null },
+  ];
+  const secret = "TOP-SECRET-PROMPT-TEXT";
+  const db = new DatabaseSync(path.join(dir, `${id}.db`));
+  db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB);");
+  turns.forEach((r, i) => {
+    const b = genBlob({ input: r.input, output: 5, cacheRead: 0, ttftMs: 1000, decodeMs: 1000, modelSlug: "gemini-4-neon", cascadeId: id });
+    db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(i, b, b.length);
+    if (r.ts !== null) db.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(i, stepMeta({ tsMs: r.ts, genIndex: i }), Buffer.from(secret));
+  });
+  db.close();
+
+  const data = new SummaryData({ homeDir: home, now: () => now });
+  // 输入价 1e6 美元 / 百万 Token：折算费用恰好等于输入 Token 数，便于核对
+  const prices = { "gemini-4-neon": { input: 1e6, cacheRead: 0, output: 0 } };
+  const r = data.periods(prices);
+  const pick = (k) => [r.periods[k].reqs, r.periods[k].totals.input];
+  assert.deepEqual(pick("today"), [1, 1]);
+  assert.deepEqual(pick("d3"), [2, 11]);
+  assert.deepEqual(pick("d7"), [3, 111]);
+  assert.deepEqual(pick("d30"), [4, 1111]);
+  assert.equal(r.unknownTs, 1);
+  assert.equal(r.truncated, false);
+  assert.equal(r.periods.d30.conversations, 1);
+  assert.equal(r.periods.d7.cost, 111);
+  // 与 today() 口径一致；会话库未变化时命中缓存（同一对象）
+  assert.equal(data.today(prices).reqs, r.periods.today.reqs);
+  assert.equal(data.periods(prices), r);
+  assert.equal(JSON.stringify(r).includes(secret), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test("无价目时费用为空，部分模型缺价目时标记 partial", () => {
   const turns = [
     { gen: 0, tsMs: null, model: "a", input: 10, cache: 0, output: 10, thinking: null, ttftMs: null, decodeMs: null, contextTokens: null, contextLimit: null, error: false },
@@ -215,7 +265,7 @@ test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户
   const patches = [];
   const actions = [];
   const bridge = new SummaryBridge({
-    data: { session: (id) => ({ id, found: false }), today: () => ({ reqs: 0 }) },
+    data: { session: (id) => ({ id, found: false }), today: () => ({ reqs: 0 }), periods: () => ({ periods: {}, unknownTs: 0 }) },
     getConfig: () => ({ style: "a", prices: {} }),
     updateConfig: async (p) => { patches.push(p); },
     onAction: async (a) => { actions.push(a); return { handled: a.type !== "openSettings" }; },
@@ -243,6 +293,12 @@ test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户
     const s = await request(port, { path: "/v1/session?id=0a1b2c3d-1111", headers: ok });
     assert.equal(s.status, 200);
     assert.equal(s.json.session.id, "0a1b2c3d-1111");
+
+    // 区间用量接口：同样需要令牌，返回 data.periods() 的结果
+    assert.equal((await request(port, { path: "/v1/periods", headers: { host, origin } })).status, 401);
+    const p = await request(port, { path: "/v1/periods", headers: ok });
+    assert.equal(p.status, 200);
+    assert.deepEqual(p.json.periods, { periods: {}, unknownTs: 0 });
 
     assert.equal((await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "text/plain" }, body: "{}" })).status, 415);
     const c = await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ style: "b", titleFields: ["io", 3, "ctx"], evil: true }) });
@@ -363,8 +419,8 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   assert.doesNotThrow(() => new vm.Script(code, { filename: "summary-page.js" }));
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
-  // 页面脚本版本 2 起支持桌面客户端模式：已有实例的版本号必须与脚本一致，否则会被当成旧实例销毁重建
-  const win = { __agpSummary: { version: "2", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  // 已有实例的版本号必须与脚本的 VERSION 一致（当前为 3：2 起支持桌面客户端模式，3 起用量面板有区间切换），否则会被当成旧实例销毁重建
+  const win = { __agpSummary: { version: "3", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -375,7 +431,7 @@ test("页面注入脚本：已有同版本实例时，客户端钩子下发的�
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "2", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "3", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
@@ -395,7 +451,7 @@ test("桌面客户端摘要设置：默认放在标题栏，字段与 IDE 各用
   assert.deepEqual(Core.serializeFields(cfg.titleFields), ["io", "ctx"]);
   assert.deepEqual(Core.serializeFields(cfg.usageFields), ["q5", "qw", "tps", "today"]);
   // 放置位置：三种合法，非法值回退标题栏
-  for (const p of ["titlebar", "composer", "dock"]) assert.equal(Core.sanitizeConfig({ clientPlacement: p }).clientPlacement, p);
+  for (const p of ["titlebar", "model", "composer", "dock"]) assert.equal(Core.sanitizeConfig({ clientPlacement: p }).clientPlacement, p);
   assert.equal(Core.sanitizeConfig({ clientPlacement: "bogus" }).clientPlacement, "titlebar");
   // 字段清单键名：客户端与 IDE 分开
   assert.equal(Core.fieldsKey("title", true), "clientTitleFields");

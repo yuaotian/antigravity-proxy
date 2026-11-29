@@ -209,7 +209,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 | 设置项 | 默认 | 说明 |
 |:--|:--|:--|
-| `antigravityProxy.language` | `auto` | 界面语言：`auto` / `zh-cn` / `en` / `ru` |
+| `antigravityProxy.language` | `en` | 界面语言：`auto`（跟随 IDE 显示语言）/ `zh-cn` / `en` / `ru`；默认英文 |
 | `antigravityProxy.patchGuard.autoRestore` | `true` | 启动时自动恢复被更新清除的补丁 |
 | `antigravityProxy.statusBar.enabled` | `true` | 是否显示状态栏 |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | 代理连通检测间隔（秒）；`0` 只在启动和保存后检测 |

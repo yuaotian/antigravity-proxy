@@ -14,8 +14,9 @@
 (function () {
   "use strict";
 
+  // 版本 3：用量面板新增 3/7/30 天区间，打开面板时按会话状态自动选择区间（版本号变化才会替换页面里已注入的旧实例）
   // 版本 2：新增桌面客户端模式（放置位置、独立字段、右侧固定面板）
-  const VERSION = "2";
+  const VERSION = "3";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 桌面客户端的主进程钩子会附带 { kind: "client", config }（config 为插件最近一次写下的摘要设置快照，IDE 未运行时也能沿用）
@@ -41,6 +42,8 @@
   const SESSION_POLL_MS = 3000;
   const TODAY_POLL_MS = 30000;
   const QUOTA_POLL_MS = 60000;
+  /** 用量面板的时间区间（自然日对齐、含今天）；再加上“本会话”共五个视图 */
+  const PERIODS = ["today", "d3", "d7", "d30"];
   const SCAN_MS = 1000;
   const RUNNING_WINDOW_MS = 15000;
   const ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
@@ -90,10 +93,15 @@
     sessions: new Map(),
     today: null,
     todayAt: 0,
+    /** 区间用量（今天 / 近 3 / 7 / 30 天），来自数据桥 /v1/periods；未取到时为 null */
+    periods: null,
+    periodsAt: 0,
+    /** 区间接口请求失败（旧版插件没有该接口等）：此时“加载中”不再一直显示 */
+    periodsFailed: false,
     quota: /** @type {any[]} */ ([]),
     quotaAt: 0,
     quotaError: false,
-    /** @type {{ kind: "title" | "usage", pane: any, editing: boolean, period: "today" | "session" } | null} */
+    /** @type {{ kind: "title" | "usage", pane: any, editing: boolean, period: "" | "today" | "d3" | "d7" | "d30" | "session" } | null} */
     open: null,
     /** @type {Map<Element, any>} 标题栏元素 → 窗格 */
     panes: new Map(),
@@ -261,7 +269,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-tile-s{margin-top:1px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-k-acc{color:var(--agp-accent)}.agp-k-mut{color:var(--agp-fg3)}
 .agp-sec{display:flex;flex-direction:column;gap:7px}
-.agp-sec-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--agp-fg)}
+.agp-sec-h{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:12px;font-weight:600;color:var(--agp-fg)}
 .agp-sec-h>.agp-ic{color:var(--agp-fg3)}
 .agp-grow{flex:1 1 auto}
 .agp-aux{font-size:11px;font-weight:400;color:var(--agp-fg3);white-space:nowrap}
@@ -317,12 +325,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
-.agp-segbtns{display:inline-flex;border:1px solid var(--agp-line);border-radius:7px;overflow:hidden}
+.agp-segbtns{display:inline-flex;max-width:100%;border:1px solid var(--agp-line);border-radius:7px;overflow:hidden}
 .agp-segbtns button{appearance:none;border:0;background:transparent;color:var(--agp-fg2);font-size:11px;padding:1px 8px;cursor:pointer;white-space:nowrap}
 .agp-segbtns button+button{border-left:1px solid var(--agp-line)}
 .agp-segbtns button:hover{color:var(--agp-fg)}
 .agp-segbtns button[aria-pressed="true"]{background:var(--agp-hover);color:var(--agp-fg)}
 .agp-segbtns button:disabled{opacity:.45;cursor:default}
+@container (max-width:300px){.agp-segbtns button{padding:1px 5px}}
 .agp-opt{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--agp-fg2)}
 .agp-fl{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
 .agp-fl li{display:flex;align-items:center;gap:6px;min-height:30px;padding:0 4px 0 6px;border-radius:7px}
@@ -477,7 +486,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 插件数据桥（本机回环 + 随机令牌；地址由主进程钩子从登记文件读出后下发）
   // ============================================================
 
-  async function bridgeFetch(path, body) {
+  /** soft=true：失败时不把数据桥标记为断开（用于可选接口，例如旧版插件没有 /v1/periods 时会返回 404） */
+  async function bridgeFetch(path, body, soft) {
     const list = state.bridges;
     for (let i = 0; i < list.length; i++) {
       const idx = (state.bridgeIdx + i) % list.length;
@@ -499,7 +509,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         return json;
       } catch { /* 换下一个数据桥 */ }
     }
-    state.bridgeDown = true;
+    if (!soft) state.bridgeDown = true;
     return null;
   }
 
@@ -532,6 +542,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   async function loadToday() {
     const json = await bridgeFetch("/v1/today");
     if (json && json.today) { state.today = json.today; state.todayAt = Date.now(); }
+  }
+
+  /** 拉取区间用量；失败时保留上次结果，页面按 bridgeDown 提示 */
+  async function loadPeriods() {
+    // soft：旧版数据桥没有该接口（404）时不能连带把“今天”等已有接口也判成断开
+    const json = await bridgeFetch("/v1/periods", undefined, true);
+    if (json && json.periods) { state.periods = json.periods; state.periodsAt = Date.now(); state.periodsFailed = false; }
+    else state.periodsFailed = true;
   }
 
   async function loadConfig() {
@@ -660,6 +678,22 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return paneIsNew(pane) || (state.client && state.bridges.length === 0);
   }
 
+  /**
+   * 用量面板当前生效的区间：用户点过区间按钮就按所选；没点过（自动）时，新会话看今天、已有对话记录的会话看本会话。
+   * 当前会话是新会话时没有“本会话”数据，回落到今天。
+   */
+  function effectivePeriod(o, isNew) {
+    if (PERIODS.includes(o.period)) return o.period;
+    if (o.period === "session" && !isNew) return "session";
+    return isNew ? "today" : "session";
+  }
+
+  /** 区间汇总：优先用 /v1/periods；旧版数据桥没有该接口时，“今天”回落到 /v1/today */
+  function rangeData(period) {
+    const p = state.periods && state.periods.periods ? state.periods.periods[period] : null;
+    return p || (period === "today" ? state.today : null);
+  }
+
   /** 摘要取值所需的上下文 */
   function valueCtx(pane) {
     const cached = pane.id ? state.sessions.get(pane.id) : null;
@@ -727,7 +761,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const key = `${chip.key}|${open ? 1 : 0}`;
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
-    const atBar = state.client && placement() !== "composer";
+    // 摘要位挂在窗格标题栏（titlebar / dock）时用 at-bar 样式；挂在输入框内（composer / model 位置）不用
+    const atBar = state.client && clientHome(pane) === "bar";
     slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
@@ -823,6 +858,38 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return foot.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight) - px(cs.columnGap) - leftNatural - rightOthers - otherW - 6;
   }
 
+  /** 桌面客户端里摘要位的落脚处：left=输入框左组里模型按钮之后；right=输入框右组最前面；bar=窗格标题栏。model 位置找不到模型按钮时回落到 right */
+  function clientHome(pane) {
+    const p = placement();
+    if (p === "model") return modelAnchor(pane) ? "left" : "right";
+    return p === "composer" ? "right" : "bar";
+  }
+
+  /** 模型按钮所在的、直接挂在输入框左组下的那一层节点（摘要位插在它后面）；左组或模型按钮不存在时返回 null */
+  function modelAnchor(pane) {
+    const left = pane.footerLeft;
+    let el = left ? left.querySelector('[data-testid="model-selector-trigger"]') : null;
+    while (el && el.parentElement !== left) el = el.parentElement;
+    return el || null;
+  }
+
+  /** 模型旁可给摘要的宽度：左组（flex-1）扣掉原有控件的自然宽度，不挤压模型按钮；两个摘要位共用 */
+  function modelBudget(pane, slot) {
+    const left = pane.footerLeft;
+    if (!left) return 0;
+    const cs = getComputedStyle(left);
+    const gap = px(cs.columnGap);
+    let used = 0;
+    for (const c of left.children) {
+      if (c === pane.titleSlot || c === pane.usageSlot) continue;
+      const w = widthOf(c);
+      if (w > 0) used += w + gap;
+    }
+    const other = slot === pane.titleSlot ? pane.usageSlot : pane.titleSlot;
+    const otherW = other.hidden || other.parentElement !== left ? 0 : widthOf(other) + gap;
+    return left.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight) - used - otherW - 6;
+  }
+
   function fitSlot(slot, budgetFn) {
     const sumEl = slot.querySelector(".agp-sum");
     if (!sumEl) return "none";
@@ -861,7 +928,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       return;
     }
     // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
-    const budget = placement() === "composer" ? (slot) => usageBudget(pane, slot) : (slot) => barBudget(pane, slot);
+    // 按摘要位实际落脚处选预算：模型旁用左组余量，输入框右侧用右组余量，标题栏用标题栏余量
+    const home = clientHome(pane);
+    const budget = home === "left" ? (slot) => modelBudget(pane, slot) : home === "right" ? (slot) => usageBudget(pane, slot) : (slot) => barBudget(pane, slot);
     const usageWasHidden = pane.usageSlot.hidden;
     pane.usageSlot.hidden = true;
     if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => budget(pane.titleSlot));
@@ -1054,22 +1123,25 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const quota = h("div", { class: "agp-sec" }, secH("dashboard", L("quota"), L("allGroups")), quotaBody);
 
     const isNew = ctx.isNew;
-    const period = isNew ? "today" : state.open.period;
+    const period = effectivePeriod(state.open, isNew);
     const sess = ctx.session;
-    const data = period === "today" ? state.today : sess;
+    const data = period === "session" ? sess : rangeData(period);
     const totals = data && data.totals;
     const rows = data && Array.isArray(data.byModel) ? data.byModel : [];
     const empty = !totals || rows.length === 0;
+    const periodLabel = { today: L("today"), d3: L("range3"), d7: L("range7"), d30: L("range30"), session: L("thisSession") };
+    const periodTitleKey = { today: "todayUsage", d3: "usage3d", d7: "usage7d", d30: "usage30d", session: "sessionUsage" }[period];
+    // 数据还没取回且数据桥没断：显示“加载中”，与“桥未连接”“真无数据”区分开
+    const loading = !data && !state.bridgeDown && !state.periodsFailed;
     const toggle = h("span", { class: "agp-segbtns", role: "group", "aria-label": L("usage") },
-      h("button", { type: "button", "data-act": "period", "data-id": "today", "data-fkey": "p:today", "aria-pressed": period === "today" ? "true" : "false" }, L("today")),
-      h("button", { type: "button", "data-act": "period", "data-id": "session", "data-fkey": "p:session", "aria-pressed": period === "session" ? "true" : "false", disabled: isNew }, L("thisSession")));
-    const reqs = data ? (period === "today" ? data.reqs : data.reqs) : null;
+      [...PERIODS, "session"].map((p) => h("button", { type: "button", "data-act": "period", "data-id": p, "data-fkey": `p:${p}`, "aria-pressed": period === p ? "true" : "false", disabled: p === "session" && isNew }, periodLabel[p])));
+    const reqs = data ? data.reqs : null;
     const costOk = data && isNum(data.cost);
-    const usage = h("div", { class: "agp-sec" }, secH("chart", L(period === "today" ? "todayUsage" : "sessionUsage"), "", toggle),
+    const usage = h("div", { class: "agp-sec" }, secH("chart", L(periodTitleKey), "", toggle),
       h("div", { class: "agp-tiles" },
-        tile({ ic: "data", label: L("tokenTotal"), value: empty ? "—" : tok(totals.total), sub: empty ? (state.bridgeDown ? bridgeDownText() : L("noData")) : `${L("requests", { n: reqs })}${period === "today" ? ` · ${L("allClients")}` : ""}` }),
+        tile({ ic: "data", label: L("tokenTotal"), value: empty ? "—" : tok(totals.total), sub: empty ? (state.bridgeDown ? bridgeDownText() : (loading ? L("loading") : L("noData"))) : `${L("requests", { n: reqs })}${period !== "session" ? ` · ${L("allClients")}` : ""}` }),
         tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(data.cost) : "—", sub: costOk ? L(data.costPartial ? "costPartial" : "costHint") : L("noPrice") })),
-      composition(empty ? null : totals, L(period === "today" ? "todayUsage" : "sessionUsage")));
+      composition(empty ? null : totals, L(periodTitleKey)));
 
     const sum = rows.reduce((a, r) => a + (r.total || 0), 0);
     const models = h("div", { class: "agp-sec" }, secH("chart", L("modelShare"), L("byToken")),
@@ -1089,7 +1161,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       tile({ ic: "timer", cls: "agp-k-mut", label: L("ttft"), value: Core.formatSeconds(last && last.ttftMs), unit: "s", sub: L("avg", { v: `${Core.formatSeconds(avg && avg.ttftMs)} s` }), sm: true })));
 
     const foot = h("footer", { class: "agp-pop-f" },
-      h("span", { text: state.note || L("costHint") }),
+      h("span", { text: state.note || (period !== "session" && state.periods && state.periods.unknownTs > 0 ? L("unknownTsNote", { n: state.periods.unknownTs }) : L("costHint")) }),
       h("button", { type: "button", class: "agp-btn", "data-act": "prices", "data-fkey": "prices" }, icon("tune", 14), L("editPrices")));
     return { body: h("div", { class: "agp-pop-b" }, quota, usage, models, speed), foot };
   }
@@ -1108,7 +1180,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
       // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placement") }),
-        seg("place", [["titlebar", L("placeTitlebar")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null);
+        seg("place", [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null);
     let ord = 0;
     const items = list.map((x, i) => {
       const f = Core.FIELDS[kind][x.id];
@@ -1143,12 +1215,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   /** 打开某个面板（不处理焦点）；右侧固定模式下也用它自动打开 */
   function openPop(kind, pane) {
     if (popEl) { popEl.remove(); popEl = null; }
-    state.open = { kind, pane, editing: false, period: "today", key: "" };
+    // period 为空表示自动：新会话看今天，已有对话记录的会话看本会话；点过区间按钮后按所选
+    state.open = { kind, pane, editing: false, period: "", key: "" };
     state.note = "";
     state.dockClosed = false;
     if (kind === "usage") {
       loadQuota().then(renderAll);
       loadToday().then(renderAll);
+      loadPeriods().then(renderAll);
     }
     if (pane.id) loadSession(pane.id).then(renderAll);
   }
@@ -1198,7 +1272,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const c = state.config;
     return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
       state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane),
-      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null]);
+      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null]);
   }
 
   function renderPop() {
@@ -1321,8 +1395,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       case "down": moveField(c[listKey], id, 1); saveConfig(listKey); break;
       case "style": if (Core.STYLES.includes(id)) { c.style = id; saveConfig("style"); } break;
       case "unit": if (Core.UNITS.includes(id)) { c.unit = id; saveConfig("unit"); } break;
-      case "period": o.period = id === "session" ? "session" : "today"; break;
-      case "refresh": loadQuota().then(renderAll); loadToday().then(renderAll); break;
+      case "period": o.period = id === "session" || PERIODS.includes(id) ? id : ""; break;
+      case "refresh": loadQuota().then(renderAll); loadToday().then(renderAll); loadPeriods().then(renderAll); break;
       case "monitor": sendAction("openMonitor", o.pane.id).then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
       case "prices": sendAction("openPrices").then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
       default: return;
@@ -1414,13 +1488,25 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   /**
    * 桌面客户端：两个摘要位挨在一起（会话摘要在前），按设置放在
    * - titlebar / dock：窗格标题栏最右侧，紧挨在宿主工具栏（⋮ / Open IDE）左边；
+   * - model：聊天输入框左组里模型选择按钮的右边（找不到模型按钮时回落到 composer）；
    * - composer：聊天输入框工具栏最右侧那一组控件的最前面（权限选择、发送按钮的左边）。
    * 每次扫描都确认位置，宿主重渲染把它们挤走时放回去。
    */
   function placeClientSlots(pane, toolbar) {
     const t = pane.titleSlot;
     const u = pane.usageSlot;
-    if (placement() === "composer") {
+    const home = clientHome(pane);
+    if (home === "left") {
+      // 模型旁：插在输入框左组里模型按钮所在节点之后（左组 flex-1，右侧有空位，不挤压模型按钮）
+      const anchor = modelAnchor(pane);
+      pane.usageHome = true;
+      if (anchor.nextElementSibling !== t || t.nextElementSibling !== u) {
+        anchor.after(t, u);
+        pane.needFit = true;
+      }
+      return;
+    }
+    if (home === "right") {
       const right = pane.footerRight;
       pane.usageHome = Boolean(right);
       if (right && (right.firstElementChild !== t || t.nextElementSibling !== u)) {
@@ -1544,7 +1630,12 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
     }
-    if (sec % (TODAY_POLL_MS / 1000) === 0) { loadToday().then(renderAll); loadConfig().then(renderAll); }
+    if (sec % (TODAY_POLL_MS / 1000) === 0) {
+      loadToday().then(renderAll);
+      loadConfig().then(renderAll);
+      // 区间用量只在面板打开时刷新，避免没人看时反复扫会话库
+      if (state.open) loadPeriods().then(renderAll);
+    }
     // 宿主刚启动时额度接口可能还没就绪：拿到第一份数据之前每 10 秒重试一次
     if (sec % (QUOTA_POLL_MS / 1000) === 0 || (state.quota.length === 0 && sec % 10 === 0)) loadQuota().then(renderAll);
     if (state.open) positionPop();
@@ -1552,7 +1643,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   function onVisible() {
-    if (document.visibilityState === "visible") { loadQuota().then(renderAll); loadToday().then(renderAll); queueScan(); }
+    if (document.visibilityState === "visible") { loadQuota().then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
   }
 
   const onResize = () => { for (const p of state.panes.values()) p.needFit = true; queueScan(); };
@@ -1567,6 +1658,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (before !== clean.map((b) => `${b.port}`).join(",")) {
       loadConfig().then(renderAll);
       loadToday().then(renderAll);
+      if (state.open) loadPeriods().then(renderAll);
       for (const p of state.panes.values()) if (p.id) loadSession(p.id).then(renderAll);
     }
   }

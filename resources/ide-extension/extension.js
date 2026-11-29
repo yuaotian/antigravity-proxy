@@ -36,7 +36,7 @@ const { scanLocalProxies } = require("./lib/proxyScan");
 const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
-const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
+const { findClientDirs, checkClientPatch, deployClientPatch, compareClientDll, updateClientDll } = require("./lib/clientPatch");
 const { prepareAgyLaunch, openAgyTerminal, detectShell } = require("./lib/agyTerminal");
 const { installPwsh } = require("./lib/pwshInstaller");
 const { readLoadStatus, decideNotice } = require("./lib/loadStatus");
@@ -61,7 +61,7 @@ const HOST_STARTED_AT = Date.now() - process.uptime() * 1000;
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   // ---- 多语言：tr 为稳定引用，语言切换后各模块自动使用新语言 ----
-  const currentLang = () => I18n.resolveLang(vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"), vscode.env.language);
+  const currentLang = () => I18n.resolveLang(vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "en"), vscode.env.language);
   let t = I18n.createT(currentLang());
   /** @type {(key: string, params?: Record<string, any>) => string} */
   const tr = (key, params) => t(key, params);
@@ -286,7 +286,7 @@ function activate(context) {
   const setLanguage = async (/** @type {string} */ lang) => {
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
     const next = ["auto", "zh-cn", "en", "ru"].includes(lang) ? lang : "auto";
-    if (cfg.get("language", "auto") === next) {
+    if (cfg.get("language", "en") === next) {
       sidebar?.relocalize();
       logView?.relocalize();
       ConfigPanel.relocalizeIfOpen();
@@ -299,7 +299,7 @@ function activate(context) {
   /** 侧栏/命令面板共用的语言选择器 */
   const pickLanguage = async () => {
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
-    const current = cfg.get("language", "auto");
+    const current = cfg.get("language", "en");
     const items = [
       { value: "auto", label: tr("lang.auto") },
       { value: "zh-cn", label: tr("lang.zh") },
@@ -343,8 +343,13 @@ function activate(context) {
     scan,
     t: tr,
     lang: currentLang,
-    languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"),
+    languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "en"),
     setLanguage,
+    // 「客户端」页签：客户端目录、独立备份目录的 ConfigStore（不与 IDE 共用 last-good-config.json）、插件内置 DLL、经确认的客户端重启
+    clientDir: () => desktopHub.clientDir(),
+    makeClientStore: (/** @type {string} */ dir) => new ConfigStore(path.join(dir, "config.json"), path.join(context.globalStorageUri.fsPath, "client"), tr),
+    payloadDll: guard.payloadDll,
+    restartClient: () => desktopHub.restart(),
   });
   const openSettings = () => ConfigPanel.show(panelDeps());
 
@@ -503,6 +508,32 @@ function activate(context) {
   const clientPrompted = new Map();
   let clientChecking = false;
 
+  /** 记录每个客户端目录上次提示过的 DLL 差异（目录 → 内置 DLL 哈希）：同一差异只提示一次；差异消失后清除，下次再出现可再次提示 */
+  const clientDllPrompted = new Map();
+
+  /**
+   * 比对客户端 version.dll 与插件内置 DLL，不同时提示；只有点击“更新 DLL”才替换（旧 DLL 改名保留，不结束任何进程，下次启动客户端后生效）。
+   * 哈希不同不等于客户端版本更旧（也可能是用户自己的 DLL），所以提示文案保持中性。
+   * @param {string} dir 客户端目录
+   * @param {boolean} manual 命令触发时总是提示；启动/定时触发时同一差异只提示一次
+   */
+  const checkClientDll = async (dir, manual) => {
+    const dirKey = dir.toLowerCase();
+    const cmp = compareClientDll(dir, guard.payloadDll);
+    if (cmp.status !== "different") { clientDllPrompted.delete(dirKey); return; }
+    const diffKey = cmp.payloadSha || "";
+    if (!manual && clientDllPrompted.get(dirKey) === diffKey) return;
+    clientDllPrompted.set(dirKey, diffKey);
+    log("info", `桌面客户端 DLL 与插件内置版本不同：${dir}`);
+    const update = tr("client.updateDll");
+    const pick = await vscode.window.showWarningMessage(tr("client.dllDiffers"), update, tr("common.later"));
+    if (pick !== update) return;
+    const r = updateClientDll(dir, guard.payloadDll, tr);
+    if (!r.ok) { reportClientDeployFailure(r); return; }
+    log("info", `桌面客户端 DLL 已更新：${dir}${r.backupPath ? `（旧文件：${r.backupPath}）` : ""}`);
+    void vscode.window.showInformationMessage(tr(r.changed ? "client.dllUpdated" : "client.dllUpToDate"));
+  };
+
   /** 复制来源：DLL 优先插件内置副本，其次 IDE 目录；config 优先 IDE 目录（沿用用户端口与规则），其次内置默认模板 */
   const clientPatchSources = () => ({
     dll: [guard.payloadDll, info.dllPath],
@@ -544,6 +575,8 @@ function activate(context) {
         const missingKey = status.missing.join(",");
         if (!status.needsPatch) {
           clientPrompted.delete(dirKey);
+          // 补丁文件齐全时再比对 DLL；提示不 await，避免一条没人点的通知堵住后续复检
+          void checkClientDll(dir, manual);
           if (manual) void vscode.window.showInformationMessage(tr("client.allGood"));
           continue;
         }
@@ -824,7 +857,7 @@ function activate(context) {
       ...desktopHub.settings(),
       announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
-      languagePref: cfg.get("language", "auto"),
+      languagePref: cfg.get("language", "en"),
     };
   };
 

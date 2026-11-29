@@ -227,7 +227,7 @@
       "properties": {
         "antigravityProxy.language": {
           "type": "string",
-          "default": "auto",
+          "default": "en",
           "enum": [
             "auto",
             "zh-cn",
@@ -421,11 +421,13 @@
           "default": "titlebar",
           "enum": [
             "titlebar",
+            "model",
             "composer",
             "dock"
           ],
           "enumDescriptions": [
             "%config.summaryClientPlacement.titlebar%",
+            "%config.summaryClientPlacement.model%",
             "%config.summaryClientPlacement.composer%",
             "%config.summaryClientPlacement.dock%"
           ],

@@ -271,6 +271,9 @@
         case "linkInstallIde":
           void callServerTool("monitor_link_install_ide", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;
+        case "linkOpenIdePage":
+          void callServerTool("monitor_link_open_ide_page", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
         case "linkSetPref":
           void callServerTool("monitor_link_set_pref", { autoRestoreDll: msg.autoRestoreDll === true }).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

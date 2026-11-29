@@ -6,7 +6,7 @@
 
 | # | 需求 | 方案 |
 |:--|:--|:--|
-| 1 | 插件支持中英俄三语 | 运行时 `media/i18n.js` + 原生 `package.nls*.json`；默认跟随 IDE 语言，`antigravityProxy.language` 可覆盖 |
+| 1 | 插件支持中英俄三语 | 运行时 `media/i18n.js` + 原生 `package.nls*.json`；默认英文，`antigravityProxy.language` 设为 `auto` 可跟随 IDE 语言，也可固定为 zh-cn / en / ru |
 | 2 | 编译 DLL 时打包插件并放进 Release 资源 | VSIX 输出到 `output/ide/`（随 DLL 部署）+ 独立 Release 资产 + `SHA256SUMS.txt` |
 | 3 | 检测插件未安装时提示，用 VS Code 机制安装 | DLL 在 IDE 主进程检测并询问，调用 `antigravity-ide.cmd --install-extension`；实测无需重启 |
 | 4 | 首次打开未设置代理时自动跳转并扫描本机代理 | 首次引导：可用只通知；不可用则打开面板扫描，单个自动填入、多个选择、无结果呼吸描边提示手动填写 |
