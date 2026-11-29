@@ -125,8 +125,19 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 | `-ProxyPort 7897` | 指定本地代理端口（默认自动探测） |
 | `-Yes` | 不询问，直接安装 |
 | `-ExtensionOnly` | 只安装 IDE 配套插件，不动补丁与配置（IDE 运行中也可执行） |
+| `-GitHubToken <token>` | 可选：直连 / 走代理访问 GitHub 时提高 API 限额（匿名 60 次/小时 → 5000 次/小时） |
 
 > 获取脚本失败时，打开代理软件的「系统代理」后重试。部署前请先完全退出要安装的应用（`-ExtensionOnly` 除外）。
+
+**关于 GitHub 令牌**：脚本取「最新版本」时会调用 GitHub API，匿名限额为每小时 60 次，用完后会返回 `403`（此时只能退回镜像，而镜像未必能转发 API）。若遇到这种情况，可提供只读令牌：
+
+```powershell
+# 直接传参，或预先设置环境变量 GITHUB_TOKEN / GH_TOKEN
+... install-online.ps1'))) -GitHubToken ghp_xxx
+```
+
+令牌**只会发给 `github.com` 与 `api.github.com`**，镜像（wget.la / gh-proxy.com 等）和任何其它域名一律不带，避免把凭据交给第三方。令牌不是必需的：下载 Release 安装包本身不受该限制。建议使用仅具 `public_repo`（或公开仓库只读）权限的细粒度令牌，并注意它可能出现在 PowerShell 历史记录里。
+
 > 脚本兼容 Windows 10 / 11 自带的 Windows PowerShell 5.1，也可在 PowerShell 7 中运行。
 
 ### 方式三：下载发布包

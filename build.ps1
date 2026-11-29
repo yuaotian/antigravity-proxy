@@ -297,6 +297,24 @@ if ($RunTests) {
     } else {
         Write-Warning "未检测到 Node.js，跳过配置核心 / IDE 插件单元测试"
     }
+
+    # 在线安装脚本的纯逻辑自测（下载路线 / 重试换源 / 校验 / i18n），离线运行
+    $installTest = Join-Path $ScriptDir "scripts\test-install-online.ps1"
+    if (Test-Path -LiteralPath $installTest -PathType Leaf) {
+        Write-Step "运行在线安装脚本自测 (test-install-online.ps1)..."
+        # 用子进程运行：同进程 & 调用不会设置 $LASTEXITCODE，测试的 exit 码也拿不到
+        $testShell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $installResult = & $testShell -NoProfile -ExecutionPolicy Bypass -File $installTest 2>&1
+        $installFailed = ($LASTEXITCODE -ne 0)
+        $installResult | Select-Object -Last 12 | ForEach-Object { Write-Host $_ }
+        if ($installFailed) {
+            Write-Error "在线安装脚本自测失败"
+            exit 1
+        }
+        Write-Success "在线安装脚本自测通过"
+    } else {
+        Write-Warning "未找到 scripts\test-install-online.ps1，跳过在线安装脚本自测"
+    }
 } elseif ($SkipTests) {
     Write-Step "已按参数跳过测试步骤 (-SkipTests)"
 } else {

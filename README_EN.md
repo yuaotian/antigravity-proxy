@@ -123,8 +123,14 @@ To pass parameters, add them at the end of the command, e.g. `... install-online
 | `-ProxyPort 7897` | Set the local proxy port (default: auto-detected) |
 | `-Yes` | Install without prompting |
 | `-ExtensionOnly` | Install only the IDE companion extension; patch and config are untouched (works while the IDE is running) |
+| `-GitHubToken <token>` | Optional: raise the GitHub API limit for direct/proxied access (60/hour anonymous → 5000/hour) |
 
 > If the script cannot be downloaded, turn on "System Proxy" in your proxy app and try again. Fully quit the app you are installing for before deploying (not needed for `-ExtensionOnly`).
+
+**About the GitHub token**: resolving the latest version calls the GitHub API, which allows 60 anonymous requests per hour; after that it returns `403` and the script can only fall back to mirrors (which may not forward the API). A read-only token helps in that case — pass `-GitHubToken`, or set `GITHUB_TOKEN` / `GH_TOKEN` in the environment.
+
+The token is **only sent to `github.com` and `api.github.com`**; mirrors (wget.la, gh-proxy.com, …) and every other host never receive it, so credentials are not handed to third parties. The token is optional: downloading a release asset itself is not rate-limited. Prefer a fine-grained token with read-only `public_repo` scope, and note that it may end up in your PowerShell history.
+
 > The script works with Windows PowerShell 5.1 built into Windows 10 / 11, and with PowerShell 7.
 
 ### Option 3: Download a release package

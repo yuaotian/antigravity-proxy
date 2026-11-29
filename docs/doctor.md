@@ -117,3 +117,15 @@ powershell -ExecutionPolicy Bypass -File .\test-doctor.ps1
 全部在 `%TEMP%` 下的临时夹具内运行：用自造的最小 PE 头文件验证架构判定、
 补丁缺失、架构不匹配、哈希一致性、母本位置校验、config 保留、JSONC 容错、
 日志判读与目录隔离统计等 69 项断言，不触碰真实安装目录，也不读写注册表。
+
+在线安装脚本另有独立自测（`-NoRun` 点源引用，不联网）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\test-install-online.ps1
+```
+
+覆盖下载路线的构造与排序（代理 / 镜像 / 直连、注入代理时省略重复直连）、
+同源重试与换源、SHA256 校验与 HTML 错误页拒绝、`SHA256SUMS.txt` 反填资产名录、
+GitHub 令牌（来源优先级与「只发给 github.com / api.github.com」的凭据白名单）、
+代理地址脱敏、非交互降级与三语消息表一致性，共 57 项断言。
+`build.ps1 -RunTests` 会自动执行它。
