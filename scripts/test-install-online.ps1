@@ -271,6 +271,51 @@ Assert-Equal -Name "非交互时 -Product 仍生效" -Expected 1 -Actual $picked
 Assert-Equal -Name "过滤结果是指定的产品" -Expected "cli" -Actual $picked[0].Def.Key
 
 # ---------------------------------------------------------------------------
+Write-Section "注册表路径规范化"
+
+# 某些安装器把 InstallLocation 写成带引号的原始字符串，实测机器上存在
+# "C:\Users\...\Antigravity Tools（只有开头引号）。直接拿去 Test-Path / Get-ChildItem
+# 会失败，且 Get-ChildItem 的参数绑定异常不受 -ErrorAction 抑制。
+Assert-Equal -Name "去掉开头引号" -Expected 'C:\Program Files\X' -Actual (ConvertTo-CleanPath '"C:\Program Files\X')
+Assert-Equal -Name "去掉首尾引号" -Expected 'C:\Program Files\X' -Actual (ConvertTo-CleanPath '"C:\Program Files\X"')
+Assert-Equal -Name "去掉尾随空格" -Expected 'C:\Program Files\X' -Actual (ConvertTo-CleanPath '  C:\Program Files\X  ')
+Assert-Equal -Name "去掉尾随反斜杠" -Expected 'C:\Program Files\X' -Actual (ConvertTo-CleanPath 'C:\Program Files\X\')
+Assert-Equal -Name "空串原样返回" -Expected '' -Actual (ConvertTo-CleanPath '')
+Assert-Equal -Name "纯空白返回空串" -Expected '' -Actual (ConvertTo-CleanPath '   ')
+
+# 非容器的非法路径不能让 Get-ChildItem 抛参数绑定异常
+Assert-True -Name "不存在的路径被识别为非容器" -Condition (-not (Test-Path -LiteralPath 'C:\__agp_no_such_dir__' -PathType Container))
+
+# ---------------------------------------------------------------------------
+Write-Section "符号链接解析"
+
+# WinGet 把 agy.exe 放进 Links 目录并软链到 Packages\<hash>\，补丁必须放在真实目录。
+# 用临时目录造一个软链夹具；不支持创建软链时跳过。
+$linkRoot = Join-Path $script:FixtureRoot 'linktest'
+$realDir = Join-Path $linkRoot 'real'
+$shimDir = Join-Path $linkRoot 'shim'
+New-Item -ItemType Directory -Path $realDir -Force | Out-Null
+New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+$realExe = Join-Path $realDir 'agy.exe'
+[IO.File]::WriteAllBytes($realExe, [byte[]]@(0x4D, 0x5A))
+$shimExe = Join-Path $shimDir 'agy.exe'
+$linkCreated = $false
+try {
+    New-Item -ItemType SymbolicLink -Path $shimExe -Target $realExe -ErrorAction Stop | Out-Null
+    $linkCreated = $true
+} catch { }
+
+if ($linkCreated) {
+    $resolved = Resolve-RealPath $shimExe
+    Assert-Equal -Name "软链解析到真实文件" -Expected $realExe -Actual $resolved
+    Assert-Equal -Name "软链父目录是真实目录" -Expected $realDir -Actual (Split-Path -Parent $resolved)
+} else {
+    Write-Host "  [跳过] 当前环境无法创建符号链接（需要开发者模式或管理员权限）" -ForegroundColor DarkGray
+}
+Assert-Equal -Name "普通文件原样返回" -Expected $realExe -Actual (Resolve-RealPath $realExe)
+Assert-Equal -Name "不存在的路径原样返回" -Expected 'C:\__agp_no_such__' -Actual (Resolve-RealPath 'C:\__agp_no_such__')
+
+# ---------------------------------------------------------------------------
 Write-Section "GitHub 令牌"
 
 # 凭据白名单：只有 GitHub 官方主机才允许附带令牌

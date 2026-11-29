@@ -620,6 +620,15 @@ function Get-PeArch([string]$Path) {
     }
 }
 
+# 注册表里的 InstallLocation 可能是带引号的原始字符串（实测某些安装器写成 "C:\... 或 C:\..."），
+# 也可能带尾随空格。直接拿去 Test-Path / Get-ChildItem 会失败，先规范化。
+function ConvertTo-CleanPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    $p = $Path.Trim()
+    $p = $p.Trim('"').Trim()
+    return $p.TrimEnd('\')
+}
+
 # 从卸载注册表项找安装目录：与 doctor.ps1 的 Find-InstallDirs 对齐，覆盖安装器把 InstallLocation
 # 写成父目录（主程序在一级子目录）的情况，避免 doctor 能找到而这里报"未检测到"
 function Get-RegistryDirs {
@@ -632,14 +641,36 @@ function Get-RegistryDirs {
     foreach ($root in $roots) {
         Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | ForEach-Object {
             if ([string]$_.DisplayName -notmatch '(?i)antigravity') { return }
-            $location = [string]$_.InstallLocation
+            $location = ConvertTo-CleanPath ([string]$_.InstallLocation)
             if ([string]::IsNullOrWhiteSpace($location)) { return }
-            $dirs.Add($location.TrimEnd('\'))
-            Get-ChildItem -LiteralPath $location -Directory -ErrorAction SilentlyContinue |
-                ForEach-Object { $dirs.Add($_.FullName) }
+            $dirs.Add($location)
+            # 路径不存在时不能调 Get-ChildItem：参数绑定异常不受 -ErrorAction 抑制
+            if (-not (Test-Path -LiteralPath $location -PathType Container)) { return }
+            try {
+                Get-ChildItem -LiteralPath $location -Directory -ErrorAction Stop |
+                    ForEach-Object { $dirs.Add($_.FullName) }
+            } catch { }
         }
     }
     return $dirs
+}
+
+# 解析符号链接 / shim 的真实位置。WinGet（以及 scoop 等包管理器）会把可执行文件放进
+# Links 之类的目录并软链到 Packages\<hash>\，补丁必须放在真实目录才生效。
+# 解析失败时原样返回。
+function Resolve-RealPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        $target = $item.Target
+        if ($target) {
+            if ($target -is [array]) { $target = $target[0] }
+            if (-not [string]::IsNullOrWhiteSpace($target) -and (Test-Path -LiteralPath $target)) {
+                return [IO.Path]::GetFullPath($target)
+            }
+        }
+    } catch { }
+    return $Path
 }
 
 function Find-ProductDir($Def) {
@@ -650,7 +681,12 @@ function Find-ProductDir($Def) {
     }
     if ($Def.Key -eq "cli") {
         Get-Command -Name "agy.exe" -CommandType Application -All -ErrorAction SilentlyContinue |
-            ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
+            ForEach-Object {
+                $candidates.Add((Split-Path -Parent $_.Source))
+                # WinGet 的 Links 目录里是符号链接，真实文件在 Packages\<hash>\，补丁要放到那边
+                $real = Resolve-RealPath $_.Source
+                if ($real -and $real -ne $_.Source) { $candidates.Add((Split-Path -Parent $real)) }
+            }
     }
     if ($script:RegistryDirs -eq $null) { $script:RegistryDirs = @(Get-RegistryDirs) }
     foreach ($d in $script:RegistryDirs) { $candidates.Add($d) }
@@ -662,7 +698,11 @@ function Find-ProductDir($Def) {
         if ([string]::IsNullOrWhiteSpace($dir)) { continue }
         $dir = $dir.TrimEnd('\')
         if (Test-PathUnder $dir $ideManaged) { continue }
-        if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) { return $dir }
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf)) { continue }
+        # 候选目录本身也可能是软链（例如整个 Links 目录），优先返回真实目录
+        $realDir = Split-Path -Parent (Resolve-RealPath (Join-Path $dir $Def.Exe))
+        if ($realDir -and (Test-Path -LiteralPath (Join-Path $realDir $Def.Exe) -PathType Leaf)) { return $realDir }
+        return $dir
     }
     return ""
 }

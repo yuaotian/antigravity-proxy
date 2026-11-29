@@ -483,10 +483,17 @@ function Find-InstallDirs {
             if ($display -notmatch '(?i)antigravity') { return }
             $location = [string]$_.InstallLocation
             if ([string]::IsNullOrWhiteSpace($location)) { return }
+            # 部分安装器写入的是带引号的原始字符串（实测 "C:\...），先去掉再判断
+            $location = $location.Trim().Trim('"').Trim()
+            if ([string]::IsNullOrWhiteSpace($location)) { return }
             Add-Candidate $location
             # 部分安装器把 InstallLocation 写成父目录，主程序在一级子目录里。
-            Get-ChildItem -LiteralPath $location -Directory -ErrorAction SilentlyContinue |
-                ForEach-Object { Add-Candidate $_.FullName }
+            # 路径不存在时不能调 Get-ChildItem：参数绑定异常不受 -ErrorAction 抑制
+            if (-not (Test-Path -LiteralPath $location -PathType Container)) { return }
+            try {
+                Get-ChildItem -LiteralPath $location -Directory -ErrorAction Stop |
+                    ForEach-Object { Add-Candidate $_.FullName }
+            } catch { }
         }
     }
 

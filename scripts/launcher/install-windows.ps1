@@ -407,7 +407,8 @@ function Find-AntigravityDir([bool]$AllowDialog = $false) {
             Where-Object { $_.DisplayName -like "*Antigravity*" -and $_.InstallLocation } |
             Select-Object -First 1
         if ($found) {
-            $loc = $found.InstallLocation.Trim().TrimEnd('\', '/')
+            # 部分安装器写入的是带引号的原始字符串（实测 "C:\...），先去掉再判断
+            $loc = ([string]$found.InstallLocation).Trim().Trim('"').Trim().TrimEnd('\', '/')
             if (Get-AntigravityExePath $loc) {
                 return $loc
             }
