@@ -1,124 +1,203 @@
-// N-01 桌面 MCP 插件检测与确认式补齐单测：全部使用临时 HOME 与假 agy，不触碰真实用户目录
+// 所有场景只写临时目录、使用模拟 CLI，不启动或探测真实桌面客户端。
 "use strict";
-
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const Deploy = require("../lib/desktopPluginDeploy.js");
+const D = require("../lib/desktopPluginDeploy");
+const listed = (rows) => ({ ok: true, output: JSON.stringify({ plugins: rows }) });
+const entry = { name: D.PLUGIN_NAME };
 
-const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-
-/** 构造最小可安装的桌面插件源目录 */
-function makeSrc(root) {
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agp (mock)+"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
   const src = path.join(root, "src");
-  fs.mkdirSync(path.join(src, "shared"), { recursive: true });
-  fs.writeFileSync(path.join(src, "plugin.json"), "{}");
-  fs.writeFileSync(path.join(src, "server.js"), "// server");
-  fs.writeFileSync(path.join(src, "shared", "a.js"), "// a");
-  return src;
+  const dst = path.join(D.pluginsDir(home), D.PLUGIN_NAME);
+  const write = (dir, rel, body) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
+  const config = { mcpServers: { antigravity_proxy_monitor: { command: "node", args: ["${PLUGIN_ROOT}/server.js"] } } };
+  write(src, "plugin.json", JSON.stringify({ ...entry, version: "1.2.3" }));
+  write(src, "mcp_config.json", JSON.stringify(config));
+  for (const f of ["server.js", "ui-builder.js", "desktop-bridge.js", "assets/logo.svg", "media/monitor.js", "shared/monitor-core.js", "shared/extra.js"]) write(src, f, "// " + f);
+  const opts = { home, srcDir: src, agyPath: "agy.exe", platform: "win32" };
+  const deny = "Error: failed to copy plugin: installing the plugin to " + dst + ": rename " + path.join(D.pluginsDir(home), ".install-868810745", "plugin").split(path.sep).join("/") + " " + dst.split(path.sep).join("/") + ": Access is denied.";
+  const publish = () => fs.cpSync(src, dst, { recursive: true });
+  const use = (handler) => ({ ...opts, runAgy: async (_, args) => handler(args[1], args) });
+  return { root, home, src, dst, write, opts, deny, publish, use };
 }
 
-test("N-01 检测：插件目录存在即已安装；无 agy 且目录缺失为未安装", async () => {
-  const home = tmp("agp-n01-det-");
-  try {
-    assert.deepEqual(await Deploy.detectDesktopPlugin({ home, agyPath: "" }), { installed: false, via: "" });
-    const dir = path.join(Deploy.pluginsDir(home), Deploy.PLUGIN_NAME);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "plugin.json"), "{}");
-    assert.deepEqual(await Deploy.detectDesktopPlugin({ home, agyPath: "" }), { installed: true, via: "dir" });
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+test("只有同名、完整且 CLI 列出的插件才算安装；描述、近似名、残缺文件均不算", async (t) => {
+  const f = fixture(t);
+  const state = async (rows) => D.detectDesktopPlugin(f.use(() => listed(rows)));
+  const absent = [{ name: D.PLUGIN_NAME + "-old", description: D.PLUGIN_NAME }];
+  assert.equal((await state(absent)).status, "missing");
+  assert.equal((await state([entry])).status, "unconfirmed");
+  f.write(f.dst, "plugin.json", fs.readFileSync(path.join(f.src, "plugin.json")));
+  assert.equal((await state([entry])).status, "partial");
+  f.publish();
+  assert.deepEqual(await state([entry]), { installed: true, via: "agy", status: "installed" });
+  assert.deepEqual(await state(absent), { installed: false, via: "dir", status: "unconfirmed" });
+  const bad = f.use(() => ({ ok: true, output: JSON.stringify({ description: D.PLUGIN_NAME }) }));
+  assert.equal((await D.detectDesktopPlugin(bad)).status, "unconfirmed");
+  f.write(f.dst, "shared/extra.js", "corrupt");
+  assert.equal((await state([entry])).status, "conflict");
+});
+
+test("禁用记录即使本地缺文件也不触发安装/启用；列表失败不是未安装", async (t) => {
+  const f = fixture(t);
+  for (const row of [{ ...entry, enabled: false }, { ...entry, status: "disabled" }]) {
+    const o = f.use((cmd) => { assert.equal(cmd, "list"); return listed([row]); });
+    assert.equal((await D.installDesktopPlugin(o)).reason, "disabled");
+  }
+  const o = f.use(() => ({ ok: false, output: "list access denied" }));
+  assert.deepEqual(await D.detectDesktopPlugin(o), { installed: false, status: "listUnknownMissing", via: "", error: "list access denied" });
+  assert.equal(fs.existsSync(f.dst), false);
+});
+
+test("仅目标缺失且列表未知时允许显式官方安装；再次读取未知仍仅报告文件就位", async (t) => {
+  const f = fixture(t); const calls = []; const raw = '{"new_format":true}';
+  const o = f.use((cmd) => { calls.push(cmd); return cmd === "list" ? { ok: true, output: raw } : { ok: cmd === "validate", output: f.deny }; });
+  // 缺目标目录时不读/不依赖 VSIX 内部的文件；这一步不能隐式发起安装。
+  assert.deepEqual(await D.detectDesktopPlugin({ ...o, srcDir: path.join(f.root, "does-not-exist") }), { installed: false, via: "", status: "listUnknownMissing", error: raw });
+  assert.deepEqual(calls, ["list"]);
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.reason, "unconfirmed"); assert.equal(r.copied.at(-1), "plugin.json");
+  assert.ok(r.error.includes(f.deny)); assert.ok(r.error.includes(raw));
+  assert.deepEqual(calls, ["list", "list", "validate", "install", "list", "list"]);
+  assert.deepEqual(await D.detectDesktopPlugin(o), { installed: false, via: "dir", status: "unconfirmed", error: raw });
+});
+
+test("目标缺失但 CLI 明确列出同名记录（含未知/重复状态）时保留现场", async (t) => {
+  const f = fixture(t);
+  for (const rows of [[entry], [{ ...entry, state: "unrecognized" }], [entry, entry], [null, { ...entry, disabled: true }]]) {
+    const o = f.use((cmd) => { assert.equal(cmd, "list"); return listed(rows); });
+    const state = await D.detectDesktopPlugin(o);
+    assert.ok(["disabled", "unconfirmed"].includes(state.status));
+    assert.equal((await D.installDesktopPlugin(o)).reason, state.status);
+    assert.equal(fs.existsSync(f.dst), false);
   }
 });
 
-test("N-01 检测：目录缺失时用 agy plugin list 兜底", async () => {
-  const home = tmp("agp-n01-list-");
-  try {
-    const calls = [];
-    const runAgy = async (_agy, args) => {
-      calls.push(args.join(" "));
-      return { ok: true, output: JSON.stringify([{ name: Deploy.PLUGIN_NAME }]) };
-    };
-    assert.deepEqual(await Deploy.detectDesktopPlugin({ home, agyPath: "agy.exe", runAgy }), { installed: true, via: "agy" });
-    assert.deepEqual(calls, ["plugin list --json"]);
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+test("无冲突的空目录或残缺目录且列表未知：只读检测不写，手动补缺后仍待确认", async (t) => {
+  const f = fixture(t); const raw = "list unavailable"; const calls = [];
+  const o = f.use((cmd) => { calls.push(cmd); return cmd === "list" ? { ok: false, output: raw } : { ok: cmd === "validate", output: f.deny }; });
+  fs.mkdirSync(f.dst, { recursive: true });
+  const partial = { installed: false, via: "", status: "listUnknownPartial", error: raw };
+  assert.deepEqual(await D.detectDesktopPlugin(o), partial);
+  assert.deepEqual(fs.readdirSync(f.dst), []);
+  f.write(f.dst, "server.js", fs.readFileSync(path.join(f.src, "server.js")));
+  assert.deepEqual(await D.detectDesktopPlugin(o), partial);
+  assert.deepEqual(calls, ["list", "list"]);
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.reason, "unconfirmed"); assert.equal(r.copied.at(-1), "plugin.json"); assert.ok(!r.copied.includes("server.js"));
+  assert.ok(r.error.includes(f.deny)); assert.ok(r.error.includes(raw));
+  assert.deepEqual(await D.detectDesktopPlugin(o), { installed: false, via: "dir", status: "unconfirmed", error: raw });
+});
+
+test("官方命令先 strict 校验再安装，成功须有落盘及 CLI 后验；重复点击不写入", async (t) => {
+  const f = fixture(t); const calls = []; let installed = false;
+  const o = f.use((cmd, args) => {
+    calls.push(cmd);
+    if (cmd === "list") return listed(installed ? [entry] : []);
+    if (cmd === "validate") assert.equal(args[3], "--strict");
+    if (cmd === "install") { f.publish(); installed = true; }
+    assert.ok(fs.existsSync(path.join(args[2], "shared/extra.js")));
+    return { ok: true, output: "" };
+  });
+  assert.deepEqual(await D.installDesktopPlugin(o), { ok: true, method: "agy", copied: [] });
+  assert.deepEqual(await D.installDesktopPlugin(o), { ok: true, method: "already", copied: [] });
+  assert.deepEqual(calls, ["list", "validate", "install", "list", "list"]);
+});
+
+test("无载荷、strict 校验失败、其他 rename 或非 Windows 均不回退", async (t) => {
+  const f = fixture(t);
+  const noSrc = await D.installDesktopPlugin({ ...f.opts, srcDir: path.join(f.root, "bad") });
+  assert.equal(noSrc.reason, "noSource");
+  const cases = [
+    ["validate", f.deny, "win32", "validateFailed"],
+    ["install", f.deny.replace(/antigravity-proxy-monitor: Access/, "unrelated: Access"), "win32", "agyInstallFailed"],
+    ["install", f.deny.replace(".install-868810745/plugin", "unrelated/plugin"), "win32", "agyInstallFailed"],
+    ["install", "Access is denied.", "win32", "agyInstallFailed"],
+    ["install", f.deny, "linux", "agyInstallFailed"],
+  ];
+  for (const [step, message, platform, reason] of cases) {
+    const o = f.use((cmd) => cmd === "list" ? listed([]) : { ok: cmd !== step, output: message });
+    const r = await D.installDesktopPlugin({ ...o, platform });
+    assert.equal(r.reason, reason); assert.equal(r.error, message); assert.equal(fs.existsSync(f.dst), false);
   }
 });
 
-test("N-01 安装：缺少源包返回 noSource", async () => {
-  const home = tmp("agp-n01-nosrc-");
-  try {
-    const r = await Deploy.installDesktopPlugin({ srcDir: path.join(home, "missing"), home, agyPath: "" });
-    assert.deepEqual(r, { ok: false, reason: "noSource" });
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-  }
+test("CLI 返回成功但未落盘，不提前宣布成功或执行文件回退", async (t) => {
+  const f = fixture(t);
+  const o = f.use((cmd) => cmd === "list" ? listed([]) : { ok: true, output: "" });
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.reason, "unconfirmed"); assert.equal(fs.existsSync(f.dst), false);
 });
 
-test("N-01 安装：有 agy 时先 validate --strict 再 install，且不直接写插件目录", async () => {
-  const root = tmp("agp-n01-agy-");
-  try {
-    const home = path.join(root, "home");
-    fs.mkdirSync(home);
-    const src = makeSrc(root);
-    const calls = [];
-    const runAgy = async (_agy, args) => {
-      calls.push(args.join(" "));
-      return { ok: args[1] !== "list", output: "" };
-    };
-    const r = await Deploy.installDesktopPlugin({ srcDir: src, home, agyPath: "agy.exe", runAgy });
-    const stage = Deploy.stageDir(home);
-    assert.deepEqual(r, { ok: true, method: "agy", copied: [] });
-    assert.deepEqual(calls, ["plugin list --json", `plugin validate ${stage} --strict`, `plugin install ${stage}`]);
-    assert.ok(fs.existsSync(path.join(stage, "shared", "a.js")), "stage 目录应含完整目录树");
-    assert.equal(fs.existsSync(path.join(Deploy.pluginsDir(home), Deploy.PLUGIN_NAME)), false, "有 agy 时不应直接写插件目录");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+test("精确 Windows rename 拒绝时只补缺，manifest 最后发布，校验后才成功", async (t) => {
+  const f = fixture(t);
+  f.write(f.dst, "shared/extra.js", fs.readFileSync(path.join(f.src, "shared/extra.js")));
+  f.write(f.dst, "my-notes.txt", "keep");
+  const o = f.use((cmd) => cmd === "list" ? listed(fs.existsSync(path.join(f.dst, "plugin.json")) ? [entry] : []) : { ok: cmd === "validate", output: f.deny });
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.ok, true); assert.equal(r.method, "copy"); assert.equal(r.copied.at(-1), "plugin.json");
+  assert.ok(!r.copied.includes("shared/extra.js")); assert.equal(fs.readFileSync(path.join(f.dst, "my-notes.txt"), "utf8"), "keep");
 });
 
-test("N-01 安装：validate 失败时不调用 install，也不回退拷贝", async () => {
-  const root = tmp("agp-n01-bad-");
-  try {
-    const home = path.join(root, "home");
-    fs.mkdirSync(home);
-    const src = makeSrc(root);
-    const calls = [];
-    const runAgy = async (_agy, args) => {
-      calls.push(args[1]);
-      return args[1] === "validate" ? { ok: false, output: "bad manifest" } : { ok: false, output: "" };
-    };
-    const r = await Deploy.installDesktopPlugin({ srcDir: src, home, agyPath: "agy.exe", runAgy });
-    assert.equal(r.ok, false);
-    assert.equal(r.reason, "validateFailed");
-    assert.match(String(r.error), /bad manifest/);
-    assert.equal(calls.includes("install"), false);
-    assert.equal(fs.existsSync(path.join(Deploy.pluginsDir(home), Deploy.PLUGIN_NAME)), false);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+test("CLI 同时安装成功则不重写；其他窗口发布冲突内容则保留原始错误与冲突路径", async (t) => {
+  const f = fixture(t); let mode = "conflict";
+  const o = f.use((cmd) => {
+    if (cmd === "list") return listed(fs.existsSync(path.join(f.dst, "plugin.json")) ? [entry] : []);
+    if (cmd === "validate") return { ok: true, output: "" };
+    if (mode === "conflict") f.write(f.dst, "server.js", "user content"); else f.publish();
+    return { ok: false, output: f.deny };
+  });
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.reason, "conflict"); assert.ok(r.error.includes(f.deny)); assert.ok(r.error.includes(path.join(f.dst, "server.js")));
+  assert.equal(fs.readFileSync(path.join(f.dst, "server.js"), "utf8"), "user content");
+  fs.unlinkSync(path.join(f.dst, "server.js")); mode = "concurrent";
+  assert.deepEqual(await D.installDesktopPlugin(o), { ok: true, method: "already", copied: [] });
 });
 
-test("N-01 安装：无 agy 时只补缺拷贝，已有文件不覆盖；再次检测为已安装", async () => {
-  const root = tmp("agp-n01-copy-");
-  try {
-    const home = path.join(root, "home");
-    const src = makeSrc(root);
-    const dst = path.join(Deploy.pluginsDir(home), Deploy.PLUGIN_NAME);
-    fs.mkdirSync(dst, { recursive: true });
-    fs.writeFileSync(path.join(dst, "server.js"), "// custom");
-    const r = await Deploy.installDesktopPlugin({ srcDir: src, home, agyPath: "" });
-    assert.equal(r.ok, true);
-    assert.equal(r.method, "copy");
-    assert.equal(fs.readFileSync(path.join(dst, "server.js"), "utf8"), "// custom", "已有文件不得被覆盖");
-    assert.ok(r.copied.includes("plugin.json"));
-    assert.ok(r.copied.includes("shared/a.js"));
-    assert.equal(r.copied.includes("server.js"), false);
-    assert.deepEqual(await Deploy.detectDesktopPlugin({ home, agyPath: "" }), { installed: true, via: "dir" });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+test("无 CLI 或 CLI 不承认落盘：只报告待确认，不当作成功；有原始错误时保留", async (t) => {
+  const f = fixture(t);
+  const o = f.use((cmd) => cmd === "list" ? listed([]) : { ok: cmd === "validate", output: f.deny });
+  const r = await D.installDesktopPlugin(o);
+  assert.equal(r.reason, "unconfirmed"); assert.ok(r.error.includes(f.deny)); assert.ok(r.copied.length);
+  const noAgy = { ...f.opts, agyPath: "" };
+  assert.equal((await D.detectDesktopPlugin(noAgy)).via, "dir");
+  fs.rmSync(f.dst, { recursive: true });
+  assert.equal((await D.detectDesktopPlugin(noAgy)).status, "missing");
+  const local = await D.installDesktopPlugin(noAgy);
+  assert.equal(local.reason, "unconfirmed"); assert.equal(local.copied.at(-1), "plugin.json");
+  assert.deepEqual((await D.installDesktopPlugin(noAgy)).copied, []);
+});
+
+test("不通过目录联接写入；同名非目录、不同版本、本机受修改文件原样保留", async (t) => {
+  const f = fixture(t); const noAgy = { ...f.opts, agyPath: "" };
+  const outside = path.join(f.root, "unrelated"); fs.mkdirSync(outside);
+  fs.mkdirSync(f.home, { recursive: true });
+  const gemini = path.join(f.home, ".gemini");
+  fs.symlinkSync(outside, gemini, "junction");
+  assert.equal((await D.installDesktopPlugin(noAgy)).reason, "conflict");
+  assert.deepEqual(fs.readdirSync(outside), []); fs.unlinkSync(gemini);
+  f.write(D.pluginsDir(f.home), D.PLUGIN_NAME, "foreign file");
+  assert.equal((await D.installDesktopPlugin(noAgy)).reason, "conflict"); fs.unlinkSync(f.dst);
+  f.publish(); const different = JSON.stringify({ ...entry, version: "2.0.0" });
+  f.write(f.dst, "plugin.json", different);
+  assert.equal((await D.installDesktopPlugin(noAgy)).reason, "conflict");
+  assert.equal(fs.readFileSync(path.join(f.dst, "plugin.json"), "utf8"), different);
+});
+
+test("发布瞬间的并发冲突不会覆盖别人写入的文件或提前发布 manifest", async (t) => {
+  const f = fixture(t); const link = fs.linkSync;
+  const winner = path.join(f.dst, "desktop-bridge.js");
+  t.mock.method(fs, "linkSync", (temp, to) => {
+    if (to === winner) fs.writeFileSync(to, "new user data", { flag: "wx" });
+    return link(temp, to);
+  });
+  const r = await D.installDesktopPlugin({ ...f.opts, agyPath: "" });
+  assert.equal(r.reason, "conflict"); assert.equal(fs.readFileSync(winner, "utf8"), "new user data");
+  assert.equal(fs.existsSync(path.join(f.dst, "plugin.json")), false);
 });

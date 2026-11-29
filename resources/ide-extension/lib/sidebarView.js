@@ -12,7 +12,7 @@
  *   ready | action{action} | copy{text} | openAnnouncementLink{url} | markAnnouncementRead{claimKey}
  * 消息协议（host → webview）：
  *   init{lang, model, logs, settings, monitorSummary, announcement} | model{model} | lang{lang}
- *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | toast{kind, text}
+ *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | settings{settings} | toast{kind, text}
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
@@ -31,7 +31,7 @@ class ProxySidebarProvider {
    *   lang: () => string,
    *   version: string,
    *   getSettings: () => Record<string, any>,
-   *   actions: Record<string, () => any>,
+   *   actions: Record<string, (shown?:string, targetRevision?:number) => any>,
    * }} deps
    */
   constructor(deps) {
@@ -158,6 +158,8 @@ class ProxySidebarProvider {
     const type = String(msg?.type || "");
     if (type === "ready") {
       this.postInit();
+      // 侧栏首帧先显示缓存，打开后静默检测；不会触发安装或重启。
+      void this.deps.actions.refreshDesktopMonitor?.();
       return;
     }
     if (type === "copy") {
@@ -183,7 +185,10 @@ class ProxySidebarProvider {
       const fn = this.deps.actions[name];
       if (!fn) return;
       try {
-        await fn();
+        // 仅监控卡传递显示状态和目标代次，不接受 Webview 提供的客户端路径或命令参数。
+        if (name === "desktopMonitorAction") await fn(typeof msg.shown === "string" ? msg.shown : undefined,
+          Number.isSafeInteger(msg.targetRevision) ? msg.targetRevision : undefined);
+        else await fn();
       } catch (e) {
         this.toast("error", /** @type {Error} */ (e).message || String(e));
       }

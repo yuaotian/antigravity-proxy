@@ -10,7 +10,7 @@
 
 | 现有符号 / 视图 ID | 文件位置 | 接入落点与边界说明 |
 | --- | --- | --- |
-| `registerWebviewViewProvider` / `antigravityProxy.sidebar` | `resources/ide-extension/extension.js`、`lib/sidebarView.js` | 保持原活动栏容器不变；在 `media/sidebar.js` 增加方案 E 紧凑「会话监控摘要 + 打开监控」与「公开重置公告轻卡」，并由 `MonitorService` 独立推送 `monitorSummary` / `announcement` 消息，**绝不复用 `logsAppend` / `logsReset`**。 |
+| `registerWebviewViewProvider` / `antigravityProxy.sidebar` | `resources/ide-extension/extension.js`、`lib/sidebarView.js` | 窄侧栏：公开重置公告 → 会话监控摘要 → 桌面客户端与监控 → 状态、出口 IP、Gemini → 八个快捷操作 → 实时日志（默认收起）。`MonitorService` 独立推送 `monitorSummary` / `announcement`，不复用日志消息。完整监控页仍是「会话选择 → 指标 → 公告 → 趋势 → 请求」。 |
 | `registerWebviewViewProvider` / `antigravityProxy.logs` / `buildHtml` | `resources/ide-extension/extension.js`、`lib/logView.js` | 原样保留底部日志容器、编辑器兜底 `LogPanel` 与 `buildHtml` 渲染链；监控页内点击「运行日志」直接调用原 `openLogsWindow`。 |
 | `createWebviewPanel` / `antigravityProxy.settings` | `resources/ide-extension/lib/configPanel.js` | 参照 `ConfigPanel` 单例模式新建 `lib/monitorPanel.js`（`MonitorPanel`，viewType `antigravityProxy.monitor`，`retainContextWhenHidden: true`）；监控页点击「代理设置」直接打开原 `ConfigPanel`，保留 `config-core.js` 单一校验与写盘边界。 |
 | `registerCommand` | `resources/ide-extension/extension.js`、`package.json`、`package.nls*.json` | 新增 `antigravityProxy.openMonitor` 命令（含非 Windows 兜底分支、侧栏 `view/title` 顶栏按钮与三语清单）；同步增加 `antigravityProxy.monitor.pollIntervalSeconds` 与 `announcementIntervalSeconds` 配置项。 |
@@ -110,7 +110,7 @@
 
 ---
 
-## 6. 验收矩阵当前状态（严格区分四种口径）
+## 6. 方案 E 原始交付的验收记录（后续变更另见第 7 节）
 
 | 验收项 | 合成测试 / 自动化校验 | 打包产物冒烟校验 | IDE 隔离实机宿主（`Antigravity IDE` 副本 + CDP） | Desktop 隔离实机（严格区分 Chrome CSP 宿主 vs 原版隔离 App） |
 | --- | --- | --- | --- | --- |
@@ -124,3 +124,39 @@
 > - **构建与打包冒烟**：✅ 已通过（`output/ide/antigravity-proxy.vsix` 716.5 KB 零 `.tmp/`；`output/desktop-plugin` 完整自包含）。
 > - **IDE 宿主隔离实机**：✅ 已通过（隔离副本 `Antigravity IDE` 经 CDP 全项验证与浅/深/高对比度三语截图复核）。
 > - **桌面宿主实机**：⚠️ **分层结论**——真实 Headless Chrome 严格复现 Antigravity MCP App 默认 CSP + 打包版 `server.js` + 双宿主跨进程原子认领 **已全部通过**；原版隔离副本 `Antigravity.exe`（44.9.1）已验证可独立拉起不冲突，但因严守隔离约束未注入个人 Google 登录态，停留在 `/onboarding` 登录门控页，故**尚未完成原版桌面已登录工作台内 `aux_pane` 实际挂载签收**（不以 Chrome 验证替代原生工作台签收）。
+
+---
+
+## 7. 2026-11-29 增量：桌面安装恢复与 IDE 侧栏
+
+**结论范围：本节是本轮修改，不能沿用第 6 节的历史实机验证。** 6 个测试文件共 44 项隔离回归通过，13 个 JavaScript 文件通过语法检查；未构建或安装新版 VSIX，未运行真实 agy 或桌面客户端，也未改 DLL、IDE VSIX 安装器或用户的插件目录。
+
+### Windows 安装错误与恢复边界
+
+用户报告的完整错误：
+
+```text
+安装桌面监控插件失败：Error: failed to copy plugin:
+installing the plugin to
+C:\Users\yuaotian\.gemini\config\plugins\antigravity-proxy-monitor: rename
+C:/Users/yuaotian/.gemini/config/plugins/.install-868810745/plugin
+C:/Users/yuaotian/.gemini/config/plugins/antigravity-proxy-monitor: Access is denied.
+```
+
+这是 `agy plugin install` 将临时目录提交为正式目录时被拒，不是复制 DLL 的报错。事后只读检查发现：上述两个确切目录都不在了，父目录当时向当前用户授予继承的 `FullControl`。因此，未认定事发时有残留目录、某一进程持锁，或某条 ACL 就是原因。
+
+- [安装器](../resources/ide-extension/lib/desktopPluginDeploy.js)保留严格校验与官方安装。仅在识别到本插件、精确目标的 Windows 目录重命名拒绝后，复核是否由另一个窗口装好，必要时逐文件只补缺；清单最后发布。已有版本或文件冲突、目录联接、明确禁用均保留现场。其他错误不走此回退；不删除 `.install-*` 或修改 ACL。全局手动安装目录见 [Antigravity 官方插件说明](https://antigravity.google/docs/cli/plugins)。
+- 没有 agy 时，允许把监控包放入官方全局目录；查询失败或列表结构未知时，区分本地缺失、残缺和已就位。仅文件就位显示「尚未确认加载」，不当作客户端成功，不自动重开。只有已核对落盘且 CLI 精确识别时才按已安装处理；客户端中能打开监控仍是单独验收项。逐文件发布需文件系统支持硬链接；若文件被占用或权限阻止发布，保留原错和冲突路径，由用户正常退出后重试。
+- 桌面监控插件是由 `mcp_config.json` 声明的 Node MCP App。`version.dll` 是另一套原生代理补丁；本次没有将它放入 MCP 插件目录，也没有变更代理补丁或翻译功能的部署方式。
+
+### 本轮人工验收清单（待真实环境验证）
+
+| 项 | 操作 | 通过标准 |
+| --- | --- | --- |
+| 1. 安装与重试 | 使用包含本轮代码的 IDE 扩展，点击原提示条「安装桌面插件」。完成后查客户端插件列表并打开监控；再点一次。 | 精确命名的插件可加载，重复操作不重复写或重启。若文件已就位但客户端尚未识别，显示待确认而非成功；真实写入被拒时可查看原错并重试。 |
+| 2. 公告 | 在窄侧栏核对位置；分别查看新公告、恰好 72 小时和超过 72 小时的公告。将旧公告展开，刷新或切换语言，再换一条新公告。 | 公告紧邻会话监控上方。只有超过 72 小时且没有本条手动选择时默认收起；同条选择保留，新条按自身发布时间重新决定。完整监控页仍为「会话选择 → 指标 → 公告 → 趋势 → 请求」。 |
+| 3. 实时日志 | 查看八个快捷按钮下方，保持日志收起并产生新行，再展开、筛选、暂停和打开独立日志视图。 | 初始仅标题与独立窗口按钮可见，展开可看到折叠期间收到的行。最多缓存 1500 行、绘制 400 行；侧栏折叠不改变代理设置页和独立日志容器。 |
+| 4. 桌面入口 | 用「桌面客户端与监控」依次验证未找到、缺插件、已禁用、文件冲突、已就绪。安装成功后分别取消和确认重启。 | 可选择已有安装目录；缺插件才安装。仅对已确认的同一路径、同一桌面实例请求正常退出，退出后重开；取消、超时或身份变化不强关，不退出 IDE。原先没运行则询问是否打开；原翻译启动仍为次操作。 |
+| 5. New Chat | **方案 B 暂缓，没有新增浮窗。** 后续需在目标 IDE 版本分别验证原行挂载点和前台会话 ID 事件。 | 要在 `New Chat / Edit Conversation Title` 原行，用两个会话交替前台和后台验证：只跟随前台；新建未得 ID 不显示上个会话。当前外层 `antigravity.panel` 标题、桌面 `aux_pane` 或最近更新会话均不算通过。 |
+
+界面继续沿用本地 Codicons、主题变量和三语词表，没有新增运行时依赖。安装/检测及重开分支、过期公告、折叠期间日志、按钮显示与实际操作的一致性均有隔离回归；真实窗口位置、桌面插件加载及实际重启仍须以上表签收。

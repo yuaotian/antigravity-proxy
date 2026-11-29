@@ -326,6 +326,15 @@ body {
 /* ---------- 日志 ---------- */
 .logs-card { padding-bottom: 6px; }
 
+/* 标题本身即可展开，和独立日志窗口的图标分开，窄栏中仍有足够点击面积。 */
+.log-toggle {
+  flex: 1; display: flex; align-items: center; gap: 4px;
+  border: 0; border-radius: var(--radius); background: transparent; color: inherit;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; min-height: 24px; cursor: pointer;
+}
+.log-toggle:hover { background: var(--hover); }
+.log-toggle:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+
 .logs-tools {
   display: flex;
   gap: 4px;
@@ -487,8 +496,8 @@ mark {
 .toast.warn { border-color: var(--warn); }
 .toast.error { border-color: var(--err); }
 
-/* ---------- 桌面客户端翻译启动卡：醒目主按钮，未检测到客户端时置灰 ---------- */
-.act.i18n-launch-btn {
+/* ---------- 桌面监控卡：环境检测/安装为主操作 ---------- */
+.act.desktop-monitor-btn {
   width: 100%;
   margin-top: 6px;
   justify-content: center;
@@ -498,13 +507,18 @@ mark {
   border-color: transparent;
 }
 
-.act.i18n-launch-btn:hover {
+.act.desktop-monitor-btn:hover {
   background: var(--vscode-button-hoverBackground);
   color: var(--vscode-button-foreground);
 }
 
-.act.i18n-launch-btn:disabled,
-.act.i18n-launch-btn:disabled:hover {
+/* 保留翻译操作，但弱于桌面监控主按钮。 */
+.act.desktop-translation-btn { width: 100%; margin-top: 4px; justify-content: center; }
+
+.act.desktop-monitor-btn:disabled,
+.act.desktop-monitor-btn:disabled:hover,
+.act.desktop-translation-btn:disabled,
+.act.desktop-translation-btn:disabled:hover {
   background: transparent;
   color: var(--vscode-disabledForeground, var(--vscode-foreground));
   border-color: var(--border);
@@ -597,6 +611,7 @@ mark {
 @media (max-width: 240px) {
   .kv-key { display: none; }
   .act span { display: none; }
+  .i18n-sb-card .act span { display: block; }
   .act { justify-content: center; }
 }
 

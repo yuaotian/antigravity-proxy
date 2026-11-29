@@ -65,6 +65,8 @@
     desktopLinkPref: null,
     desktopLinkAction: null,
     annCollapsed: false,
+    /** 仅 IDE 将手动选择关联到一条公告；桌面仍沿用宿主原有的折叠偏好。 */
+    annPreference: /** @type {{key:string,collapsed:boolean}|null} */ (null),
     modalOpen: false,
     /** 键盘无障碍：打开公告详情前的原触发元素 */
     /** @type {HTMLElement | null} */
@@ -81,11 +83,11 @@
   // 恢复面板 UI 折叠偏好（不含任何认领游标）
   const persisted = hostBridge.getState ? hostBridge.getState() : null;
   if (persisted && typeof persisted === "object") {
-    state.annCollapsed = Boolean(persisted.annCollapsed);
+    if (HOST_TYPE !== "ide") state.annCollapsed = Boolean(persisted.annCollapsed);
+    else if (typeof persisted.annPreference?.key === "string" && typeof persisted.annPreference.collapsed === "boolean") {
+      state.annPreference = persisted.annPreference;
+    }
   }
-  const saveUiPrefs = () => {
-    if (hostBridge.setState) hostBridge.setState({ annCollapsed: state.annCollapsed });
-  };
 
   const post = (msg) => hostBridge.postMessage(msg);
 
@@ -533,6 +535,12 @@
     const latest = ann && ann.latest ? ann.latest : null;
     const hasTrusted = Boolean(ann && ann.hasAnnouncement && latest);
     const isBanked = Boolean(latest && latest.type === "banked");
+    const key = hasTrusted ? latest.claimKey : "";
+    if (HOST_TYPE === "ide") {
+      // 忽略旧版无公告标识的布尔值，避免把上一条公告的手动选择带给新公告。
+      state.annCollapsed = state.annPreference && state.annPreference.key === key
+        ? state.annPreference.collapsed : Boolean(ann?.defaultCollapsed);
+    }
 
     const previewBtn = h("button", {
       type: "button",
@@ -582,13 +590,20 @@
 
     const collapseBtn = h("button", {
       type: "button",
+      id: "ann-toggle",
       class: "btn sm",
       "aria-expanded": state.annCollapsed ? "false" : "true",
       on: {
         click: () => {
           state.annCollapsed = !state.annCollapsed;
-          saveUiPrefs();
+          if (HOST_TYPE === "ide") {
+            state.annPreference = { key, collapsed: state.annCollapsed };
+            if (key) hostBridge.setState?.({ annPreference: state.annPreference });
+          } else {
+            hostBridge.setState?.({ annCollapsed: state.annCollapsed });
+          }
           render();
+          if (HOST_TYPE === "ide") document.getElementById("ann-toggle")?.focus();
         },
       },
     }, h("span", { text: state.annCollapsed ? T("ui.expand") : T("ui.collapse") }));

@@ -28,14 +28,18 @@
   const LANG_CODE = { "zh-cn": "中", en: "EN", ru: "RU" };
   const langCode = () => LANG_CODE[LANG] || "EN";
 
+  /** @typedef {{id:number, ts:string, level:string, text:string, source:string}} SidebarLogLine */
   /** 本地状态（宿主模型 + 日志缓冲 + 过滤条件） */
   const state = {
     /** @type {any} */
     model: null,
-    /** @type {{id:number, ts:string, level:string, text:string, source:string}[]} */
+    /** @type {SidebarLogLine[]} */
     logs: [],
+    /** 暂停时冻结可查看的快照，收起期间继续接收的行仅进入实时缓冲。 @type {SidebarLogLine[]|null} */
+    pausedLogs: null,
     filter: { level: "all", query: "" },
     paused: false,
+    logsCollapsed: true,
     autoScroll: true,
     /** 当前日志文件（语言切换重建骨架后要恢复页脚） */
     logFile: "",
@@ -46,6 +50,8 @@
     /** @type {any} */
     announcement: null,
     annCollapsed: false,
+    /** 只保存最近一次手动选择；新公告使用自己的默认值。 @type {{key:string,collapsed:boolean}|null} */
+    annPreference: null,
     previewEffectId: "ribbons",
   };
 
@@ -63,12 +69,15 @@
     if (saved) {
       if (saved.filter) state.filter = { level: saved.filter.level || "all", query: saved.filter.query || "" };
       state.paused = !!saved.paused;
+      if (typeof saved.annPreference?.key === "string" && typeof saved.annPreference.collapsed === "boolean") {
+        state.annPreference = saved.annPreference;
+      }
     }
   } catch { /* 忽略损坏状态 */ }
 
   const saveState = () => {
     try {
-      vscode.setState({ filter: state.filter, paused: state.paused });
+      vscode.setState({ filter: state.filter, paused: state.paused, annPreference: state.annPreference });
     } catch { /* 忽略 */ }
   };
 
@@ -128,6 +137,46 @@
   /** @type {Record<string, HTMLElement>} */
   const refs = {};
 
+  /** 同步可见性、箭头和读屏状态；键盘和鼠标使用同一个开关，不移动焦点。
+   * @param {HTMLElement} button @param {HTMLElement} body @param {boolean} collapsed @param {string} title */
+  function setDisclosure(button, body, collapsed, title) {
+    body.hidden = collapsed;
+    button.title = title + " · " + T(collapsed ? "ui.expand" : "ui.collapse");
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-expanded", String(!collapsed));
+    const arrow = button.querySelector(".codicon");
+    if (arrow) arrow.className = collapsed ? "codicon codicon-chevron-right" : "codicon codicon-chevron-down";
+  }
+
+  /** 桌面环境检测到的状态 → [提示、主操作]，不把仅复制或冲突视作安装完成。
+   * @type {Record<string, [string, string]>} */
+  const DESKTOP_CONTROLS = {
+    noClient: ["client.hubNoClient", "client.hubDetect"], checking: ["client.hubChecking", "client.hubDetect"],
+    missing: ["client.hubMissing", "client.hubInstall"], incomplete: ["client.hubIncomplete", "client.hubRepair"],
+    missingUnverified: ["client.hubListUnavailable", "client.hubInstall"],
+    partialUnverified: ["client.hubPartialUnverified", "client.hubRepair"],
+    disabled: ["client.hubDisabled", "client.hubInspect"], ready: ["client.hubReady", "client.hubOpen"],
+    copied: ["client.hubCopied", "client.hubInspect"], conflict: ["client.hubConflict", "client.hubInspect"],
+    unknown: ["client.hubUnknown", "client.hubInspect"],
+  };
+
+  /** 状态变化只更新本卡，不重建侧栏或打断搜索输入。 */
+  function applyDesktopSettings() {
+    const primary = /** @type {HTMLButtonElement} */ (refs["desktop-monitor-btn"]);
+    if (!primary) return;
+    const status = state.settings.desktopMonitorState || (state.settings.desktopClientInstalled ? "unknown" : "noClient");
+    const [hintKey, labelKey] = Object.prototype.hasOwnProperty.call(DESKTOP_CONTROLS, status) ? DESKTOP_CONTROLS[status] : DESKTOP_CONTROLS.unknown;
+    refs["desktop-monitor-hint"].textContent = T(hintKey);
+    refs["desktop-monitor-label"].textContent = T(labelKey);
+    primary.title = T(labelKey);
+    primary.disabled = status === "checking";
+    // 翻译启动器要求它自己的默认安装位置，不因选中了自定义监控目录而启用。
+    const launch = /** @type {HTMLButtonElement} */ (refs["i18n-launch-btn"]);
+    launch.disabled = !(state.settings.desktopTranslationAvailable ?? state.settings.desktopClientInstalled);
+    launch.title = T(!launch.disabled ? "client.i18nLaunch" :
+      (state.settings.desktopClientInstalled ? "client.hubTranslationDefaultOnly" : "client.i18nNoClient"));
+  }
+
   function buildSkeleton() {
     document.documentElement.lang = (I18n && I18n.HTML_LANG[LANG]) || "en";
     app.textContent = "";
@@ -151,16 +200,24 @@
       updateBtn,
     );
 
-    // ---- 桌面客户端翻译启动卡（中/俄界面；本机未检测到客户端时按钮置灰） ----
-    const clientInstalled = Boolean(state.settings && state.settings.desktopClientInstalled);
+    // 桌面监控为主操作；翻译启动器保留独立入口，不参与插件安装。
+    const hubTitle = h("div", { class: "card-head" }, h("span", { text: T("client.desktopHubTitle") }));
+    const hubHint = h("div", { id: "desktop-monitor-hint", class: "meta", role: "status" });
+    const hubLabel = h("span");
+    const hubBtn = h("button", { class: "act desktop-monitor-btn", id: "desktop-monitor-btn",
+      // 回传本次点击看到的状态；旧按钮不能在异步刷新期间变成对另一操作的同意。
+      on: { click: () => post({ type: "action", action: "desktopMonitorAction", shown: state.settings.desktopMonitorState, targetRevision: state.settings.desktopMonitorRevision }) },
+    }, icon("pulse"), hubLabel);
     const i18nLaunchBtn = h("button", {
-      class: "act i18n-launch-btn", id: "i18n-launch-btn",
+      class: "act desktop-translation-btn", id: "i18n-launch-btn",
       on: { click: () => post({ type: "action", action: "launchDesktopI18n" }) },
     }, icon("globe"), h("span", { text: T("client.i18nLaunch") }));
-    i18nLaunchBtn.disabled = !clientInstalled;
-    i18nLaunchBtn.title = clientInstalled ? T("client.i18nLaunch") : T("client.i18nNoClient");
-    const i18nHint = h("div", { class: "meta", id: "i18n-launch-hint", text: clientInstalled ? T("client.i18nLaunchHint") : T("client.i18nNoClient") });
-    const i18nCard = h("section", { class: "card i18n-sb-card" }, i18nHint, i18nLaunchBtn);
+    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn, i18nLaunchBtn);
+    refs["desktop-monitor-hint"] = hubHint;
+    refs["desktop-monitor-label"] = hubLabel;
+    refs["desktop-monitor-btn"] = hubBtn;
+    refs["i18n-launch-btn"] = i18nLaunchBtn;
+    applyDesktopSettings();
 
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----
     const monitorSummaryText = h("div", { class: "mon-sb-summary", id: "mon-sb-summary", text: T("side2.monitorEmpty") });
@@ -179,7 +236,7 @@
       monitorOpenBtn,
     );
 
-    // ---- 公开重置公告轻卡（位于会话摘要与状态卡之间，支持折叠与纯前端预览） ----
+    // 侧栏优先展示公开公告；完整监控页仍遵循会话、指标、公告、趋势、请求的顺序。
     const sbAnnText = h("div", { class: "sb-ann-text", id: "sb-ann-text", text: T("ann.empty") });
     const sbAnnMeta = h("div", { class: "meta", id: "sb-ann-meta", text: "" });
     const sbAnnScope = h("div", { class: "sb-ann-scope", id: "sb-ann-scope", text: T("ann.scopeTitle") });
@@ -219,18 +276,16 @@
         h("span", { text: T("ann.sectionTitle") }),
         h("span", { class: "badge", id: "sb-ann-badge", hidden: true }),
         h("button", {
-          class: "mini", id: "sb-ann-toggle", title: state.annCollapsed ? T("ui.expand") : T("ui.collapse"),
-          "aria-expanded": state.annCollapsed ? "false" : "true",
+          class: "mini", id: "sb-ann-toggle", "aria-controls": "sb-ann-body",
           on: {
             click: () => {
               state.annCollapsed = !state.annCollapsed;
-              const body = refs["sb-ann-body"];
-              if (body) body.hidden = state.annCollapsed;
-              const btn = refs["sb-ann-toggle"];
-              if (btn) {
-                btn.title = state.annCollapsed ? T("ui.expand") : T("ui.collapse");
-                btn.setAttribute("aria-expanded", state.annCollapsed ? "false" : "true");
+              const key = state.announcement?.latest?.claimKey;
+              if (key && state.announcement.hasAnnouncement) {
+                state.annPreference = { key, collapsed: state.annCollapsed };
+                saveState();
               }
+              setDisclosure(refs["sb-ann-toggle"], sbAnnBody, state.annCollapsed, T("ann.sectionTitle"));
             },
           },
         }, icon(state.annCollapsed ? "chevron-right" : "chevron-down")),
@@ -343,6 +398,7 @@
     const pauseBtn = h("button", { class: "mini", id: "log-pause", title: state.paused ? T("logs.resume") : T("logs.pause"), on: {
       click: () => {
         state.paused = !state.paused;
+        state.pausedLogs = state.paused ? state.logs.slice() : null;
         saveState();
         pauseBtn.title = state.paused ? T("logs.resume") : T("logs.pause");
         pauseBtn.classList.toggle("active", state.paused);
@@ -356,17 +412,28 @@
       state.autoScroll = logsList.scrollTop + logsList.clientHeight >= logsList.scrollHeight - 12;
     });
 
-    const logsCard = h("section", { class: "card logs-card" },
-      h("div", { class: "card-head" },
-        h("span", { text: T("side2.logsTitle") }),
-        h("button", { class: "mini", title: T("logs.openPanel"), on: { click: () => post({ type: "action", action: "openLogWindow" }) } }, icon("window")),
-      ),
-      h("div", { class: "logs-tools" }, levelSelect, search, pauseBtn),
-      logsList,
+    // 收起时只保留有界内存缓冲，展开再一次性按当前筛选补画日志。
+    const logsBody = h("div", { id: "logs-body" },
+      h("div", { class: "logs-tools" }, levelSelect, search, pauseBtn), logsList,
       h("div", { class: "logs-foot" },
         h("span", { class: "log-file", id: "log-file", text: T("logs.noFile") }),
         h("span", { class: "log-count", id: "log-count", text: "" }),
       ),
+    );
+    const logsToggle = h("button", { class: "log-toggle", id: "log-toggle", "aria-controls": "logs-body",
+      on: { click: () => {
+        state.logsCollapsed = !state.logsCollapsed;
+        setDisclosure(logsToggle, logsBody, state.logsCollapsed, T("side2.logsTitle"));
+        if (!state.logsCollapsed) renderLogs(true);
+      } },
+    }, icon("chevron-right"), h("span", { text: T("side2.logsTitle") }));
+    setDisclosure(logsToggle, logsBody, state.logsCollapsed, T("side2.logsTitle"));
+    const logsCard = h("section", { class: "card logs-card" },
+      h("div", { class: "card-head" },
+        logsToggle,
+        h("button", { class: "mini", title: T("logs.openPanel"), on: { click: () => post({ type: "action", action: "openLogWindow" }) } }, icon("window")),
+      ),
+      logsBody,
     );
     refs["logs-list"] = logsList;
     refs["log-file"] = /** @type {any} */ (logsCard.querySelector("#log-file"));
@@ -393,7 +460,7 @@
 
     app.append(h("div", { class: "sb" },
       head,
-      h("div", { class: "sb-scroll" }, monitorCard, i18nCard, sbAnnCard, statusCard, ipCard, gemCard, logsCard, actionGrid),
+      h("div", { class: "sb-scroll" }, sbAnnCard, monitorCard, i18nCard, statusCard, ipCard, gemCard, actionGrid, logsCard),
       h("div", { class: "toast", id: "toast", hidden: true }),
     ));
 
@@ -819,15 +886,16 @@
   /** @param {boolean} [force] 强制整表重建（过滤条件变化时） */
   function renderLogs(force = false) {
     const list = refs["logs-list"];
-    if (!list) return;
-    const filtered = state.logs.filter(matchesFilter).slice(-MAX_RENDERED);
+    if (!list || state.logsCollapsed) return;
+    const source = state.pausedLogs || state.logs;
+    const filtered = source.filter(matchesFilter).slice(-MAX_RENDERED);
     list.textContent = "";
     const frag = document.createDocumentFragment();
     for (const line of filtered) frag.append(renderLine(line, state.filter.query));
     list.append(frag);
     const count = refs["log-count"];
     if (count) {
-      count.textContent = T("logs.count", { shown: filtered.length, total: state.logs.length });
+      count.textContent = T("logs.count", { shown: filtered.length, total: source.length });
     }
     if (!state.paused && state.autoScroll) list.scrollTop = list.scrollHeight;
     if (force) state.autoScroll = true;
@@ -838,7 +906,7 @@
     if (!Array.isArray(lines) || lines.length === 0) return;
     state.logs.push(...lines);
     if (state.logs.length > MAX_WEBVIEW_LINES) state.logs.splice(0, state.logs.length - MAX_WEBVIEW_LINES);
-    if (state.paused) return;
+    if (state.paused || state.logsCollapsed) return;
     const list = refs["logs-list"];
     if (!list) return;
     const added = lines.filter(matchesFilter);
@@ -865,6 +933,8 @@
   /** @param {any} snapshot */
   function resetLogs(snapshot) {
     state.logs = Array.isArray(snapshot?.lines) ? snapshot.lines.slice(-MAX_WEBVIEW_LINES) : [];
+    // 文件切换或截断时以新快照为准，暂停也不展示上一文件的旧行。
+    state.pausedLogs = state.paused ? state.logs.slice() : null;
     setLogFile(snapshot?.file);
     state.autoScroll = true;
     renderLogs(true);
@@ -910,6 +980,10 @@
     const badgeEl = refs["sb-ann-badge"];
     const linkEl = refs["sb-ann-link"];
     const latest = ann && ann.hasAnnouncement ? ann.latest : null;
+    const pref = state.annPreference;
+    // 只复用同一条可信公告的手动状态；离线缓存沿用原发布时间的默认值。
+    state.annCollapsed = pref && latest?.claimKey === pref.key ? pref.collapsed : Boolean(ann?.defaultCollapsed);
+    if (refs["sb-ann-toggle"]) setDisclosure(refs["sb-ann-toggle"], refs["sb-ann-body"], state.annCollapsed, T("ann.sectionTitle"));
     if (textEl) {
       if (!latest) {
         textEl.textContent = T("ann.empty");
@@ -990,6 +1064,10 @@
       }
       case "model":
         applyModel(msg.model);
+        break;
+      case "settings":
+        Object.assign(state.settings, msg.settings || {});
+        applyDesktopSettings();
         break;
       case "monitorSummary":
         applyMonitorSummary(msg.summary);

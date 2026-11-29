@@ -1,0 +1,166 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { AnnouncementStore } = require("../../shared/announcement-core");
+
+// 只实现本页用到的 DOM 操作；实际执行发布用脚本，不需要 Electron、浏览器或网络。
+class El {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {};
+    this.events = {}; this.className = ""; this.hidden = false; this.disabled = false;
+    this.classList = { toggle: (name, on) => {
+      const classes = new Set(this.className.split(" ").filter(Boolean));
+      if (on) classes.add(name); else classes.delete(name);
+      this.className = [...classes].join(" ");
+    } };
+  }
+  set textContent(value) { this.text = String(value); this.children = []; }
+  get textContent() { return (this.text || "") + this.children.map((c) => c.textContent).join(""); }
+  setAttribute(key, value) { this.attrs[key] = String(value); if (key === "id") this.id = value; }
+  getAttribute(key) { return this.attrs[key]; }
+  append(...els) {
+    for (let el of els) {
+      if (!(el instanceof El)) { const s = String(el); el = new El("text"); el.textContent = s; }
+      this.children.push(...(el.tag === "fragment" ? el.children : [el]));
+    }
+  }
+  addEventListener(type, cb) { this.events[type] = cb; }
+  click() { if (!this.disabled) this.events.click?.({ target: this }); }
+  focus() {}
+  get childElementCount() { return this.children.length; }
+  get lastElementChild() { return this.children.at(-1); }
+  querySelector(query) {
+    for (const el of this.children) {
+      if (query[0] === "#" ? el.id === query.slice(1) :
+        query[0] === "." ? el.className.split(" ").includes(query.slice(1)) : el.tag === query) return el;
+      const nested = el.querySelector(query); if (nested) return nested;
+    }
+    return null;
+  }
+}
+
+function mount(page, saved = null, host = "ide") {
+  const app = new El("main"); app.dataset.host = host;
+  const messages = [], window = new El("window");
+  const document = {
+    documentElement: new El("html"), getElementById: (id) => id === "app" ? app : app.querySelector("#" + id),
+    createElement: (tag) => new El(tag), createElementNS: (_, tag) => new El(tag),
+    createDocumentFragment: () => new El("fragment"), createTextNode: (s) => { const el = new El("text"); el.textContent = s; return el; },
+  };
+  const bridge = { postMessage: (m) => messages.push(m), getState: () => saved, setState: (s) => { saved = s; } };
+  const source = fs.readFileSync(path.join(__dirname, "../media", page + ".js"), "utf8");
+  vm.runInNewContext(source, { document, window, Node: El, Element: El, acquireVsCodeApi: () => bridge, setTimeout, clearTimeout });
+  return { app, messages, saved: () => saved, send: (data) => window.events.message({ data }), find: (s) => app.querySelector(s) };
+}
+
+const published = Date.UTC(2026, 10, 20);
+function announcement(ageMs, id = "first", trusted = true, publishedAtMs = published, offline = false) {
+  const store = new AnnouncementStore({ now: () => published + ageMs });
+  // 禁用认领存储读取，已检查时间故意设为「刚刚」，以暴露误用 lastCheckedAt 的行为。
+  store.isClaimed = () => false;
+  return store.buildViewModel({ cached: { trusted, claimKey: id, publishedAtMs }, lastCheckedAt: published + ageMs }, { offline });
+}
+const threeDays = 72 * 60 * 60 * 1000;
+
+test("公告折叠以可信发布时间严格超过 72h 为界，离线缓存规则相同", () => {
+  assert.equal(announcement(threeDays).defaultCollapsed, false);
+  assert.equal(announcement(threeDays + 1).defaultCollapsed, true);
+  assert.equal(announcement(threeDays + 1, "x", false).defaultCollapsed, false);
+  assert.equal(announcement(threeDays + 1, "x", true, 0).defaultCollapsed, false);
+  assert.equal(announcement(threeDays + 1, "x", true, published, true).defaultCollapsed, true);
+});
+
+for (const [page, toggle, update] of [["sidebar", "#sb-ann-toggle", "announcement"], ["monitor", "#ann-toggle", "announcementUpdate"]]) {
+  test(page + "：旧公告手动展开后跨刷新/语言/重建保留，切到另一条恢复独立默认值", () => {
+    let view = mount(page);
+    const old = announcement(threeDays + 1);
+    view.send({ type: "init", announcement: old });
+    const expanded = () => view.find(toggle).getAttribute("aria-expanded");
+    assert.equal(expanded(), "false");
+    view.find(toggle).click();
+    view.send({ type: update, announcement: old });
+    view.send({ type: "lang", lang: "ru" });
+    assert.equal(expanded(), "true");
+    view = mount(page, view.saved());
+    view.send({ type: "init", announcement: old });
+    assert.equal(expanded(), "true");
+    view.send({ type: update, announcement: announcement(threeDays + 1, "other") });
+    assert.equal(expanded(), "false");
+    view.send({ type: update, announcement: announcement(threeDays - 1, "fresh") });
+    assert.equal(expanded(), "true");
+  });
+}
+
+test("桌面完整监控继续只按既有手动偏好折叠，不采用 IDE 的历史公告规则", () => {
+  const view = mount("monitor", { annCollapsed: false }, "desktop");
+  view.send({ type: "init", announcement: announcement(threeDays + 1) });
+  assert.equal(view.find("#ann-toggle").getAttribute("aria-expanded"), "true");
+});
+
+test("侧栏：公告在摘要上方，八个按钮后才是日志；折叠不生成日志 DOM，展开可读新行", () => {
+  const view = mount("sidebar");
+  view.send({ type: "init" });
+  const cards = view.find(".sb-scroll").children;
+  assert.equal(cards[0], view.find("#sb-ann-card"));
+  assert.equal(cards[1], view.find(".mon-sb-card"));
+  assert.equal(cards.at(-2), view.find(".actions"));
+  assert.equal(cards.at(-2).children.length, 8);
+  assert.equal(cards.at(-1), view.find(".logs-card"));
+  const toggle = view.find("#log-toggle"), list = view.find("#logs-list");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  const line = { id: 1, ts: "10:30", level: "info", text: "offline sample" };
+  view.send({ type: "logsAppend", lines: [line] });
+  assert.equal(list.childElementCount, 0);
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.match(list.textContent, /offline sample/);
+  assert.equal(view.find("#logs-body").hidden, false);
+  toggle.click();
+  assert.equal(view.find("#logs-body").hidden, true);
+  view.find(".logs-card").querySelector(".mini").click();
+  assert.equal(view.messages.at(-1).action, "openLogWindow");
+});
+
+test("日志：暂停状态下跨折叠、筛选、语言切换保持快照；继续时补齐增量", () => {
+  const view = mount("sidebar");
+  const line = (id, level) => ({ id, ts: "", level, text: "sample-" + id });
+  view.send({ type: "init", logs: { lines: [line(1, "info"), line(2, "error")] } });
+  view.find("#log-toggle").click();
+  view.find("#log-pause").click();
+  const level = view.find("#log-level"); level.value = "error"; level.events.change();
+  view.find("#log-toggle").click();
+  view.send({ type: "logsAppend", lines: [line(3, "error")] });
+  view.send({ type: "lang", lang: "ru" });
+  view.find("#log-toggle").click();
+  const list = view.find("#logs-list");
+  assert.match(list.textContent, /sample-2/);
+  assert.doesNotMatch(list.textContent, /sample-[13]/);
+  view.find("#log-pause").click();
+  assert.match(list.textContent, /sample-3/);
+  assert.doesNotMatch(list.textContent, /sample-1/);
+});
+
+test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译启动保留为独立操作", () => {
+  const view = mount("sidebar");
+  view.send({ type: "init", settings: { desktopClientInstalled: false, desktopMonitorState: "noClient" } });
+  const main = view.find("#desktop-monitor-btn"), translation = view.find("#i18n-launch-btn");
+  assert.equal(main.textContent, "client.hubDetect");
+  assert.equal(translation.disabled, true);
+  for (const [state, key] of Object.entries({ checking: "Detect", missing: "Install", missingUnverified: "Install", incomplete: "Repair", partialUnverified: "Repair", disabled: "Inspect", ready: "Open", copied: "Inspect", conflict: "Inspect", unknown: "Inspect" })) {
+    view.send({ type: "settings", settings: { desktopMonitorState: state, desktopClientInstalled: true, desktopMonitorRevision: 3 } });
+    assert.equal(view.find("#desktop-monitor-btn"), main);
+    assert.equal(main.textContent, "client.hub" + key);
+    assert.ok(require("../media/i18n").MESSAGES[view.find("#desktop-monitor-hint").textContent]);
+    assert.equal(main.disabled, state === "checking");
+  }
+  main.click(); assert.equal(view.messages.at(-1).action, "desktopMonitorAction");
+  assert.equal(view.messages.at(-1).shown, "unknown"); assert.equal(view.messages.at(-1).targetRevision, 3);
+  translation.click(); assert.equal(view.messages.at(-1).action, "launchDesktopI18n");
+  view.send({ type: "settings", settings: { desktopTranslationAvailable: false } });
+  assert.equal(translation.disabled, true);
+  assert.equal(translation.title, "client.hubTranslationDefaultOnly");
+});

@@ -572,6 +572,9 @@ class AnnouncementStore {
       source: SOURCE_ID,
       apiUrl: RESETS_API_URL,
       hasAnnouncement: Boolean(cached && cached.trusted),
+      // 历史公告仅默认收起；用可信发布时间而非检查时间，也不读取或修改动效游标。
+      defaultCollapsed: Boolean(cached?.trusted && Number.isFinite(cached.publishedAtMs) &&
+        cached.publishedAtMs > 0 && this.now() - cached.publishedAtMs > 72 * 60 * 60 * 1000),
       offline,
       lastError: state.lastError || "",
       lastCheckedAt: state.lastCheckedAt || 0,

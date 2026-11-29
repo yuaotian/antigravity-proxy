@@ -37,7 +37,8 @@ const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch } = require("./lib/clientPatch");
 const { prepareAgyLaunch, openAgyTerminal } = require("./lib/agyTerminal");
-const { detectDesktopPlugin, installDesktopPlugin } = require("./lib/desktopPluginDeploy");
+const { detectDesktopPlugin } = require("./lib/desktopPluginDeploy");
+const { createDesktopHub } = require("./lib/desktopHub");
 const { launchClient, userDataDir: desktopUserDataDir } = require("./lib/desktopLauncher");
 const { createI18nHost } = require("./lib/desktopI18nHost");
 const { previewShortcuts, enableShortcuts, restoreShortcuts } = require("./lib/desktopShortcutManager");
@@ -440,67 +441,12 @@ function activate(context) {
     }
   };
 
-  // ---- N-01：桌面客户端已安装但缺少桌面 MCP 插件时，用户确认后补齐（只补缺、不覆盖，不结束进程） ----
-  const PLUGIN_NEVER_ASK_KEY = "antigravityProxy.client.pluginNeverAsk";
-  let pluginChecking = false;
-  /** 本会话已提示过或已确认安装：避免每 10 分钟重复提示，也避免反复启动 agy 查询 */
-  let pluginSettled = false;
-  /** 桌面插件包来自 VSIX 载荷（由 build.ps1 装配为 payload/desktop-plugin） */
+  // 桌面监控插件与原生补丁分别检测，UI 和安装提示使用同一份插件状态。
   const desktopPluginSrc = () => vscode.Uri.joinPath(context.extensionUri, "payload", "desktop-plugin").fsPath;
-
-  /**
-   * 检测桌面客户端是否缺少桌面 MCP 插件，缺失时弹窗确认后安装。
-   * manual=true：命令触发，总是给出结果反馈；manual=false：启动/定时触发，尊重设置与“不再提示”，每个会话最多提示一次。
-   * @param {boolean} [manual]
-   */
-  const runDesktopPluginCheck = async (manual = false) => {
-    if (pluginChecking) return;
-    if (!manual) {
-      if (pluginSettled) return;
-      if (!vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) return;
-      if (context.globalState.get(PLUGIN_NEVER_ASK_KEY)) return;
-    }
-    pluginChecking = true;
-    try {
-      if (findClientDirs({ ideInstallDir: info.installDir }).length === 0) {
-        if (manual) void vscode.window.showInformationMessage(tr("client.notFound"));
-        return;
-      }
-      const state = await detectDesktopPlugin();
-      if (state.installed) {
-        pluginSettled = true;
-        if (manual) void vscode.window.showInformationMessage(tr("client.pluginInstalled"));
-        return;
-      }
-      if (!manual) pluginSettled = true;
-      log("warn", "桌面客户端未安装桌面 MCP 插件，等待用户确认安装");
-      const pick = await vscode.window.showWarningMessage(
-        tr("client.pluginMissing"),
-        tr("client.installPlugin"),
-        tr("common.later"),
-        tr("client.neverAsk"),
-      );
-      if (pick === tr("client.neverAsk")) {
-        await context.globalState.update(PLUGIN_NEVER_ASK_KEY, true);
-        return;
-      }
-      if (pick !== tr("client.installPlugin")) return;
-      const r = await installDesktopPlugin({ srcDir: desktopPluginSrc() });
-      if (r.ok) {
-        pluginSettled = true;
-        log("info", `桌面 MCP 插件已安装（${r.method}）`);
-        void vscode.window.showInformationMessage(tr("client.pluginDeployed", { method: r.method }));
-      } else {
-        const detail = r.error ? `（${r.error}）` : "";
-        log("warn", `桌面 MCP 插件安装失败：${r.reason}${detail}`);
-        void vscode.window.showErrorMessage(r.reason === "noSource" ? tr("client.pluginNoSource") : tr("client.pluginFailed", { error: r.error || r.reason }));
-      }
-    } catch (e) {
-      log("warn", `桌面 MCP 插件检测失败：${/** @type {Error} */ (e).message || String(e)}`);
-    } finally {
-      pluginChecking = false;
-    }
-  };
+  const desktopHub = createDesktopHub({
+    vscode, context, ideInstallDir: info.installDir, srcDir: desktopPluginSrc(), t: tr, log,
+    publish: (settings) => sidebar?.post({ type: "settings", settings }),
+  });
 
   // ---- 桌面界面翻译（中/俄）：带调试端口启动桌面客户端，守护经 CDP 注入词典翻译（不改 app.asar、不结束进程） ----
   const I18N_LANG_KEY = "antigravityProxy.client.i18nLang";
@@ -676,6 +622,8 @@ function activate(context) {
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
   const sidebarActions = {
     openMonitor: () => openMonitor(),
+    desktopMonitorAction: (/** @type {string} */ shown, /** @type {number} */ targetRevision) => desktopHub.action(shown, targetRevision),
+    refreshDesktopMonitor: () => desktopHub.refresh(),
     launchDesktopI18n: () => launchDesktopI18n(),
     enableDesktopShortcuts,
     openSettings,
@@ -706,7 +654,7 @@ function activate(context) {
       egressIntervalSeconds: Number(cfg.get("egress.refreshIntervalSeconds", 1800)),
       statusProbeSeconds: Number(cfg.get("statusBar.probeIntervalSeconds", 60)),
       monitorPollSeconds: Number(cfg.get("monitor.pollIntervalSeconds", 5)),
-      desktopClientInstalled: findClientDirs({ ideInstallDir: info.installDir }).length > 0,
+      ...desktopHub.settings(),
       announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
       languagePref: cfg.get("language", "auto"),
@@ -766,7 +714,7 @@ function activate(context) {
     vscode.commands.registerCommand(`${CONFIG_SECTION}.applyUpdate`, () => updater.downloadAndInstall()),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.switchLanguage`, pickLanguage),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.setupAcp`, setupAcp),
-    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => runDesktopPluginCheck(true))),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => desktopHub.check(true))),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.openAgyTerminal`, openAgy),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.launchDesktopI18n`, () => launchDesktopI18n(undefined, true)),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.stopDesktopI18n`, stopDesktopI18n),
@@ -905,8 +853,10 @@ function activate(context) {
 
   // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
-  const clientPatchStartup = setTimeout(() => void runClientPatchCheck().then(() => runDesktopPluginCheck()), 6000);
-  const clientPatchTimer = setInterval(() => void runClientPatchCheck().then(() => runDesktopPluginCheck()), 10 * 60 * 1000);
+  // 旧补丁的非模态通知可能一直未回答，监控检测不应排队等待该选择。
+  const checkDesktop = () => { void runClientPatchCheck(); void desktopHub.check(); };
+  const clientPatchStartup = setTimeout(checkDesktop, 6000);
+  const clientPatchTimer = setInterval(checkDesktop, 10 * 60 * 1000);
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
   context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });
 
