@@ -265,6 +265,75 @@ std::wstring FindAppInRegistry(HKEY hRootKey, const wchar_t* subKey) {
     return result;
 }
 
+// 在卸载项里找 agy.exe 所在目录。WinGet 安装的 CLI 落在 Packages\<hash>\ 下，
+// 该目录已记录在 InstallLocation，但上面的 FindAppInRegistry 只认
+// Antigravity.exe / Antigravity IDE.exe，匹配不到，需要单独查 agy.exe。
+std::wstring FindCliInRegistry(HKEY hRootKey, const wchar_t* subKey) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(hRootKey, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return L"";
+    }
+
+    wchar_t keyName[256];
+    DWORD index = 0;
+    DWORD keyNameLen = 256;
+    std::wstring result;
+
+    while (RegEnumKeyExW(hKey, index++, keyName, &keyNameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+        HKEY hItem = nullptr;
+        if (RegOpenKeyExW(hKey, keyName, 0, KEY_READ, &hItem) == ERROR_SUCCESS) {
+            wchar_t displayName[256] = {0};
+            DWORD size = sizeof(displayName);
+            RegQueryValueExW(hItem, L"DisplayName", nullptr, nullptr, reinterpret_cast<LPBYTE>(displayName), &size);
+
+            if (wcsstr(displayName, L"Antigravity") != nullptr) {
+                wchar_t installLoc[MAX_PATH] = {0};
+                DWORD locSize = sizeof(installLoc);
+                if (RegQueryValueExW(hItem, L"InstallLocation", nullptr, nullptr, reinterpret_cast<LPBYTE>(installLoc), &locSize) == ERROR_SUCCESS) {
+                    std::wstring candidate = Trim(installLoc);
+                    // 有的安装器把 agy.exe 放在 InstallLocation 的一级子目录里
+                    std::vector<std::wstring> dirs = { candidate };
+                    if (!candidate.empty()) {
+                        WIN32_FIND_DATAW fd{};
+                        HANDLE hFind = FindFirstFileW(JoinPath(candidate, L"*").c_str(), &fd);
+                        if (hFind != INVALID_HANDLE_VALUE) {
+                            do {
+                                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') {
+                                    dirs.push_back(JoinPath(candidate, fd.cFileName));
+                                }
+                            } while (FindNextFileW(hFind, &fd));
+                            FindClose(hFind);
+                        }
+                    }
+                    for (const auto& dir : dirs) {
+                        if (dir.empty()) continue;
+                        if (FileExists(JoinPath(dir, L"agy.exe"))) {
+                            result = dir;
+                            RegCloseKey(hItem);
+                            break;
+                        }
+                    }
+                    if (!result.empty()) break;
+                }
+            }
+            RegCloseKey(hItem);
+        }
+        keyNameLen = 256;
+    }
+
+    RegCloseKey(hKey);
+    return result;
+}
+
+// 按 HKCU → HKLM → WOW6432Node 的顺序找 agy.exe 所在目录
+std::wstring DetectCliDirFromRegistry() {
+    std::wstring dir = FindCliInRegistry(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    if (!dir.empty()) return dir;
+    dir = FindCliInRegistry(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    if (!dir.empty()) return dir;
+    return FindCliInRegistry(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+}
+
 // 自动探测 Antigravity.exe / Antigravity IDE.exe 主程序目录
 std::wstring DetectAntigravityDir(const std::wstring& rootDir, AppLang lang) {
     std::wstring configFile = JoinPath(rootDir, L"app_path.txt");
@@ -353,9 +422,11 @@ void TrySyncCliPatch(const std::wstring& exeDir, const std::wstring& appDir) {
     // 检查常见 CLI 目录（注意：不可与 IDE 的 version.dll 同目录混装，仅当 agy.exe 在独立 bin 目录时同步）
     std::vector<std::wstring> cliTargets = {
         JoinPath(appDir, L"resources\\app\\extensions\\antigravity\\bin"),
-        JoinPath(GetEnvVar(L"LOCALAPPDATA"), L"Programs\\Antigravity CLI")
+        JoinPath(GetEnvVar(L"LOCALAPPDATA"), L"Programs\\Antigravity CLI"),
+        DetectCliDirFromRegistry()
     };
     for (const auto& target : cliTargets) {
+        if (target.empty()) continue;
         if (FileExists(JoinPath(target, L"agy.exe")) && FindAppExe(target).empty()) {
             SyncDirectoryFiles(cliSrc, target);
         }
