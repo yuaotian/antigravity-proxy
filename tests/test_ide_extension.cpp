@@ -52,23 +52,31 @@ int main() {
     assert(basic.find(L"-InjectedProxy") == std::wstring::npos);
     assert(basic.size() > 13 && basic.substr(basic.size() - 13) == L"'Press Enter'");
 
-    // 脚本地址按顺序尝试：直连 GitHub 必须在镜像之前，且两个地址都要出现在命令里
+    // 脚本地址按顺序尝试：直连 GitHub 必须在镜像之前；镜像内 gh-proxy 先于 wget.la
+    // （wget.la 会改写脚本内的下载地址，锁死到单一镜像，只作最后兜底）
     const auto urls = OnlineScriptUrls();
-    assert(urls.size() >= 2);
+    assert(urls.size() == 3);
     const std::wstring direct = urls[0];
     assert(direct.find(L"https://raw.githubusercontent.com/") == 0);
+    assert(direct.find(L"gh-proxy.com") == std::wstring::npos);
     assert(direct.find(L"wget.la") == std::wstring::npos);
-    assert(urls[1].find(L"https://wget.la/") == 0);
-    // 命令里直连地址出现的位置必须早于镜像地址（foreach 顺序 = 尝试顺序）
-    const size_t posDirect = basic.find(QuotePsSingle(direct));
-    const size_t posMirror = basic.find(QuotePsSingle(urls[1]));
-    assert(posDirect != std::wstring::npos && posMirror != std::wstring::npos);
-    assert(posDirect < posMirror);
+    assert(urls[1].find(L"https://gh-proxy.com/") == 0);
+    assert(urls[2].find(L"https://wget.la/") == 0);
+    // 命令里三者的出现位置必须严格递增（foreach 顺序 = 尝试顺序）
+    const size_t posDirect = basic.find(QuotePsSingle(urls[0]));
+    const size_t posGhProxy = basic.find(QuotePsSingle(urls[1]));
+    const size_t posWget = basic.find(QuotePsSingle(urls[2]));
+    assert(posDirect != std::wstring::npos);
+    assert(posGhProxy != std::wstring::npos);
+    assert(posWget != std::wstring::npos);
+    assert(posDirect < posGhProxy && posGhProxy < posWget);
     // 任一地址失败都不应中断整体流程：需要逐个 try/catch 与最后的取脚本判定
     assert(basic.find(L"foreach ($u in @(") != std::wstring::npos);
     assert(basic.find(L"if (-not $ps1Text)") != std::wstring::npos);
     // 变量名不能是 $script（PowerShell 保留自动变量，赋值无效会导致命令报错）
     assert(basic.find(L"$script=") == std::wstring::npos);
+    // 镜像可能返回 200 + HTML 错误页而 DownloadString 不报错：必须校验内容确实是安装脚本
+    assert(basic.find(L"$t.Contains('Invoke-OnlineInstall')") != std::wstring::npos);
 
     const std::wstring custom = BuildOnlineInstallCommand(L"D:\\IDE", L"D:\\ext dir", L"D:\\ud", L"socks5://127.0.0.1:7890", L"x");
     assert(custom.find(L" -ExtensionsDir 'D:\\ext dir' -UserDataDir 'D:\\ud' -InjectedProxy 'socks5://127.0.0.1:7890' ") !=

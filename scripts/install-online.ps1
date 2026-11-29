@@ -4,9 +4,9 @@
     校验后解压到本机母本目录，再调用包内 doctor.ps1 完成部署。
 
 .DESCRIPTION
-    一行命令（在 PowerShell 中粘贴执行，直连 GitHub 优先，失败回退 wget.la 镜像）：
+    一行命令（在 PowerShell 中粘贴执行，直连 GitHub 优先，失败依次回退 gh-proxy.com、wget.la 镜像）：
 
-      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s))
+      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s))
 
     需要传参时把参数加在末尾，例如 ... Create($s)) -Product ide -Version 2.5
 

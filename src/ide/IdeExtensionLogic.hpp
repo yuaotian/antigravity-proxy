@@ -101,12 +101,16 @@ inline bool ExtensionsJsonHasId(std::string json, std::string id) {
     return lower(json).find("\"" + lower(id) + "\"") != std::string::npos;
 }
 
-// 在线安装脚本地址，按顺序尝试：直连 GitHub 优先，失败再退镜像。
-// 直连可用时用户完全绕开第三方镜像（镜像方能拿到脚本即可执行任意代码）；
-// 镜像只作为国内直连不通时的兜底。
+// 在线安装脚本地址，按顺序尝试：直连 GitHub 优先，失败再依次退镜像。
+// 直连可用时用户完全绕开第三方镜像（镜像方能拿到脚本即可执行任意代码）。
+// 镜像排序依据实测（2026-11-29）：
+//   gh-proxy.com 返回内容与直连字节完全一致，响应也最快，放在 wget.la 之前；
+//   wget.la 会把脚本内 4 处下载地址改写为带自己前缀的版本（锁死到单一镜像，
+//   使脚本自身的多源回退失效），只作为最后的兜底。
 inline std::vector<std::wstring> OnlineScriptUrls() {
     return {
         L"https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
+        L"https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
         L"https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
     };
 }
@@ -124,7 +128,7 @@ inline std::wstring QuotePsSingle(const std::wstring& s) {
 }
 
 // 只装插件的在线安装命令（PowerShell 5.1 起可用，在可见终端中执行）：
-// 依次尝试每个脚本地址（直连 GitHub 优先，失败退镜像），取到脚本后以脚本块调用 -ExtensionOnly；
+// 依次尝试每个脚本地址（直连 GitHub 优先，失败再退镜像），取到脚本后以脚本块调用 -ExtensionOnly；
 // extensionsDir / userDataDir 非空时透传，装到当前 IDE 实例实际使用的位置；
 // injectedProxy 非空表示窗口进程已注入代理补丁（DLL 已确认 config.json 中的代理可连），脚本据此把“经该代理直连 GitHub”排在最前。
 // 全程只用单引号，外层可直接放进 -Command "..."；try/catch 保证出错时窗口仍停留在 closePrompt，便于用户看到原因
@@ -136,15 +140,18 @@ inline std::wstring BuildOnlineInstallCommand(const std::wstring& installDir, co
     if (!userDataDir.empty()) callArgs += L" -UserDataDir " + QuotePsSingle(userDataDir);
     if (!injectedProxy.empty()) callArgs += L" -InjectedProxy " + QuotePsSingle(injectedProxy);
 
-    // 逐个地址尝试：任一成功即跳出。变量名不能叫 $script（PowerShell 的保留自动变量，赋值无效）
+    // 逐个地址尝试：任一成功即跳出。变量名不能叫 $script（PowerShell 的保留自动变量，赋值无效）。
+    // 镜像出错时可能返回 200 + HTML 错误页，DownloadString 不会报错；先看内容是否包含脚本标志，
+    // 否则会把 HTML 当脚本执行并抛出难以理解的语法错误（实测 wget.la 不可用时会这样）。
     std::wstring cmd = L"try { [Net.ServicePointManager]::SecurityProtocol=3072; $ps1Text=$null; foreach ($u in @(";
     const auto urls = OnlineScriptUrls();
     for (size_t i = 0; i < urls.size(); ++i) {
         if (i > 0) cmd += L",";
         cmd += QuotePsSingle(urls[i]);
     }
-    cmd += L")) { try { $ps1Text=(New-Object Net.WebClient).DownloadString($u); break } catch { } }; "
-           L"if (-not $ps1Text) { throw " + QuotePsSingle(L"无法下载在线安装脚本（直连与镜像均失败）") + L" }; "
+    cmd += L")) { try { $t=(New-Object Net.WebClient).DownloadString($u); "
+           L"if ($t -and $t.Contains('Invoke-OnlineInstall')) { $ps1Text=$t; break } } catch { } }; "
+           L"if (-not $ps1Text) { throw " + QuotePsSingle(L"无法下载在线安装脚本（直连与镜像均失败，或返回内容不是安装脚本）") + L" }; "
            L"& ([scriptblock]::Create($ps1Text))" + callArgs +
            L" } catch { Write-Host $_ -ForegroundColor Red }; Read-Host " + QuotePsSingle(closePrompt);
     return cmd;

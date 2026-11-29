@@ -362,7 +362,7 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
     switch (lang) {
     case UiLang::Zh:
         return L"将打开一个 PowerShell 窗口，在线安装 Antigravity Proxy 配套插件：\n\n"
-               L"• 安装脚本直连 GitHub 获取，失败时回退 wget.la 镜像；插件安装包从 GitHub Release 下载，并做 SHA256 校验\n" +
+               L"• 安装脚本直连 GitHub 获取，失败时依次回退 gh-proxy.com、wget.la 镜像；插件安装包从 GitHub Release 下载，并做 SHA256 校验\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• config.json 中的代理当前无法连接：下载依次尝试本机代理、镜像、直连（每个最多 3 次，单次超时 60 秒）\n")
                     : L"• 下载与 IDE 一样经代理 " + proxyAddr + L"，失败时改走镜像（每个最多 3 次，单次超时 60 秒）\n") +

@@ -243,7 +243,7 @@ Antigravity agent 链路的独立门是 `POST https://daily-cloudcode-pa.googlea
   调用 `bin\antigravity-ide.cmd --install-extension <vsix> --force`（透传 `--extensions-dir` / `--user-data-dir`，
   无窗口，清理 `ELECTRON_*` / `VSCODE_*` / `CHROME_CRASHPAD_*`，超时 180 秒），失败时提示手动安装方法。
 - 只装了 DLL（同目录无 VSIX）：点击通知后弹确认框，**完整展示将执行的命令**；同意后打开可见的 Windows PowerShell 5.1 窗口，执行
-  `install-online.ps1 -ExtensionOnly`（与 README 一键命令同源；脚本地址直连 GitHub 优先、失败回退 wget.la 镜像，避免默认就把第三方镜像当作信任起点；只装插件，不动 DLL 与配置；透传扩展目录与用户数据目录）。
+  `install-online.ps1 -ExtensionOnly`（与 README 一键命令同源；脚本地址直连 GitHub 优先、失败依次回退 gh-proxy.com 与 wget.la 镜像，避免默认就把第三方镜像当作信任起点；只装插件，不动 DLL 与配置；透传扩展目录与用户数据目录）。
   命令全程只用单引号（`IdeExtensionLogic.hpp` 的 `BuildOnlineInstallCommand`），包在 `try/catch` 里，结尾 `Read-Host` 等待回车，
   出错时窗口不会一闪而过。
 - 在线安装前先用 `Hooks::IsProxyReachable()` 检测 `config.json` 中的代理能否建立 TCP 连接：
