@@ -9,6 +9,8 @@
 //   实测运行中的 IDE 会自动加载新安装的插件，无需重启；插件随即接管首次引导（检测/扫描代理）；
 // - 只装了 DLL（同目录无 VSIX）：点击通知后弹确认框展示将执行的完整命令，用户同意后在可见的 PowerShell 窗口中运行
 //   在线安装脚本 install-online.ps1 -ExtensionOnly（只装插件，不动 DLL 与配置；系统自带的 Windows PowerShell 5.1 即可）。
+//   脚本地址直连 GitHub 优先、失败回退 wget.la 镜像（见 IdeExtensionLogic.hpp 的 OnlineScriptUrls），
+//   避免默认就把第三方镜像当作信任起点。
 //   下载优先级：config.json 中的代理（可连时注入本 DLL）→ 镜像 → 直连；代理不可连时脚本自行尝试本机代理 → 镜像 → 直连。
 
 #include "ide/IdeExtensionPrompt.hpp"
@@ -360,7 +362,7 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
     switch (lang) {
     case UiLang::Zh:
         return L"将打开一个 PowerShell 窗口，在线安装 Antigravity Proxy 配套插件：\n\n"
-               L"• 安装脚本经 wget.la 镜像获取；插件安装包从 GitHub Release 下载，并做 SHA256 校验\n" +
+               L"• 安装脚本直连 GitHub 获取，失败时回退 wget.la 镜像；插件安装包从 GitHub Release 下载，并做 SHA256 校验\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• config.json 中的代理当前无法连接：下载依次尝试本机代理、镜像、直连（每个最多 3 次，单次超时 60 秒）\n")
                     : L"• 下载与 IDE 一样经代理 " + proxyAddr + L"，失败时改走镜像（每个最多 3 次，单次超时 60 秒）\n") +
@@ -369,7 +371,7 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
                L"将执行的命令：\n" + command + L"\n\n是否继续？（选择「否」后本版本不再提示）";
     case UiLang::Ru:
         return L"Откроется окно PowerShell для онлайн-установки расширения Antigravity Proxy:\n\n"
-               L"• скрипт установки загружается через зеркало wget.la; пакет расширения — из GitHub Release с проверкой SHA256\n" +
+               L"• скрипт установки загружается напрямую с GitHub, при сбое — через зеркало wget.la; пакет расширения — из GitHub Release с проверкой SHA256\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• прокси из config.json сейчас недоступен: по очереди пробуются локальный прокси, зеркала, прямое подключение "
                                    L"(до 3 попыток, тайм-аут 60 с)\n")
@@ -380,8 +382,8 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
                L"\n\nПродолжить? (Если выбрать «Нет», для этой версии вопрос больше не появится.)";
     default:
         return L"A PowerShell window will open to install the Antigravity Proxy companion extension online:\n\n"
-               L"• The install script is fetched via the wget.la mirror; the extension package is downloaded from GitHub Release "
-               L"and verified with SHA256\n" +
+               L"• The install script is fetched from GitHub directly, falling back to the wget.la mirror; the extension package is "
+               L"downloaded from GitHub Release and verified with SHA256\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• The proxy in config.json is not reachable right now: tries a local proxy, then mirrors, then a direct "
                                    L"connection (up to 3 attempts each, 60 s timeout)\n")

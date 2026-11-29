@@ -110,12 +110,14 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 在 PowerShell 中粘贴执行：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & ([scriptblock]::Create($s))
 ```
+
+脚本优先从 GitHub 直连获取，失败时自动回退到镜像。
 
 脚本会自动检测已安装的产品，下载对应版本并做 SHA256 校验，部署补丁和 `config.json`，Antigravity IDE 会同时安装配套插件。已有的 `config.json` 不会被覆盖。下载顺序：本机代理（环境变量或系统代理，端口可连才用）→ 镜像 → 直连 GitHub，每个下载源最多重试 3 次。
 
-需要指定参数时加在命令末尾，例如 `... install-online.ps1'))) -Product ide`：
+需要指定参数时加在命令末尾，例如 `... Create($s)) -Product ide`：
 
 | 参数 | 说明 |
 |:--|:--|
@@ -203,10 +205,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 （版本号按当前 Release 替换；也可以从 GitHub Releases 下载后把路径换成实际 VSIX。）
 
-**仍然失败：在线脚本（只装插件，中文可走 wget.la 镜像）**：
+**仍然失败：在线脚本（只装插件，直连优先、失败回退镜像）**：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
 ```
 
 | 状态栏 | 含义 |

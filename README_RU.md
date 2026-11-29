@@ -108,12 +108,14 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 Вставьте в PowerShell и выполните:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; if(-not $s){throw 'Не удалось загрузить скрипт установки (прямое подключение и зеркало недоступны)'}; & ([scriptblock]::Create($s))
 ```
+
+Скрипт сначала загружается напрямую с GitHub и при неудаче переключается на зеркало.
 
 Скрипт сам определит установленные продукты, скачает нужную версию с проверкой SHA256, развернёт патч и `config.json`, а для Antigravity IDE заодно установит расширение. Существующий `config.json` не перезаписывается. Порядок загрузки: локальный прокси (переменная окружения или системный прокси, только если порт доступен) → зеркала → напрямую GitHub, до 3 попыток на каждый источник.
 
-Параметры добавляйте в конец команды, например `... install-online.ps1'))) -Product ide`:
+Параметры добавляйте в конец команды, например `... Create($s)) -Product ide`:
 
 | Параметр | Описание |
 |:--|:--|
@@ -196,10 +198,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 (замените версию на актуальную; можно также скачать VSIX из GitHub Releases и указать его путь.)
 
-**Если всё ещё не работает: онлайн-скрипт (только расширение, напрямую GitHub):**
+**Если всё ещё не работает: онлайн-скрипт (только расширение, сначала напрямую GitHub, при сбое — зеркало):**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
 ```
 
 | Строка состояния | Значение |
