@@ -144,11 +144,12 @@
     return s;
   }
 
-  /** 由语言设置得到页面语言（zh / ru / en；其它一律 en） */
+  /** 由语言设置得到页面语言（zh / ru / en；读不到或识别不了的语言一律回落中文，与插件宿主的 resolveLang 口径一致） */
   function resolveLang(value) {
     const v = String(value || "").toLowerCase();
-    if (v.startsWith("zh")) return "zh";
-    return v.startsWith("ru") ? "ru" : "en";
+    if (v.startsWith("ru")) return "ru";
+    if (v.startsWith("en")) return "en";
+    return "zh";
   }
 
   function fieldName(kind, id, lang) {

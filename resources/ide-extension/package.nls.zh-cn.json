@@ -25,7 +25,7 @@
   "view.statusTitle": "代理状态与快捷操作",
   "view.logsContainerTitle": "Antigravity 代理日志",
   "view.logsTitle": "代理日志",
-  "config.language": "插件界面语言；auto 表示跟随 IDE 显示语言；默认英文。",
+  "config.language": "插件界面语言；auto 表示跟随 IDE 显示语言，识别不了时使用简体中文；默认 auto。",
   "config.language.auto": "跟随 IDE 显示语言",
   "config.autoRestore": "IDE 自动更新清除 `version.dll` / `config.json` 后，启动时自动从插件内置副本恢复（`config.json` 优先恢复为你上次的配置）。恢复后需重启 IDE 生效。",
   "config.acpDetect": "启动时检测其它编辑器（JetBrains / Zed / ACP Registry）正在使用、但未经过代理的 Antigravity ACP Agent，并提示一键配置（每个插件版本最多提示一次）。",

@@ -8,7 +8,7 @@
     "Delete": "删除", "Rename": "重命名", "Copy": "复制", "Open": "打开",
     "Retry": "重试", "Loading...": "加载中...", "Loading…": "加载中…", "Sign in": "登录",
     "Sign out": "退出登录", "Continue": "继续", "Back": "返回", "Next": "下一步",
-    "Done": "完成", "Help": "帮助", "Learn more": "了解更多", "Model": "模型",
+    "Done": "完成", "Help": "帮助", "Learn more": "了解更多", "Learn more.": "了解更多。", "Auto": "自动", "Model": "模型",
     "Send": "发送", "Stop": "停止", "Accept": "接受", "Reject": "拒绝",
     "Allow": "允许", "Deny": "拒绝", "Edit": "编辑", "Refresh": "刷新",
     "Enable": "启用", "Disable": "禁用", "Enabled": "已启用", "Disabled": "已禁用",

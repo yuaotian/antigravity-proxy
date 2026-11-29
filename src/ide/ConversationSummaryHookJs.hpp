@@ -21,7 +21,9 @@ inline const char* HookScript() {
     return R"AGPJS(// 会话摘要位 · IDE 主进程钩子（antigravity-proxy 的 version.dll 生成，勿手改）
 // 作用：Agent 聊天页（http://127.0.0.1:<端口>/…?extensionView=true）加载完成后，
 //       读取配套插件写在 ~/.gemini/antigravity-proxy/summary-bridge/ 的登记文件，把其中的摘要脚本注入页面。
-// 约束：只读登记文件与插件目录里的两个脚本；不联网；任何异常都吞掉，绝不影响 IDE 启动。
+//       另：设置页（/settings-standalone）加载后，按 ~/.gemini/antigravity-proxy/i18n-pref.json 的语言注入界面翻译（zh-cn / ru；off 时还原英文），
+//       翻译引擎与词典路径取自插件常驻登记 client-hook.json；只翻译设置页，聊天页不翻译。
+// 约束：只读登记文件、语言偏好与插件目录里的固定文件名脚本（摘要两个，翻译引擎与词典）；不联网；任何异常都吞掉，绝不影响 IDE 启动。
 "use strict";
 (function () {
   let electron = null;
@@ -39,6 +41,13 @@ inline const char* HookScript() {
   const PAGE_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/[^#]*[?&]extensionView=true(?:[&#]|$)/;
   const SCRIPT_NAMES = ["summary-core.js", "summary-page.js"];
   const MAX_SCRIPT = 1024 * 1024;
+  // 设置页翻译：设置页（路由 /settings-standalone）与聊天页同属本机 hub 页面；翻译只注入设置页，聊天正文里相同的短词不会被改
+  const SETTINGS_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/settings-standalone(?:[\/?#]|$)/;
+  const ROOT = path.join(os.homedir(), ".gemini", "antigravity-proxy");
+  const REG = path.join(ROOT, "client-hook.json");
+  const PREF = path.join(ROOT, "i18n-pref.json");
+  const LANGS = ["zh-cn", "ru"];
+  const STOP_I18N = "(function(){try{var e=globalThis.__AGP_I18N_ENGINE__;if(e)e.stopActive(true)}catch(x){}})();";
 
   function log(msg) {
     try {
@@ -96,6 +105,52 @@ inline const char* HookScript() {
 
   const DESTROY = "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
 
+  function readJson(file) {
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > MAX_SCRIPT) return null;
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch { return null; }
+  }
+
+  /** 只接受插件目录内、文件名在白名单里的绝对路径（与桌面客户端钩子同一规则） */
+  function trusted(p, names) {
+    return typeof p === "string" && path.isAbsolute(p) && /antigravity-proxy/i.test(p) && names.includes(path.basename(p).toLowerCase());
+  }
+
+  /** 读脚本文本，按 mtime + 大小缓存 */
+  const textCache = new Map();
+  function readText(file) {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > MAX_SCRIPT) throw new Error("脚本过大或不是文件");
+    const hit = textCache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.text;
+    const text = fs.readFileSync(file, "utf8");
+    textCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, text });
+    return text;
+  }
+
+  /** 界面翻译语言：只认 zh-cn / ru，其余（含文件缺失）一律视为 off */
+  function readLang() {
+    const j = readJson(PREF);
+    const l = String((j && j.lang) || "").toLowerCase();
+    return LANGS.includes(l) ? l : "off";
+  }
+
+  /** 设置页翻译代码：语言为 off 时下发还原脚本；拼装方式与桌面客户端钩子一致，三个通道注入同一词典时页面内不重启引擎 */
+  function i18nCode() {
+    const lang = readLang();
+    if (lang === "off") return { code: STOP_I18N, lang };
+    const reg = readJson(REG);
+    const i = reg && reg.i18n;
+    const dictOk = Boolean(i) && typeof i.dictDir === "string" && path.isAbsolute(i.dictDir) && /antigravity-proxy/i.test(i.dictDir) && path.basename(i.dictDir).toLowerCase() === "i18n-dict";
+    if (!dictOk || !trusted(i.core, ["i18n-engine-core.js"]) || !trusted(i.engine, ["dom-translator.js"])) return { code: "", lang };
+    const dict = JSON.parse(readText(path.join(i.dictDir, `${lang}.json`)));
+    const key = `${lang}:n:${Object.keys((dict && dict.exact) || {}).length}:${((dict && dict.templates) || []).length}`;
+    const body = JSON.stringify({ dict: dict || {}, opts: { collect: false, key } });
+    return { code: `(function(){try{\n${readText(i.core)}\n${readText(i.engine)}\nvar p=${body};\nglobalThis.__AGP_I18N_ENGINE__.start(p.dict,p.opts);\n}catch(e){}})();`, lang };
+  }
+
   /** 生成要在聊天页执行的代码：没有可用数据桥时只清理旧界面 */
   function payload() {
     try {
@@ -121,15 +176,26 @@ inline const char* HookScript() {
     }
   }
 
-  function pageFrames() {
+  /** 按页面地址正则收集所有匹配的帧；不传正则时取聊天页 */
+  function pageFrames(re) {
     const out = [];
     for (const wc of webContents.getAllWebContents()) {
       try {
         if (wc.isDestroyed() || !wc.mainFrame) continue;
-        for (const f of wc.mainFrame.framesInSubtree) if (PAGE_RE.test(f.url)) out.push(f);
+        for (const f of wc.mainFrame.framesInSubtree) if ((re || PAGE_RE).test(f.url)) out.push(f);
       } catch { /* 页面正在关闭 */ }
     }
     return out;
+  }
+
+  /** 向所有已打开的设置页下发翻译（语言为 off 时下发还原脚本）；读取失败只记日志，不影响摘要 */
+  function injectSettings(reason) {
+    const frames = pageFrames(SETTINGS_RE);
+    if (frames.length === 0) return;
+    let p;
+    try { p = i18nCode(); } catch (e) { log(`读取翻译脚本失败：${e && e.message}`); return; }
+    for (const f of frames) inject(f, p);
+    log(`${reason}：已向 ${frames.length} 个设置页下发翻译=${p.lang}`);
   }
 
   function injectAll(reason) {
@@ -137,20 +203,24 @@ inline const char* HookScript() {
     const frames = pageFrames();
     for (const f of frames) inject(f, p);
     if (frames.length > 0) log(`${reason}：已向 ${frames.length} 个聊天页下发（数据桥 ${p.bridges} 个）`);
+    injectSettings(reason);
   }
 
-  /** 登记目录指纹：文件名 + 端口 + 进程存活（不含修改时间，插件定时刷新登记时不会重复下发） */
+  /** 指纹 = 翻译登记与语言偏好文件（修改时间 + 大小）+ 数据桥登记（文件名 + 端口 + 进程存活）；数据桥部分不含修改时间，插件定时刷新登记时不会重复下发 */
   function registrySig() {
+    const parts = [];
+    for (const f of [REG, PREF]) {
+      try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
+    }
     try {
-      return fs.readdirSync(DIR).filter((n) => /^bridge-\d+\.json$/.test(n)).map((n) => {
+      for (const n of fs.readdirSync(DIR).filter((x) => /^bridge-\d+\.json$/.test(x)).sort()) {
         const pid = Number(n.slice(7, -5));
         let port = 0;
         try { port = Number(JSON.parse(fs.readFileSync(path.join(DIR, n), "utf8")).port) || 0; } catch { /* 写入中或已删除 */ }
-        return `${n}:${port}:${alive(pid) ? 1 : 0}`;
-      }).sort().join("|");
-    } catch {
-      return "";
-    }
+        parts.push(`${n}:${port}:${alive(pid) ? 1 : 0}`);
+      }
+    } catch { /* 目录不存在 */ }
+    return parts.join("|");
   }
 
   try {
@@ -158,7 +228,12 @@ inline const char* HookScript() {
       wc.on("did-frame-finish-load", (_ev, _isMain, processId, routingId) => {
         try {
           const f = webFrameMain.fromId(processId, routingId);
-          if (f && PAGE_RE.test(f.url)) { inject(f, payload()); log("聊天页加载完成，已注入摘要脚本"); }
+          if (!f) return;
+          if (PAGE_RE.test(f.url)) { inject(f, payload()); log("聊天页加载完成，已注入摘要脚本"); }
+          // 设置页的地址同样带 extensionView=true，会同时命中上面的聊天页规则，所以这里不用 else，两条各自独立判断
+          if (SETTINGS_RE.test(f.url)) {
+            try { const p = i18nCode(); inject(f, p); log(`设置页加载完成，已下发翻译=${p.lang}`); } catch (e) { log(`读取翻译脚本失败：${e && e.message}`); }
+          }
         } catch { /* 帧已销毁 */ }
       });
     });
@@ -177,10 +252,13 @@ inline const char* HookScript() {
           injectAll(why);
         }, 300);
       };
-      try {
-        const w = fs.watch(DIR, () => kick("插件登记变化"));
-        if (w && typeof w.on === "function") w.on("error", () => { /* 退回定时检查 */ });
-      } catch { /* 退回定时检查 */ }
+      // 翻译登记与语言偏好在上一层目录，数据桥登记在 summary-bridge 子目录；fs.watch 不递归，两层都要监听
+      for (const dir of [ROOT, DIR]) {
+        try {
+          const w = fs.watch(dir, () => kick("插件登记或语言偏好变化"));
+          if (w && typeof w.on === "function") w.on("error", () => { /* 退回定时检查 */ });
+        } catch { /* 退回定时检查 */ }
+      }
       const iv = setInterval(() => kick("定时检查"), 15000);
       if (iv && typeof iv.unref === "function") iv.unref();
       log("会话摘要主进程钩子已启动");

@@ -60,5 +60,10 @@ int main() {
     assert(hook.find("extensionView=true") != std::string::npos);
     assert(hook.find("did-frame-finish-load") != std::string::npos);
     assert(hook.find(")AGPJS") == std::string::npos);
+    // 设置页翻译：只认 /settings-standalone，语言取自 i18n-pref.json，引擎与词典路径取自 client-hook.json
+    assert(hook.find("settings-standalone") != std::string::npos);
+    assert(hook.find("i18n-pref.json") != std::string::npos);
+    assert(hook.find("client-hook.json") != std::string::npos);
+    assert(hook.find("__AGP_I18N_ENGINE__") != std::string::npos);
     return 0;
 }

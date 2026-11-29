@@ -161,7 +161,7 @@ function pickLocalizedAnnouncementText(item, lang = "zh-cn") {
   if (!item || typeof item !== "object") return "";
   const summary = item.summary || {};
   const textI18n = item.textI18n || {};
-  const l = String(lang || "en").toLowerCase();
+  const l = String(lang || "zh-cn").toLowerCase();
   if (l.startsWith("zh")) {
     return summary["zh-CN"] || summary["zh-cn"] || textI18n["zh-CN"] || textI18n["zh-cn"] || summary.en || item.quoteText || "";
   }

@@ -207,7 +207,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 | Параметр | По умолчанию | Описание |
 |:--|:--|:--|
-| `antigravityProxy.language` | `en` | Язык интерфейса: `auto` (как в IDE) / `zh-cn` / `en` / `ru`; по умолчанию английский |
+| `antigravityProxy.language` | `auto` | Язык интерфейса: `auto` (как в системе / IDE, если язык не определён — китайский упрощённый) / `zh-cn` / `en` / `ru`; по умолчанию `auto` |
 | `antigravityProxy.patchGuard.autoRestore` | `true` | При запуске автоматически восстанавливать патч, удалённый обновлением |
 | `antigravityProxy.statusBar.enabled` | `true` | Показывать элемент в строке состояния |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | Интервал проверки доступности прокси (секунды); `0` — проверять только при запуске и после сохранения |

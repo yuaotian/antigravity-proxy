@@ -831,10 +831,12 @@
    */
   function resolveLang(pref, uiLang) {
     const p = String(pref || "auto").toLowerCase();
-    const src = p === "auto" ? String(uiLang || "en").toLowerCase() : p;
+    // auto：按 IDE/系统显示语言识别中、俄、英；读不到或识别不了的语言一律回落简体中文（不回落英文）
+    const src = p === "auto" ? String(uiLang || "").toLowerCase() : p;
     if (src.startsWith("zh")) return "zh-cn";
     if (src.startsWith("ru")) return "ru";
-    return "en";
+    if (src.startsWith("en")) return "en";
+    return "zh-cn";
   }
 
   /**

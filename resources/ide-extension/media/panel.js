@@ -234,7 +234,7 @@
   /** @param {any} m */
   function onInit(m) {
     setLang(m.lang);
-    S.langPref = m.languagePref || "en";
+    S.langPref = m.languagePref || "auto";
     // 切换页签（IDE / 客户端）后清掉上一个目标的连通测试、扫描结果与提示：它们属于另一份配置
     const prevTarget = S.meta ? S.meta.target : undefined;
     if (prevTarget !== undefined && m.meta && prevTarget !== m.meta.target) {

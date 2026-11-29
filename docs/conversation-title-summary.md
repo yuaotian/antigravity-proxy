@@ -19,6 +19,7 @@ version.dll（DllMain，IDE 主进程）
   └─ 把 resources/app/package.json 的 "main" 指向 ./out/agp-summary-entry.mjs
        entry：import "./agp-summary-hook.cjs"; import "./main.js";   ← 静态导入，保证都在 app ready 之前执行
        hook ：监听 did-frame-finish-load，只认 http://127.0.0.1:<端口>/…?extensionView=true 的聊天页
+              另：设置页（/settings-standalone）加载后按 i18n-pref.json 注入界面翻译（见下文「设置页界面翻译」）
               读取 ~/.gemini/antigravity-proxy/summary-bridge/bridge-<pid>.json（插件登记）
               → webFrameMain.executeJavaScript(summary-core.js + summary-page.js)
 聊天页（jetski iframe）
@@ -92,6 +93,16 @@ DLL 设置（IDE 目录下的 `config.json`）：
 
 设为 `false` 后重启 IDE：DLL 把 `main` 还原为原入口并删除两段脚本。默认 `true`。
 
+### 设置页界面翻译
+
+IDE 钩子在设置页（路由 `/settings-standalone`，与聊天页同属本机 hub 页面）加载后，还会按 `~/.gemini/antigravity-proxy/i18n-pref.json` 的语言注入界面翻译：`zh-cn` / `ru` 注入词典，`off` 还原英文。翻译引擎与词典的路径取自插件写下的常驻登记 `client-hook.json`，只接受插件目录内的固定文件名。
+
+- 与摘要共用 `ui.conversation_summary` 开关：关闭后 IDE 入口还原，钩子随之不再加载。
+- 只翻译设置页，聊天页不翻译，避免聊天正文里相同的短词被改动。
+- 语言偏好或登记文件变化时，钩子会向已打开的设置页重新下发。
+- 语言跟随插件的 `antigravityProxy.language`（默认 `auto`）：中文界面为 `zh-cn`，俄文为 `ru`，英文为 `off`，识别不了时回落简体中文。
+- 新 DLL 需要放进 IDE 目录并重启 IDE 才会更新钩子；词典是种子词典，未收录的文案仍显示英文。
+
 ## 5. 安全与回退
 
 - 改写顺序：先写钩子与入口并回读校验，最后才改 `package.json`；任一步失败都保持原入口。
@@ -120,7 +131,7 @@ DLL 设置（IDE 目录下的 `config.json`）：
 - **依赖入口改写**：IDE 启动会先加载钩子。钩子已做异常隔离，入口丢失时 DLL 会自愈；仍建议遇到 IDE 启动异常时先用第 5 节的方法还原。
 - 额度来自宿主自身接口，宿主刚启动时可能拿不到，页面每 10 秒重试直到成功。
 - 跨窗口时宿主自己的会话列表不会实时同步（另一个窗口新建的会话要重载窗口后才出现在列表里），这是宿主行为，与摘要无关。
-- 俄文等其它界面语言下，页面文案回退英文。
+- 页面文案支持中 / 俄 / 英三语，跟随 `antigravityProxy.language`；读不到或识别不了的语言回落简体中文。
 - 折算费用只是按用户价目估算；Antigravity 实际按额度计费。
 
 ## 8. 排障

@@ -227,7 +227,7 @@
       "properties": {
         "antigravityProxy.language": {
           "type": "string",
-          "default": "en",
+          "default": "auto",
           "enum": [
             "auto",
             "zh-cn",

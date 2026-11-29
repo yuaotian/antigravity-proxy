@@ -61,7 +61,7 @@ const HOST_STARTED_AT = Date.now() - process.uptime() * 1000;
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   // ---- 多语言：tr 为稳定引用，语言切换后各模块自动使用新语言 ----
-  const currentLang = () => I18n.resolveLang(vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "en"), vscode.env.language);
+  const currentLang = () => I18n.resolveLang(vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"), vscode.env.language);
   let t = I18n.createT(currentLang());
   /** @type {(key: string, params?: Record<string, any>) => string} */
   const tr = (key, params) => t(key, params);
@@ -286,7 +286,7 @@ function activate(context) {
   const setLanguage = async (/** @type {string} */ lang) => {
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
     const next = ["auto", "zh-cn", "en", "ru"].includes(lang) ? lang : "auto";
-    if (cfg.get("language", "en") === next) {
+    if (cfg.get("language", "auto") === next) {
       sidebar?.relocalize();
       logView?.relocalize();
       ConfigPanel.relocalizeIfOpen();
@@ -299,7 +299,7 @@ function activate(context) {
   /** 侧栏/命令面板共用的语言选择器 */
   const pickLanguage = async () => {
     const cfg = vscode.workspace.getConfiguration(CONFIG_SECTION);
-    const current = cfg.get("language", "en");
+    const current = cfg.get("language", "auto");
     const items = [
       { value: "auto", label: tr("lang.auto") },
       { value: "zh-cn", label: tr("lang.zh") },
@@ -343,7 +343,7 @@ function activate(context) {
     scan,
     t: tr,
     lang: currentLang,
-    languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "en"),
+    languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"),
     setLanguage,
     // 「客户端」页签：客户端目录、独立备份目录的 ConfigStore（不与 IDE 共用 last-good-config.json）、插件内置 DLL、经确认的客户端重启
     clientDir: () => desktopHub.clientDir(),
@@ -857,7 +857,7 @@ function activate(context) {
       ...desktopHub.settings(),
       announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
-      languagePref: cfg.get("language", "en"),
+      languagePref: cfg.get("language", "auto"),
     };
   };
 

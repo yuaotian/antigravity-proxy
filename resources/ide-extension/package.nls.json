@@ -25,7 +25,7 @@
   "view.statusTitle": "Proxy Status & Actions",
   "view.logsContainerTitle": "Antigravity Proxy Logs",
   "view.logsTitle": "Proxy Logs",
-  "config.language": "Display language of the extension. \"auto\" follows the IDE display language. Default: English.",
+  "config.language": "Display language of the extension. \"auto\" follows the IDE display language; if it cannot be detected, Simplified Chinese is used. Default: auto.",
   "config.language.auto": "Follow the IDE display language",
   "config.autoRestore": "After an IDE auto-update removes `version.dll` / `config.json`, restore them automatically at startup from the copy bundled with the extension (`config.json` is restored to your last saved settings first). Restart the IDE afterwards to apply.",
   "config.acpDetect": "At startup, detect Antigravity ACP agents used by other editors (JetBrains / Zed / ACP Registry) that bypass the proxy, and offer one-click setup (at most once per extension version).",

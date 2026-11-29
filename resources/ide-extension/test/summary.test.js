@@ -442,6 +442,60 @@ test("页面注入脚本：已有同版本实例时，客户端钩子下发的�
   assert.equal("__AGP_SUMMARY_HOST" in win, false);
 });
 
+test("主进程钩子：设置页下发界面翻译（聊天页不翻译）；语言 off 时还原；登记不可信或词典缺失时不下发；相似路径与外部站点不碰", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-hook-i18n-"));
+  const root = path.join(home, ".gemini", "antigravity-proxy");
+  const shared = path.join(home, "ext", "yuaotian.antigravity-proxy-9.9.9", "lib", "shared");
+  fs.mkdirSync(path.join(root, "summary-bridge"), { recursive: true });
+  fs.mkdirSync(path.join(shared, "i18n-dict"), { recursive: true });
+  fs.writeFileSync(path.join(shared, "i18n-engine-core.js"), "/*CORE*/");
+  fs.writeFileSync(path.join(shared, "dom-translator.js"), "globalThis.__AGP_I18N_ENGINE__={start(){},stopActive(){}};");
+  fs.writeFileSync(path.join(shared, "i18n-dict", "zh-cn.json"), JSON.stringify({ exact: { Settings: "设置" }, templates: [] }));
+  const goodReg = { core: path.join(shared, "i18n-engine-core.js"), engine: path.join(shared, "dom-translator.js"), dictDir: path.join(shared, "i18n-dict") };
+  const setReg = (i18n) => fs.writeFileSync(path.join(root, "client-hook.json"), JSON.stringify({ v: 1, i18n }));
+  const setLang = (lang) => fs.writeFileSync(path.join(root, "i18n-pref.json"), JSON.stringify({ lang }));
+  const hook = runHook(home);
+  // 触发一次页面加载，返回这次被注入的代码列表
+  const run = (frame) => { const n = hook.executed.length; hook.load(frame); return hook.executed.slice(n).map((e) => e.code); };
+  try {
+    const settings = hook.addFrame("http://127.0.0.1:14826/settings-standalone?extensionView=true&ideVersion=1", 1, 2);
+    const chat = hook.addFrame("http://127.0.0.1:14826/c/abc?extensionView=true", 1, 3);
+    const lookalike = hook.addFrame("http://127.0.0.1:14826/settings-standalone-evil?extensionView=true", 1, 4);
+    const foreign = hook.addFrame("https://example.com/settings-standalone?extensionView=true", 1, 5);
+
+    // 设置页同时命中聊天页规则：摘要（这里没有数据桥，只清理）与翻译各下发一次
+    setReg(goodReg); setLang("zh-cn");
+    const a = run(settings);
+    assert.equal(a.length, 2);
+    assert.ok(a[1].includes("__AGP_I18N_ENGINE__.start(") && a[1].includes("/*CORE*/") && a[1].includes("设置"));
+    const b = run(chat);
+    assert.equal(b.length, 1);
+    assert.ok(!b[0].includes("__AGP_I18N_ENGINE__"));
+
+    // 语言 off：下发还原脚本，不再启动翻译
+    setLang("off");
+    const c = run(settings);
+    assert.equal(c.length, 2);
+    assert.ok(c[1].includes("stopActive") && !c[1].includes(".start("));
+
+    // 登记里的引擎不在插件目录内：不下发翻译
+    setLang("zh-cn"); setReg({ ...goodReg, engine: "C:/evil/dom-translator.js" });
+    assert.equal(run(settings).length, 1);
+
+    // 语言词典缺失（没有 ru.json）：读取失败被吞掉，只剩摘要
+    setReg(goodReg); setLang("ru");
+    assert.equal(run(settings).length, 1);
+
+    // 路径前缀相似的页面、外部站点：不翻译（相似路径仍按聊天页规则只下发摘要，外部站点什么都不下发）
+    setLang("zh-cn");
+    assert.equal(run(lookalike).length, 1);
+    assert.equal(run(foreign).length, 0);
+  } finally {
+    hook.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("桌面客户端摘要设置：默认放在标题栏，字段与 IDE 各用一套，额度字段不依赖数据桥", () => {
   const cfg = Core.sanitizeConfig({});
   assert.equal(cfg.clientPlacement, "titlebar");
