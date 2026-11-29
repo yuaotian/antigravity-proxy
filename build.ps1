@@ -23,6 +23,7 @@ param(
     [switch]$RunTests,
     [switch]$SkipTests,
     [string]$ExtensionVersion = "",
+    [string]$Generator = "",
     [switch]$Help
 )
 
@@ -73,6 +74,7 @@ Antigravity-Proxy 编译脚本
     -Clean                   清理后重新编译
     -RunTests                构建并运行 CTest 回归测试
     -SkipTests               显式跳过测试步骤（默认行为）
+    -Generator <名称>        指定 CMake 生成器（默认自动探测已安装的 Visual Studio）
     -Verbose                 输出详细构建日志（PowerShell 通用参数）
     -Help                    显示帮助信息
 
@@ -85,6 +87,92 @@ Antigravity-Proxy 编译脚本
     .\build.ps1 -RunTests            # 编译并运行 CTest
     .\build.ps1 -Verbose             # 显示详细编译输出
 "@
+}
+
+# ============================================================
+# Visual Studio 生成器探测
+# ============================================================
+
+# VS 主版本号 -> CMake 生成器名称。CMake 的生成器名不能凭空构造，必须与它内置的列表一致，
+# 所以这里只列已知映射，再从 cmake --help 的输出里确认该生成器确实可用。
+$script:VsGeneratorNames = [ordered]@{
+    18 = "Visual Studio 18 2026"
+    17 = "Visual Studio 17 2022"
+    16 = "Visual Studio 16 2019"
+    15 = "Visual Studio 15 2017"
+    14 = "Visual Studio 14 2015"
+}
+
+# 取 cmake 支持的 VS 生成器名集合（`cmake --help` 里带 "*" 的是默认生成器）
+function Get-CmakeVsGenerators {
+    $names = @()
+    try {
+        $help = & cmake --help 2>&1
+        foreach ($line in $help) {
+            if ($line -match '^\s*\*?\s*(Visual Studio \d+ \d{4})\s*=') {
+                $names += $Matches[1]
+            }
+        }
+    } catch { }
+    return @($names)
+}
+
+# 用 vswhere 取已安装的 VS 主版本号（含 Build Tools），按版本从高到低排
+function Get-InstalledVsMajors {
+    $majors = @()
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        try {
+            foreach ($ver in @(& $vswhere -all -products * -property installationVersion 2>&1)) {
+                if ($ver -match '^\s*(\d+)\.' ) { $majors += [int]$Matches[1] }
+            }
+        } catch { }
+    }
+    if ($majors.Count -eq 0) {
+        # vswhere 不可用时退化为看标准安装目录，覆盖 VS 2017 之后的位置布局
+        foreach ($root in @(${env:ProgramFiles}, ${env:ProgramFiles(x86)})) {
+            if ([string]::IsNullOrWhiteSpace($root)) { continue }
+            $vsRoot = Join-Path $root "Microsoft Visual Studio"
+            Get-ChildItem -LiteralPath $vsRoot -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { if ($_.Name -match '^\d+$') { $majors += [int]$_.Name } }
+        }
+    }
+    return @($majors | Sort-Object -Descending -Unique)
+}
+
+# 选出可用的生成器：优先 -Generator 显式指定；否则取「已安装 VS」与「cmake 支持」的交集最高版本
+function Resolve-CmakeGenerator {
+    param([string]$Explicit)
+
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
+        $supported = Get-CmakeVsGenerators
+        if ($supported.Count -gt 0 -and $supported -notcontains $Explicit) {
+            Write-Error "指定的生成器不受当前 CMake 支持: $Explicit（可用: $($supported -join ', ')）"
+            return ""
+        }
+        return $Explicit
+    }
+
+    $supported = Get-CmakeVsGenerators
+    $installed = Get-InstalledVsMajors
+    foreach ($major in $installed) {
+        # 逐项对比键，避免 [ordered] 字典用整数键索引时按位置取值的问题
+        $name = ""
+        foreach ($pair in $script:VsGeneratorNames.GetEnumerator()) {
+            if ($pair.Key -eq $major) { $name = $pair.Value; break }
+        }
+        if (-not $name) { continue }
+        if ($supported.Count -gt 0 -and $supported -notcontains $name) { continue }
+        return $name
+    }
+
+    # 都没探测到：交给 CMake 用它自己的默认生成器，并提示原因
+    if ($installed.Count -eq 0) {
+        Write-Warning "未探测到已安装的 Visual Studio，将使用 CMake 默认生成器（可用 -Generator 指定）。"
+    } else {
+        Write-Warning "已安装的 Visual Studio（主版本: $($installed -join ', ')）没有匹配到 CMake 支持的生成器，将使用默认生成器。"
+    }
+    return ""
 }
 
 # ============================================================
@@ -180,13 +268,19 @@ Write-Step "运行 CMake 配置..."
 
 $cmakeArch = if ($Arch -eq "x64") { "x64" } else { "Win32" }
 
+# 生成器自动探测：硬编码某一版 VS 会在只装了其它版本的机器上直接失败
+$cmakeGenerator = Resolve-CmakeGenerator -Explicit $Generator
+if ([string]::IsNullOrWhiteSpace($cmakeGenerator) -and -not [string]::IsNullOrWhiteSpace($Generator)) {
+    Write-Error "生成器无效，已终止"
+    exit 1
+}
+Write-Host "  CMake 生成器: $(if ($cmakeGenerator) { $cmakeGenerator } else { '(CMake 默认)' })" -ForegroundColor White
+
 Push-Location $BuildDir
 try {
-    $cmakeArgs = @(
-        "..",
-        "-G", "Visual Studio 17 2022",
-        "-A", $cmakeArch
-    )
+    $cmakeArgs = @("..")
+    if ($cmakeGenerator) { $cmakeArgs += @("-G", $cmakeGenerator) }
+    $cmakeArgs += @("-A", $cmakeArch)
     if ($UseStaticRuntime) {
         $cmakeArgs += "-DSTATIC_RUNTIME=ON"
     } else {
