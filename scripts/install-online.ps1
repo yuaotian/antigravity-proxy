@@ -729,9 +729,8 @@ function Invoke-OnlineInstall {
     Write-Host ""
     Write-Host (T "Title") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
-    Initialize-GitHubToken
 
+    # 先做本地检测与参数校验：目录无效时立即退出，不必先探测代理、解析令牌
     $targets = @(Find-Targets)
     if ($targets.Count -eq 0) { $script:ExitCode = 3; return }
     $targets = @(Select-Targets $targets)
@@ -744,6 +743,10 @@ function Invoke-OnlineInstall {
         else { Write-Warn ((T "ArchSkip") -f $t.Def.Name, $t.Arch) }
     }
     if ($supported.Count -eq 0) { $script:ExitCode = 3; return }
+
+    # 确定要下载了，再探测代理与令牌（都会产生提示输出）
+    Initialize-WebProxy
+    Initialize-GitHubToken
 
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
@@ -847,10 +850,8 @@ function Invoke-ExtensionOnlyInstall {
     Write-Host ""
     Write-Host (T "ExtTitle") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
-    # 本模式只下载 Release 资产，不调用 GitHub API，令牌没有作用
-    if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) { Write-Dim (T "TokenIgnored") }
 
+    # 先做本地检测与参数校验：目录 / 命令行工具缺失时立即退出，不必先探测代理
     $def = $script:ProductDefs | Where-Object { $_.Key -eq "ide" } | Select-Object -First 1
     $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { Find-ProductDir $def }
     if (-not $dir -or -not (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf)) {
@@ -870,6 +871,11 @@ function Invoke-ExtensionOnlyInstall {
         $script:ExitCode = 3
         return
     }
+
+    # 确定要下载了，再探测代理（会打印提示）
+    Initialize-WebProxy
+    # 本模式只下载 Release 资产，不调用 GitHub API，令牌没有作用
+    if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) { Write-Dim (T "TokenIgnored") }
 
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
