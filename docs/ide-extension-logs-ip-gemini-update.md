@@ -47,8 +47,8 @@ media/i18n.js                        三语词条（475 条）
 本地代理（config.json） → GitHub 镜像（按配置顺序） → 直连
 ```
 
-- 与在线安装脚本的路线一致（`scripts/install-online.ps1:287-301`），避免两套行为。
-- 镜像必须是 https，且**能转发 `https://api.github.com`**：默认 `https://gh-proxy.com/`（本次实测返回 v2.6 Release JSON）与 `https://wget.la/`（`install-online.ps1:73` 的实测注释）。
+- 与在线安装脚本的路线一致（`scripts/install-online.ps1` 的 `Get-Routes`），避免两套行为。
+- 镜像必须是 https，且**能转发 `https://api.github.com`**：默认 `https://gh-proxy.com/` 与 `https://wget.la/`（实测注释见该脚本的 `$script:Mirrors`）。
 - 不支持 `api.github.com` 的镜像（如 fastgit.cc）会自然失败并被跳过。
 
 ### 3.2 检查与资产选择

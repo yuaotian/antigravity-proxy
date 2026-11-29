@@ -5,8 +5,8 @@
  * IDE 插件自更新（单一职责：检查 → 下载 → 校验 → 安装 → 提示重载）。
  *
  * 关键约束（都有代码/文档依据）：
- * - 检查顺序：本地代理 → GitHub 镜像 → 直连（与 scripts/install-online.ps1:287-301 一致）；
- * - 镜像必须能转发 api.github.com（install-online.ps1:73 与本次实测的 https://gh-proxy.com/）；
+ * - 检查顺序：本地代理 → GitHub 镜像 → 直连（与 scripts/install-online.ps1 的 Get-Routes 一致）；
+ * - 镜像必须能转发 api.github.com（见 $script:Mirrors 的实测注释与本次实测的 https://gh-proxy.com/）；
  * - 只安装本仓库 Release 里带 -ide-extension-win-<arch>.vsix 的资产（scripts/package-release.ps1:77,105）；
  * - 下载后必须与 SHA256SUMS.txt 匹配；拿不到清单或哈希不符一律不安装；
  * - 安装优先用官方内置命令 workbench.extensions.installExtension（VS Code 文档「Built-in Commands」），
@@ -24,7 +24,10 @@ const R = require("./githubRelease");
 const { sanitizeEnv } = require("./restart");
 
 const CONFIG_SECTION = "antigravityProxy";
-/** 默认镜像：gh-proxy.com 实测可转发 api.github.com（2026-11-08 返回 v2.6 JSON）；wget.la 见 install-online.ps1:73 */
+/**
+ * 默认镜像：gh-proxy.com 与 wget.la 实测可转发 api.github.com（2026-11-29 均返回 v2.6.8 JSON）；
+ * 与 scripts/install-online.ps1 的 $script:Mirrors、src/core/Config.hpp 的 updates.mirrors 保持一致
+ */
 const DEFAULT_MIRRORS = Object.freeze(["https://gh-proxy.com/", "https://wget.la/"]);
 const NOTIFIED_KEY = "antigravityProxy.update.notifiedTag";
 const LAST_CHECK_KEY = "antigravityProxy.update.lastCheckAt";

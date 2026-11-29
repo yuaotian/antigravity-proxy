@@ -142,7 +142,7 @@ function buildMirrorCandidates(targetUrl, mirrors) {
 
 /**
  * 构造完整的源候选（顺序即优先级）：本地代理 → 各镜像 → 直连。
- * 与 scripts/install-online.ps1:287-301 的路线顺序保持一致。
+ * 与 scripts/install-online.ps1 的 Get-Routes 路线顺序保持一致。
  * @param {string} targetUrl
  * @param {{ proxy?: any, mirrors?: string[] }} opts
  * @returns {{ kind: "proxy" | "mirror" | "direct", label: string, url: string }[]}
