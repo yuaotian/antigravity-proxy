@@ -26,6 +26,9 @@
   let inFlightCalls = 0;
   let pollTimer = 0;
   let uiPrefs = { annCollapsed: false };
+  /** 握手完成后才能调用服务端工具；握手前页面请求的用量先记下，握手成功再补取 */
+  let connected = false;
+  let usageWanted = false;
 
   /** 为当前面板实例生成唯一的 panelId（P1-1 隔离用） */
   function generatePanelId() {
@@ -141,6 +144,9 @@
     if (sc.proxyInfo !== undefined) {
       emitToApp({ type: "desktopProxyInfo", info: sc.proxyInfo });
     }
+    // G 方案监控页：用量视图（只读）与设置 / 价目写入结果
+    if (sc.usage !== undefined) emitToApp({ type: "usageUpdate", usage: sc.usage });
+    if (sc.configSaved !== undefined) emitToApp({ type: "saveResult", ok: Boolean(sc.configSaved.ok), reason: String(sc.configSaved.reason || "") });
   }
 
   async function refreshSnapshot(isInitial, extraArgs) {
@@ -211,8 +217,31 @@
       startPolling();
       // P1-8：首次快照必须延迟到前端 ready 之后，否则动效认领可能丢失
       void refreshSnapshot(true);
+      connected = true;
+      if (usageWanted) void fetchUsage();
     } catch {
       // 独立预览或宿主未响应握手时保持安全未关联态
+    }
+  }
+
+  /** 读取监控页用量视图：失败时给页面一个 available=false，让它显示「暂时读不到」而不是一直转圈 */
+  async function fetchUsage() {
+    try {
+      const sc = await callServerTool("monitor_get_usage", {});
+      if (sc) dispatchStructuredResult(sc, false);
+    } catch {
+      emitToApp({ type: "usageUpdate", usage: { available: false } });
+    }
+  }
+
+  /** 把设置 / 价目写入转发给宿主工具（再由 IDE 数据桥校验落盘）；结果以 saveResult 告知页面 */
+  async function saveConfigViaHost(patch) {
+    try {
+      const sc = await callServerTool("monitor_save_config", patch);
+      if (sc) dispatchStructuredResult(sc, false);
+      else emitToApp({ type: "saveResult", ok: false, reason: "busy" });
+    } catch {
+      emitToApp({ type: "saveResult", ok: false, reason: "rpc" });
     }
   }
 
@@ -279,6 +308,17 @@
           break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
+          break;
+        case "getUsage":
+          // 监控页概览 / 价格 / 设置页取数：握手完成前先记下，握手成功后补取
+          usageWanted = true;
+          if (connected) void fetchUsage();
+          break;
+        case "savePrices":
+          void saveConfigViaHost({ prices: msg.prices });
+          break;
+        case "saveSetting":
+          void saveConfigViaHost(msg.patch && typeof msg.patch === "object" ? msg.patch : {});
           break;
         default:
           break;

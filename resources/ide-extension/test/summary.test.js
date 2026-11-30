@@ -235,6 +235,109 @@ test("区间用量：今天 / 近 3 / 7 / 30 天按自然日分桶，缺时间�
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("按自然日用量：固定天数且含空白日，按本地日分桶，缺时间戳计入 unknownTs，费用按价目折算", { skip: !getDatabaseSync() }, () => {
+  const DatabaseSync = getDatabaseSync();
+  const { startOfDay } = require("../../shared/summary-data.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-daily-"));
+  const dir = path.join(home, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const id = "0a1b2c3d-dddd-bbbb-cccc-ddddeeeeffff";
+  const now = Date.now();
+  // 取前 back 天的中午，避免落在日界线上
+  const noon = (back) => startOfDay(now, back) + 12 * 3600 * 1000;
+  // 每轮输入 Token 取 1 / 10 / 100 / 1000 / 10000 / 100000，便于从每天的合计反推落入了哪一天
+  const turns = [
+    { input: 1, ts: now - 1000 },
+    { input: 10, ts: noon(1) },
+    { input: 100, ts: noon(1) },
+    { input: 1000, ts: noon(3) },
+    { input: 10000, ts: noon(10) },
+    { input: 100000, ts: null },
+  ];
+  const secret = "TOP-SECRET-PROMPT-TEXT";
+  const db = new DatabaseSync(path.join(dir, `${id}.db`));
+  db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB);");
+  turns.forEach((r, i) => {
+    const b = genBlob({ input: r.input, output: 5, cacheRead: 0, ttftMs: 1000, decodeMs: 1000, modelSlug: "gemini-4-neon", cascadeId: id });
+    db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(i, b, b.length);
+    if (r.ts !== null) db.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(i, stepMeta({ tsMs: r.ts, genIndex: i }), Buffer.from(secret));
+  });
+  db.close();
+
+  const data = new SummaryData({ homeDir: home, now: () => now });
+  // 输入价 1e6 美元 / 百万 Token：折算费用恰好等于输入 Token 数，便于核对
+  const prices = { "gemini-4-neon": { input: 1e6, cacheRead: 0, output: 0 } };
+  const r = data.daily(prices, 5);
+  // 回溯 5 天：下标 0 是 4 天前，下标 4 是今天，按时间升序，没有记录的日子也占位
+  assert.equal(r.days.length, 5);
+  assert.deepEqual(r.days.map((d) => d.has), [false, true, false, true, true]);
+  assert.deepEqual(r.days.map((d) => d.reqs), [0, 1, 0, 2, 1]);
+  assert.deepEqual(r.days.map((d) => d.input), [null, 1000, null, 110, 1]);
+  assert.deepEqual(r.days.map((d) => d.cost), [null, 1000, null, 110, 1]);
+  assert.deepEqual(r.days.map((d) => d.errors), [0, 0, 0, 0, 0]);
+  // 回溯窗口之外的轮次（10 天前）不计入；没有时间戳的轮次计入 unknownTs 而不是静默丢弃
+  assert.equal(r.unknownTs, 1);
+  assert.equal(r.truncated, false);
+  assert.ok(r.days.every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date)));
+  assert.equal(new Set(r.days.map((d) => d.date)).size, 5);
+  assert.ok(r.days[0].tsMs < r.days[4].tsMs);
+  assert.equal(r.days[4].tsMs, startOfDay(now, 0));
+  // 会话库未变化时命中缓存（同一对象）；天数上限 366
+  assert.equal(data.daily(prices, 5), r);
+  assert.equal(data.daily(prices, 99999).days.length, 366);
+  assert.equal(JSON.stringify(r).includes(secret), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("逐请求折算费用：出错、无价目、三项 Token 全缺失的请求费用为 null，实测 0 不当成缺失，且不修改入参", () => {
+  const { annotateRequestCosts } = require("../../shared/summary-data.js");
+  const prices = Core.sanitizeConfig({}).prices;
+  const reqs = [
+    { id: "1", status: "ok", model: "gemini-4-neon", inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 },
+    { id: "2", status: "error", model: "gemini-4-neon", inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 },
+    { id: "3", status: "ok", model: "no-such-model", inputTokens: 100, cacheReadTokens: 0, outputTokens: 0 },
+    { id: "4", status: "ok", model: "gemini-4-neon", inputTokens: null, cacheReadTokens: null, outputTokens: null },
+    { id: "5", status: "ok", model: "gemini-4-neon", inputTokens: 0, cacheReadTokens: null, outputTokens: null },
+  ];
+  const out = annotateRequestCosts(reqs, prices);
+  // 内置价目 gemini-4-neon：输入 3 + 缓存读取 0.15 + 输出 15 = 18.15（各 100 万 Token）
+  assert.equal(out[0].costUsd, 18.15);
+  assert.equal(out[1].costUsd, null);
+  assert.equal(out[2].costUsd, null);
+  assert.equal(out[3].costUsd, null);
+  assert.equal(out[4].costUsd, 0);
+  assert.equal(out[0].id, "1");
+  assert.equal("costUsd" in reqs[0], false);
+  assert.notEqual(out[0], reqs[0]);
+  assert.deepEqual(annotateRequestCosts(null, prices), []);
+});
+
+test("用户价目校验：非法数值归零、非对象项丢弃、名称截断到 80 字符、最多 64 条，且不含内置项", () => {
+  const long = "x".repeat(100);
+  const u = Core.sanitizeUserPrices({
+    "my-model": { input: "2", cache: 0.2, output: -5 },
+    "": { input: 1 },
+    bad: null,
+    str: "x",
+    [long]: { input: 1, cacheRead: 1, output: 1 },
+  });
+  assert.equal(Object.keys(u).length, 2);
+  // 字符串数字按数值解析，旧字段名 cache 兼容为 cacheRead，负数归零
+  assert.deepEqual(u["my-model"], { input: 2, cacheRead: 0.2, output: 0 });
+  assert.deepEqual(u["x".repeat(80)], { input: 1, cacheRead: 1, output: 1 });
+  // 数组、null 等非对象入参一律得到空表
+  assert.deepEqual(Core.sanitizeUserPrices([1, 2]), {});
+  assert.deepEqual(Core.sanitizeUserPrices(null), {});
+  // 最多保留 64 条
+  const many = {};
+  for (let i = 0; i < 100; i += 1) many[`m${i}`] = { input: 1, cacheRead: 1, output: 1 };
+  assert.equal(Object.keys(Core.sanitizeUserPrices(many)).length, 64);
+  // 只含用户项：内置默认价目由 sanitizeConfig 合并，不会混进写回设置的内容里
+  assert.equal(Object.keys(Core.sanitizeUserPrices({})).length, 0);
+  assert.ok(Object.keys(Core.sanitizeConfig({}).prices).length > 0);
+});
+
 test("无价目时费用为空，部分模型缺价目时标记 partial", () => {
   const turns = [
     { gen: 0, tsMs: null, model: "a", input: 10, cache: 0, output: 10, thinking: null, ttftMs: null, decodeMs: null, contextTokens: null, contextLimit: null, error: false },

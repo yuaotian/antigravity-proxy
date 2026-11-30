@@ -12,7 +12,8 @@
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
-const { AnnouncementCore } = require("./monitorShared");
+const { AnnouncementCore, SummaryDataMod } = require("./monitorShared");
+const { buildUsageView } = require("./usageView");
 
 const VIEW_TYPE = "antigravityProxy.monitor";
 const SURFACE_ID = "ide-monitor";
@@ -84,7 +85,7 @@ class MonitorPanel {
         icon: this.panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaUri, "icon.png")).toString(),
       },
       styles: ["codicons/codicon.css", "monitor.css"],
-      scripts: ["i18n.js", "monitor-core.js", "celebration.js", "monitor.js"],
+      scripts: ["i18n.js", "monitor-core.js", "celebration.js", "monitor-pages.js", "monitor.js"],
       bodyClass: "monitor-body host-ide",
     });
 
@@ -117,7 +118,25 @@ class MonitorPanel {
       candidates: svc.candidates,
       resolveSnapshot: (hostSource, sessionId) => svc.readSessionSnapshot(hostSource, sessionId),
     });
-    this.post({ type: "monitorUpdate", monitor });
+    this.post({ type: "monitorUpdate", monitor: this.withCosts(monitor) });
+  }
+
+  /**
+   * 给快照里的逐请求记录补上折算费用 costUsd（价目 = 内置默认 + 用户自定义，同名以用户为准）。
+   * 必须放在 reconcile 之后做：reconcile 内部会再规范化一遍请求记录，规范化不认识 costUsd，会把它丢掉。
+   * 返回新对象，不修改绑定控制器里缓存的快照；没有快照或取价目失败时原样返回。
+   * @param {any} monitor
+   */
+  withCosts(monitor) {
+    const snap = monitor && monitor.snapshot;
+    const { getSummaryConfig } = this.deps;
+    if (!snap || !Array.isArray(snap.requests) || !getSummaryConfig) return monitor;
+    try {
+      const prices = getSummaryConfig().prices;
+      return { ...monitor, snapshot: { ...snap, requests: SummaryDataMod.annotateRequestCosts(snap.requests, prices) } };
+    } catch {
+      return monitor;
+    }
   }
 
   /** 收到宿主服务事件时仅更新相关分片 */
@@ -154,7 +173,7 @@ class MonitorPanel {
       type: "init",
       host: "ide",
       lang: this.deps.lang(),
-      monitor,
+      monitor: this.withCosts(monitor),
       announcement: svc.getAnnouncementViewModel(),
       proxyHealth: svc.getProxyHealth(),
     });
@@ -172,6 +191,43 @@ class MonitorPanel {
         });
       }
     }
+  }
+
+  /**
+   * 组装 G 方案概览 / 价格 / 设置页所需的只读数据：按自然日用量、区间汇总、内置价目与用户价目、摘要设置。
+   * 读库失败不抛出，只返回 available=false，由前端显示「暂无数据」，绝不填假数据。
+   */
+  buildUsage() {
+    // 取数与口径统一放在 lib/usageView.js：IDE 面板与摘要数据桥（桌面端经它取数）共用同一份，不会漂移
+    const { summaryData, getSummaryConfig, getUserPrices } = this.deps;
+    return buildUsageView({ summaryData, getSummaryConfig, getUserPrices });
+  }
+
+  /** 把最新用量与设置推给前端 */
+  pushUsage() {
+    this.post({ type: "usageUpdate", usage: this.buildUsage() });
+  }
+
+  /**
+   * 写回摘要设置（价目 / 样式 / 单位等）：校验由宿主的 updateSummaryConfig 统一完成；
+   * 无论成功失败都用 toast 告知结果，并重新推送用量，让页面立即显示写入后的真实状态。
+   * @param {Record<string, any>} patch
+   */
+  async saveConfig(patch) {
+    const { updateSummaryConfig, t } = this.deps;
+    if (!updateSummaryConfig) {
+      this.post({ type: "toast", kind: "warn", text: t("mon.g.saveFailed") });
+      return;
+    }
+    try {
+      await updateSummaryConfig(patch);
+      this.post({ type: "toast", kind: "info", text: t("mon.g.saved") });
+    } catch {
+      this.post({ type: "toast", kind: "error", text: t("mon.g.saveFailed") });
+    }
+    this.pushUsage();
+    // 价目变了，请求页的逐条费用也要跟着重算
+    this.pushMonitorState();
   }
 
   /** @param {any} msg */
@@ -222,6 +278,23 @@ class MonitorPanel {
       case "pickLanguage":
         await this.deps.pickLanguage();
         break;
+      case "getUsage":
+        // G 方案概览 / 价格 / 设置页取数：只读，读库失败时前端显示「暂无数据」
+        this.pushUsage();
+        break;
+      case "savePrices":
+        // 价目只写用户自定义项；校验由宿主 updateSummaryConfig 统一完成
+        await this.saveConfig({ prices: msg.prices });
+        break;
+      case "saveSetting": {
+        // 设置键白名单：只接受摘要的样式、单位、放置位置与字段清单，其余键一律丢弃
+        const ALLOWED = ["enabled", "style", "unit", "titleFields", "usageFields", "clientPlacement", "clientTitleFields", "clientUsageFields"]; // enabled 为摘要位总开关
+        const patch = {};
+        const src = msg.patch && typeof msg.patch === "object" ? msg.patch : {};
+        for (const k of ALLOWED) if (src[k] !== undefined) patch[k] = src[k];
+        await this.saveConfig(patch);
+        break;
+      }
       case "copy":
         await vscode.env.clipboard.writeText(String(msg.text ?? ""));
         this.post({ type: "toast", kind: "info", text: t("host.copied") });

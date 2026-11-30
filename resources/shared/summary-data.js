@@ -372,6 +372,9 @@ class SummaryData {
     /** 区间用量缓存（periods）：会话库指纹与价目都没变时直接复用 */
     /** @type {{ key: string, value: any } | null} */
     this.periodsCache = null;
+    /** 按自然日聚合缓存（daily）：会话库指纹、回溯天数与价目都没变时直接复用 */
+    /** @type {{ key: string, value: any } | null} */
+    this.dailyCache = null;
   }
 
   /** 由会话 ID 定位会话库（按 mtime 取最新的一份，兼容 IDE 与桌面共用/迁移目录） */
@@ -492,6 +495,72 @@ class SummaryData {
   }
 
   /**
+   * 按自然日聚合的用量（概览页热力图与近 30 天趋势用）：从今天起向前共 days 天，按本地时区 0 点分桶，含没有记录的空白日。
+   * 口径与 today() / periods() 一致：只读时间戳落在区间内的生成记录，没有时间戳的轮次计入 unknownTs 而不是静默丢弃。
+   * 空白日 has=false、reqs=0；费用按当天各模型分别计价，缺价目的模型不计入并标 costPartial，全部无价目则为 null。
+   * 受 MAX_SCAN_FILES 限制，会话库过多时 truncated=true，界面需提示「仅统计最近修改的会话」。
+   * @param {Record<string, any>} prices
+   * @param {number} [days=140] 向前回溯的天数（热力图近 20 周为 140，上限 366）
+   */
+  daily(prices, days = 140) {
+    const now = this.now();
+    const n = Math.max(1, Math.min(366, Math.trunc(Number(days)) || 140));
+    const since = startOfDay(now, n - 1);
+    const { files, total } = this.listDbs(since);
+    const key = `${since}|${n}|${files.map(([id, f]) => `${id}:${f.key}`).join(",")}|${JSON.stringify(prices || {})}`;
+    if (this.dailyCache && this.dailyCache.key === key) return this.dailyCache.value;
+
+    const p2 = (v) => String(v).padStart(2, "0");
+    // 本地日期键 YYYY-MM-DD：与 startOfDay 同为本地时区，跨夏令时也落在正确的日期上
+    const dayKey = (ms) => {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    };
+    /** @type {Map<string, { date: string, tsMs: number, turns: Turn[] }>} */
+    const buckets = new Map();
+    // 先按时间升序建好每一天（含空白日），保证前端拿到的数组长度固定、顺序固定
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const tsMs = startOfDay(now, i);
+      buckets.set(dayKey(tsMs), { date: dayKey(tsMs), tsMs, turns: [] });
+    }
+    let unknownTs = 0;
+    for (const [id, f] of files) {
+      const data = this.readTurns(f.path, id);
+      if (!data) continue;
+      for (const t of data.turns) {
+        if (t.tsMs === null) { unknownTs += 1; continue; }
+        if (t.tsMs < since || t.tsMs > now + 60000) continue;
+        const b = buckets.get(dayKey(t.tsMs));
+        if (b) b.turns.push(t);
+      }
+    }
+    const list = Array.from(buckets.values()).map((b) => {
+      if (b.turns.length === 0) {
+        return { date: b.date, tsMs: b.tsMs, has: false, reqs: 0, errors: 0, input: null, cache: null, output: null, total: 0, cost: null, costPartial: false };
+      }
+      const rows = groupByModel(b.turns, prices);
+      const sum = rows.reduce((s, r) => ({ input: add(s.input, r.input), cache: add(s.cache, r.cache), output: add(s.output, r.output) }), { input: null, cache: null, output: null });
+      const cost = costOf(rows, prices);
+      return {
+        date: b.date,
+        tsMs: b.tsMs,
+        has: true,
+        reqs: b.turns.length,
+        errors: b.turns.filter((t) => t.error).length,
+        input: sum.input,
+        cache: sum.cache,
+        output: sum.output,
+        total: (sum.input || 0) + (sum.cache || 0) + (sum.output || 0),
+        cost: cost ? cost.usd : null,
+        costPartial: cost ? cost.partial : false,
+      };
+    });
+    const value = { since, sampledAt: now, days: list, unknownTs, truncated: total > files.length };
+    this.dailyCache = { key, value };
+    return value;
+  }
+
+  /**
    * 列出修改时间不早于 since 的会话库：同一会话在多个根目录各有一份时只取最新的一份，按新到旧排序，最多 MAX_SCAN_FILES 个。
    * @param {number} since
    * @returns {{ files: [string, { path: string, mtimeMs: number, key: string }][], total: number }}
@@ -543,8 +612,27 @@ function rangeSummary(turns, prices, conversations) {
   };
 }
 
+/**
+ * 给逐请求记录补上折算费用（美元）：requests 为监控快照里的请求列表，按模型名匹配价目（与 costOf 同一套 priceFor）。
+ * 没有价目、请求出错、或三项 Token 全缺失的记录 costUsd=null，不计入、不猜测。返回新数组，不修改入参。
+ * @param {any[]} requests
+ * @param {Record<string, any>} prices
+ */
+function annotateRequestCosts(requests, prices) {
+  if (!Array.isArray(requests)) return [];
+  const nz = (v) => v !== null && v !== undefined;
+  return requests.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const p = r.status === "error" ? null : priceFor(prices, r.model);
+    if (!p || !(nz(r.inputTokens) || nz(r.cacheReadTokens) || nz(r.outputTokens))) return { ...r, costUsd: null };
+    const usd = ((r.inputTokens || 0) * p.input + (r.cacheReadTokens || 0) * p.cacheRead + (r.outputTokens || 0) * p.output) / 1e6;
+    return { ...r, costUsd: Math.round(usd * 1e6) / 1e6 };
+  });
+}
+
 module.exports = {
   SummaryData,
+  annotateRequestCosts,
   startOfDay,
   decodeStepMetadata,
   readConversationTurns,

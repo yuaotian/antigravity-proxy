@@ -51,6 +51,7 @@ const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
 const { SummaryDataMod, SummaryCore } = require("./lib/monitorShared");
+const { buildUsageView } = require("./lib/usageView");
 
 const CONFIG_SECTION = "antigravityProxy";
 // 首次引导只执行一次（全局状态，不随工作区变化）
@@ -363,6 +364,12 @@ function activate(context) {
     openSettings,
     openLogsWindow,
     pickLanguage,
+    // G 方案监控页：用量聚合（只读）与摘要设置读写（价目 / 字段）；这三项在下方创建，openMonitor 调用时才取值
+    summaryData,
+    getSummaryConfig: summaryConfig,
+    updateSummaryConfig,
+    // 用户自定义价目（不含内置项）：价格页据此区分「内置 / 覆盖内置 / 自定义」
+    getUserPrices: summaryUserPrices,
     t: tr,
     lang: currentLang,
     version: extVersion,
@@ -370,6 +377,8 @@ function activate(context) {
 
   // ---- 会话摘要位：version.dll 把注入脚本挂进 Agent 聊天页，本插件提供只读数据桥与设置读写 ----
   const summaryData = new SummaryDataMod.SummaryData();
+  /** 用户自定义价目（不含内置项）：监控页价格页据此区分「内置 / 覆盖内置 / 自定义」；监控面板与数据桥共用这一个读取入口 */
+  const summaryUserPrices = () => SummaryCore.sanitizeUserPrices(vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`).get("prices", {}));
   /** 读取并校验摘要设置（字段、风格、单位、价目），附带当前界面语言 */
   const summaryConfig = () => {
     const c = vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`);
@@ -394,6 +403,8 @@ function activate(context) {
     const defaults = SummaryCore.sanitizeConfig({});
     const same = (/** @type {any} */ x, /** @type {any} */ y) => JSON.stringify(x) === JSON.stringify(y);
     const put = (/** @type {string} */ key, /** @type {any} */ value, /** @type {any} */ def) => c.update(key, same(value, def) ? undefined : value, target);
+    // 摘要位总开关：只接受布尔值；与默认值（true）相同时删除该项
+    if (typeof patch.enabled === "boolean") await put("enabled", patch.enabled, defaults.enabled);
     if (patch.style !== undefined && SummaryCore.STYLES.includes(patch.style)) await put("style", patch.style, defaults.style);
     if (patch.unit !== undefined && SummaryCore.UNITS.includes(patch.unit)) await put("unit", patch.unit, defaults.unit);
     if (patch.titleFields) await put("titleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.titleFields)), SummaryCore.serializeFields(defaults.titleFields));
@@ -402,6 +413,8 @@ function activate(context) {
     if (patch.clientPlacement !== undefined && SummaryCore.PLACEMENTS.includes(patch.clientPlacement)) await put("clientPlacement", patch.clientPlacement, defaults.clientPlacement);
     if (patch.clientTitleFields) await put("clientTitleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.clientTitleFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientTitleFields));
     if (patch.clientUsageFields) await put("clientUsageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.clientUsageFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientUsageFields));
+    // 价目：只写用户自定义项（内置默认价目不落盘）；写入前再校验一次，与默认值 {} 相同时删除该项，保持 settings.json 干净
+    if (patch.prices && typeof patch.prices === "object") await put("prices", SummaryCore.sanitizeUserPrices(patch.prices), {});
   };
   /** 注入脚本路径：打包后在 media/，仓库内开发时 summary-core.js 位于 resources/shared/ */
   const summaryScripts = () => {
@@ -413,6 +426,8 @@ function activate(context) {
     data: summaryData,
     getConfig: summaryConfig,
     updateConfig: updateSummaryConfig,
+    // 监控页用量视图：桌面 MCP App 经数据桥的 /v1/usage 取数，口径与 IDE 监控面板一致
+    getUsage: () => buildUsageView({ summaryData, getSummaryConfig: summaryConfig, getUserPrices: summaryUserPrices }),
     scripts: summaryScripts(),
     log,
     onAction: async ({ type, id, client }) => {

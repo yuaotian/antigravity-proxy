@@ -120,6 +120,8 @@ test("H1/H2 静态 CSP 守卫：IDE 前端脚本与模板绝不使用 style 属�
   const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\r\n]*/g, "$1");
   const ideFiles = [
     path.join(__dirname, "../media/monitor.js"),
+    // G 方案监控页各页面渲染，同样受 CSP 约束：不得出现内联 style 与内联事件
+    path.join(__dirname, "../media/monitor-pages.js"),
     path.join(__dirname, "../media/celebration.js"),
     path.join(__dirname, "../media/sidebar.js"),
     path.join(__dirname, "../lib/monitorPanel.js"),

@@ -228,19 +228,32 @@
     "gemini-2.5-flash-lite": price(0.1, 0.01, 0.4),
   });
 
+  /**
+   * 校验用户自定义价目（不含内置项）：最多 64 条、名称最长 80 字符、数值非负。
+   * 读取设置（sanitizeConfig）与写回设置（扩展宿主 updateSummaryConfig）共用这一份校验，避免两处口径漂移。
+   * @param {any} raw
+   * @returns {Record<string, { input: number, cacheRead: number, output: number }>}
+   */
+  function sanitizeUserPrices(raw) {
+    /** @type {Record<string, { input: number, cacheRead: number, output: number }>} */
+    const out = {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw).slice(0, 64)) {
+        if (!k || typeof v !== "object" || v === null) continue;
+        const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
+        out[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
+      }
+    }
+    return out;
+  }
+
   /** 校验整份摘要配置 */
   function sanitizeConfig(raw) {
     const r = raw && typeof raw === "object" ? raw : {};
     const style = STYLES.includes(String(r.style)) ? String(r.style) : "a";
     const unit = UNITS.includes(String(r.unit)) ? String(r.unit) : "cn";
-    const prices = {};
-    if (r.prices && typeof r.prices === "object" && !Array.isArray(r.prices)) {
-      for (const [k, v] of Object.entries(r.prices).slice(0, 64)) {
-        if (!k || typeof v !== "object" || v === null) continue;
-        const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
-        prices[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
-      }
-    }
+    // 用户价目先校验；下方再合并内置默认价目
+    const prices = sanitizeUserPrices(r.prices);
     // 合并内置默认价目：用户项在前、默认项在后（priceFor 按键顺序命中，同名时用户设置优先）；归一化后与用户项同名的默认项直接跳过
     const taken = new Set(Object.keys(prices).map(normPriceKey));
     for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
@@ -479,6 +492,7 @@
     sanitizeFields,
     serializeFields,
     sanitizeConfig,
+    sanitizeUserPrices,
     DEFAULT_PRICES,
     normPriceKey,
     formatTokens,

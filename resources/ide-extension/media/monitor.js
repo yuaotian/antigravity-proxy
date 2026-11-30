@@ -59,6 +59,8 @@
     proxyHealth: null,
     /** 桌面端只读代理/日志摘要面板 */
     desktopSubView: "monitor", // "monitor" | "proxy"
+    /** G 方案当前页（ov/rq/er/ac/pr/st/mo/sm/tk/sa/sd），由图标轨切换 */
+    page: "ov",
     /** @type {any} */
     desktopProxyInfo: null,
     desktopLink: null,
@@ -104,7 +106,8 @@
       else if (k === "disabled") /** @type {any} */ (el).disabled = v;
       else el.setAttribute(k, v === true ? "" : String(v));
     }
-    for (const c of children.flat()) {
+    // 递归展开嵌套数组：页面渲染里会把多个节点放进数组再作为一个子项传入，只展开一层会把内层数组当成文本显示成 [object HTMLParagraphElement]
+    for (const c of children.flat(Infinity)) {
       if (c === null || c === undefined || c === false) continue;
       el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     }
@@ -1017,29 +1020,129 @@
   // ============================================================
   // 整体渲染
   // ============================================================
+  // ============================================================
+  // G 方案「极光图标轨」外壳：悬浮图标轨 + 页头 + 页面容器
+  // ============================================================
+  /** 十一页：[页面 id, 图标名, 完整名, 图标轨短标签]；名称用函数返回，词条 key 写成字面量，i18n 测试才扫得到 */
+  const G_NAV = [
+    ["ov", "grid", () => T("mon.g.nav.ov"), () => T("mon.g.navS.ov")],
+    ["rq", "list", () => T("mon.g.nav.rq"), () => T("mon.g.navS.rq")],
+    ["er", "alert", () => T("mon.g.nav.er"), () => T("mon.g.navS.er")],
+    ["ac", "user", () => T("mon.g.nav.ac"), () => T("mon.g.navS.ac")],
+    ["pr", "tag", () => T("mon.g.nav.pr"), () => T("mon.g.navS.pr")],
+    ["st", "gear", () => T("mon.g.nav.st"), () => T("mon.g.navS.st")],
+    ["mo", "ring", () => T("mon.g.nav.mo"), () => T("mon.g.navS.mo")],
+    ["sm", "dual", () => T("mon.g.nav.sm"), () => T("mon.g.navS.sm")],
+    ["tk", "layers", () => T("mon.g.nav.tk"), () => T("mon.g.navS.tk")],
+    ["sa", "bot", () => T("mon.g.nav.sa"), () => T("mon.g.navS.sa")],
+    ["sd", "folder", () => T("mon.g.nav.sd"), () => T("mon.g.navS.sd")],
+  ];
+
+  /** 各页面渲染（monitor-pages.js）；t 用包装函数，语言切换后自动取最新的 T */
+  const Pages = win.AGPMonitorPages
+    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render() })
+    : null;
+  const gIcon = (name) => (Pages ? Pages.ic(name) : null);
+
+  /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
+  function gotoPage(id) {
+    state.page = G_NAV.some((n) => n[0] === id) ? id : "ov";
+    state.desktopSubView = "monitor";
+    if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
+    render();
+    window.scrollTo(0, 0);
+    const a = document.querySelector(`.g-rail a[data-v="${state.page}"]`);
+    if (a) a.focus({ preventScroll: true });
+  }
+
+  /** 左侧悬浮图标轨：图标加小标签，当前页 aria-current=page */
+  function buildGRail() {
+    return h("nav", { class: "g-rail", "aria-label": T("mon.g.pageAria") },
+      h("span", { class: "g-logo" }, gIcon("bolt")),
+      G_NAV.map((it) => h("a", {
+        href: `#${it[0]}`,
+        title: it[2](),
+        "aria-label": it[2](),
+        "data-v": it[0],
+        "aria-current": state.page === it[0] ? "page" : null,
+        on: { click: (ev) => { ev.preventDefault(); gotoPage(it[0]); } },
+      }, gIcon(it[1]), h("span", { text: it[3]() }))),
+    );
+  }
+
+  /** 页头：页面标题 + 绑定状态徽标 + 操作按钮；IDE 主题跟随 VS Code，只有桌面端提供浅 / 深色切换 */
+  function buildGTop() {
+    const mon = state.monitor || {};
+    const statusMap = {
+      bound: { cls: "ok", text: T("mon.stateBound") },
+      unbound: { cls: "primary", text: T("mon.stateUnbound") },
+      stale: { cls: "warn", text: T("mon.stateStale") },
+      paused: { cls: "warn", text: T("mon.statePaused") },
+    };
+    const st = statusMap[mon.bindState] || statusMap.unbound;
+    const inProxy = HOST_TYPE === "desktop" && state.desktopSubView === "proxy";
+    const cur = G_NAV.find((n) => n[0] === state.page) || G_NAV[0];
+    const btn = (iconName, label, onClick) => h("button", { type: "button", class: "g-tbtn", title: label, on: { click: onClick } }, gIcon(iconName), h("span", { text: label }));
+    return h("header", { class: "g-top" },
+      h("h1", { id: "g-title", text: inProxy ? T("mon.desktopProxyTitle") : cur[2]() }),
+      h("span", { class: `badge ${st.cls}`, text: st.text }),
+      h("span", { class: "g-sp" }),
+      inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); post({ type: "getUsage" }); }),
+      HOST_TYPE === "ide"
+        ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
+        : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
+      HOST_TYPE === "ide" ? btn("list", T("mon.navLogs"), () => post({ type: "openLogs" })) : null,
+      HOST_TYPE === "ide" ? btn("info", T("side2.languageTitle"), () => post({ type: "pickLanguage" })) : null,
+      HOST_TYPE === "desktop" ? btn("theme", T("mon.g.themeToggle"), () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "light" : "dark"; }) : null,
+    );
+  }
+
+  /** 原有的会话监控板块（会话选择、核心指标、公告、趋势、近期请求）；尚未登记新页面的入口暂时回落到这里，保证不丢功能 */
+  function buildGLegacy() {
+    return h("div", { class: "g-legacy" },
+      buildSessionCard(),
+      buildStatStrip(),
+      buildAnnouncementCard(),
+      buildTrendCard(),
+      buildRequestsCard(),
+    );
+  }
+
+  /** 当前页内容：桌面代理子视图优先；其次取 monitor-pages.js 登记的页面；否则回落到旧板块 */
+  function buildGPage() {
+    if (HOST_TYPE === "desktop" && state.desktopSubView === "proxy") return buildDesktopProxyView();
+    const builder = Pages && Pages.builders[state.page];
+    if (!builder) return buildGLegacy();
+    // 概览页顶部保留公开公告卡（庆祝动效挂载在 #ann-card 上）；与会话相关的页面顶部放会话选择条，否则没法关联会话
+    const head = [];
+    if (state.page === "ov") head.push(buildAnnouncementCard());
+    if (["rq", "er", "mo"].includes(state.page)) head.push(buildSessionCard());
+    return [head.length ? h("div", { class: "g-head" }, head) : null, builder()];
+  }
+
+  function buildGLayout() {
+    return h("div", { class: "g-layout" },
+      buildGRail(),
+      h("div", { class: "g-shell" },
+        buildGTop(),
+        h("main", { class: "g-main", id: "g-page" }, buildGPage()),
+      ),
+    );
+  }
+
   function render() {
     document.documentElement.lang = (I18n && I18n.HTML_LANG[LANG]) || "en";
+    // 重绘前记下当前焦点控件（带 data-f 标记的），重绘后还原：后台轮询、设置回推都会整页重绘，不还原会丢掉键盘焦点和输入框光标
+    const ae = document.activeElement;
+    const focusKey = ae && ae.getAttribute ? ae.getAttribute("data-f") : null;
+    const caret = focusKey && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
     app.textContent = "";
 
-    const mainBody = state.desktopSubView === "proxy" && HOST_TYPE === "desktop"
-      ? [buildDesktopProxyView()]
-      : [
-          buildSessionCard(),
-          buildStatStrip(),
-          buildAnnouncementCard(),
-          buildTrendCard(),
-          buildRequestsCard(),
-        ];
-
     app.append(
-      h("div", { class: "mon-shell" },
-        buildRail(),
-        h("div", { class: "mon-main" },
-          buildTopbar(),
-          h("main", { class: "mon-content" }, mainBody),
-        ),
-      ),
-      buildAnnouncementModal(),
+      buildGLayout(),
+      // 弹窗没打开时返回 null：不能直接传给 append，否则页面底部会多出一个文本节点“null”
+      ...[buildAnnouncementModal()].filter(Boolean),
       h("div", {
         class: `toast ${state.toastKind}`,
         id: "mon-toast",
@@ -1047,6 +1150,15 @@
         text: state.toastText,
       }),
     );
+    if (focusKey) {
+      const el = document.querySelector(`[data-f="${focusKey}"]`);
+      if (el && el !== document.activeElement && typeof el.focus === "function") {
+        el.focus({ preventScroll: true });
+        if (caret && typeof el.setSelectionRange === "function") {
+          try { el.setSelectionRange(caret[0], caret[1]); } catch { /* 个别输入类型不支持，忽略 */ }
+        }
+      }
+    }
   }
 
   // Esc 关闭公告详情弹窗并返回原焦点
@@ -1118,6 +1230,21 @@
           render();
         }
         break;
+      case "saveResult":
+        // 桌面端设置 / 价目写入的结果（写入由 IDE 数据桥完成，IDE 没在运行时会失败）
+        if (msg.ok) {
+          showToast("info", T("mon.g.saved"));
+        } else {
+          showToast("error", msg.reason === "noBridge" ? T("mon.g.saveNoIde") : T("mon.g.saveFailed"));
+          // 页面上的乐观改动没写进去：重新取一次，让界面回到真实状态
+          post({ type: "getUsage" });
+        }
+        break;
+      case "usageUpdate":
+        // G 方案概览 / 价格 / 设置页的只读用量数据（按天、区间、价目）；读库失败时 usage.available=false，页面显示「暂时读不到」，不填假数据
+        state.usage = msg.usage || null;
+        scheduleBackgroundRender();
+        break;
       case "toast":
         showToast(msg.kind, msg.text);
         break;
@@ -1129,4 +1256,6 @@
   // 首帧骨架立即以 data-lang 渲染（等待宿主 init，绝不混入示例数据）
   render();
   post({ type: "ready" });
+  // 紧跟 ready 再要一次用量：消息按顺序处理，宿主先完成 init，再推送 usageUpdate
+  post({ type: "getUsage" });
 })();

@@ -516,7 +516,36 @@
     };
   }
 
+  /**
+   * 标出「缓存骤降」请求：同一模型上一条成功请求的命中率 >= 50%，本条 < 20%，且本条输入加缓存读取 >= 4000。
+   * requests 为最新在前（与 normalizeSessionSnapshot 输出一致）；只在缓存口径明确为「不计入输入」时判定，口径未知不误报。
+   * gap 为两条请求的时间间隔（秒）；任一条没有时间戳时为 null，不猜测。
+   * @param {any[]} requests
+   * @param {false | true | "unknown"} cacheIncludedInInput
+   * @returns {Map<number, { prev: number, cur: number, gap: number | null }>}
+   */
+  function annotateCacheDrops(requests, cacheIncludedInInput) {
+    const out = new Map();
+    if (!Array.isArray(requests) || normalizeCacheAccounting(cacheIncludedInInput) !== false) return out;
+    const hit = (r) => computeCacheHitRate(r.inputTokens, r.cacheReadTokens, false);
+    requests.forEach((r, k) => {
+      if (!r || r.status !== "ok") return;
+      const cur = hit(r);
+      if (cur === null) return;
+      const prev = requests.slice(k + 1).find((x) => x && x.status === "ok" && x.model === r.model);
+      if (!prev) return;
+      const before = hit(prev);
+      if (before === null) return;
+      if (before >= 50 && cur < 20 && (r.inputTokens || 0) + (r.cacheReadTokens || 0) >= 4000) {
+        const gap = r.tsMs && prev.tsMs ? Math.max(0, Math.round((r.tsMs - prev.tsMs) / 1000)) : null;
+        out.set(k, { prev: before, cur, gap });
+      }
+    });
+    return out;
+  }
+
   return Object.freeze({
+    annotateCacheDrops,
     MAX_TITLE_LEN,
     MAX_REQUESTS,
     MAX_TREND_BUCKETS,

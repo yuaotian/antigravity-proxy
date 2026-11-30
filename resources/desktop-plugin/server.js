@@ -16,6 +16,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { buildDesktopAppHtml } = require("./ui-builder");
+const { createUsageClient } = require("./usage-client");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -114,6 +115,8 @@ function createDesktopMcpServer(opts = {}) {
     now,
   });
   const getProxyInfo = opts.proxyInfoProvider || (() => readDesktopProxyReadOnly());
+  /** 监控页用量读取与设置写回：转发给 IDE 的摘要数据桥（设置存在 IDE 的用户设置里，桌面进程写不了）；可注入以便单测 */
+  const usageClient = opts.usageClient || createUsageClient({ home: opts.home });
   /** 联动上下文（桌面客户端目录、IDE 目录、本地 VSIX）；可注入以便单测，默认只做目录探测，不联网 */
   const getLinkContext = opts.linkContextProvider || (() => ({
     clientDir: ClientPatch.findClientDirs()[0] || "",
@@ -393,6 +396,34 @@ function createDesktopMcpServer(opts = {}) {
       },
       _meta: { ui: { visibility: ["app"] } },
     },
+    {
+      name: "monitor_get_usage",
+      title: "Get Usage View (Read-Only)",
+      description: "App-only read tool returning per-day usage, period summaries, built-in and user prices and the summary settings. It reads through the IDE summary data bridge, so the IDE must be running; otherwise it returns available=false.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_save_config",
+      title: "Save Summary Settings and Prices",
+      description: "App-only tool that forwards summary settings and user prices to the IDE data bridge, which validates them and stores them in the IDE user settings. The IDE must be running.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+          style: { type: "string" },
+          unit: { type: "string" },
+          titleFields: { type: "array" },
+          usageFields: { type: "array" },
+          clientPlacement: { type: "string" },
+          clientTitleFields: { type: "array" },
+          clientUsageFields: { type: "array" },
+          prices: { type: "object" },
+        },
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
   ];
 
   const resources = [
@@ -606,6 +637,34 @@ function createDesktopMcpServer(opts = {}) {
           result: {
             content: [{ type: "text", text: `Proxy: ${proxyInfo.proxySummary}` }],
             structuredContent: { proxyInfo },
+          },
+        };
+      }
+
+      if (name === "monitor_get_usage") {
+        // 只读：经 IDE 数据桥取用量视图；IDE 没在运行时 available=false，页面显示「暂时读不到」，不填假数据
+        const usage = await usageClient.getUsage();
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: usage && usage.available ? "Usage view ready" : "Usage unavailable (the IDE data bridge is not running)" }],
+            structuredContent: { usage },
+          },
+        };
+      }
+
+      if (name === "monitor_save_config") {
+        // 写入由 IDE 数据桥校验后落盘；成功后顺带返回最新用量视图，页面立即显示写入后的真实状态
+        const saved = await usageClient.saveConfig(args);
+        const ok = Boolean(saved && saved.ok);
+        const usage = ok ? await usageClient.getUsage() : undefined;
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: ok ? "saved" : `save failed: ${(saved && saved.reason) || "unknown"}` }],
+            structuredContent: { configSaved: { ok, reason: (saved && saved.reason) || "" }, usage },
           },
         };
       }

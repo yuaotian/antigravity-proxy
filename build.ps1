@@ -961,6 +961,8 @@ if (Test-Path $desktopPluginSrc) {
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "server.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "ui-builder.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "desktop-bridge.js") -Destination $desktopPluginOut -Force
+    # 桌面监控页的用量读取与设置写回经它转发给 IDE 的摘要数据桥
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "usage-client.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "assets") -Destination $desktopPluginOut -Recurse -Force
 
     # 同步插件版本号
@@ -982,7 +984,7 @@ if (Test-Path $desktopPluginSrc) {
     foreach ($hf in @("httpClient.js", "tunnel.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\lib\$hf") -Destination (Join-Path $dpSharedDir $hf) -Force
     }
-    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor.js")) {
+    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
     # 界面翻译 Sidecar（由客户端托管生命周期）与词典目录

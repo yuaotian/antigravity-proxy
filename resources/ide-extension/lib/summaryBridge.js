@@ -46,7 +46,8 @@ class SummaryBridge {
    * @param {{
    *   data: { session: (id: string, prices: any) => any, today: (prices: any) => any },
    *   getConfig: () => any,
-   *   updateConfig: (patch: { style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[] }) => Promise<void>,
+   *   updateConfig: (patch: { enabled?: boolean, style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[], prices?: Record<string, any> }) => Promise<void>,
+   *   getUsage?: () => any,
    *   onAction: (action: { type: string, id?: string, client?: boolean }) => Promise<{ handled: boolean } | void> | { handled: boolean } | void,
    *   scripts: string[],
    *   log: (level: "debug" | "info" | "warn" | "error", text: string) => void,
@@ -197,6 +198,10 @@ class SummaryBridge {
     if (req.method === "GET" && url.pathname === "/v1/periods") {
       return this.send(res, req, 200, { periods: this.deps.data.periods(cfg.prices) });
     }
+    // 监控页用量视图（桌面 MCP App 经此取数）：按天用量、区间汇总、内置与用户价目、摘要设置；读库失败时 available=false
+    if (req.method === "GET" && url.pathname === "/v1/usage") {
+      return this.send(res, req, 200, { usage: this.deps.getUsage ? this.deps.getUsage() : { available: false } });
+    }
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
@@ -210,6 +215,9 @@ class SummaryBridge {
       if (typeof body.clientPlacement === "string") patch.clientPlacement = body.clientPlacement;
       if (Array.isArray(body.clientTitleFields)) patch.clientTitleFields = body.clientTitleFields.filter((x) => typeof x === "string").slice(0, 16);
       if (Array.isArray(body.clientUsageFields)) patch.clientUsageFields = body.clientUsageFields.filter((x) => typeof x === "string").slice(0, 16);
+      // 摘要位总开关与用户价目（桌面监控页的设置 / 价格页写入）；取值与条目数由 updateConfig 再校验（sanitizeUserPrices）
+      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+      if (body.prices && typeof body.prices === "object" && !Array.isArray(body.prices)) patch.prices = body.prices;
       await this.deps.updateConfig(patch);
       return this.send(res, req, 200, { config: this.deps.getConfig() });
     }
