@@ -39,11 +39,16 @@ function makeEnv(body) {
   return { document: doc, MutationObserver: FakeMO, setTimeout: () => 1, clearTimeout: () => {}, now: () => 0 };
 }
 
-test('核心：精确、忽略大小写、保留首尾空白、模板与未命中', () => {
-  const c = Core.compileDict(DICT);
+test('核心：精确、忽略大小写、保留首尾空白、模板（含占位符子词翻译）与未命中', () => {
+  const c = Core.compileDict({
+    exact: { ...DICT.exact, 'No Project': '无项目' },
+    templates: [...DICT.templates, ['Select project, current: {project}', '选择项目，当前：{project}']],
+  });
   assert.equal(Core.translateString('New conversation', c), '新建对话');
   assert.equal(Core.translateString('  settings ', c), '  设置 ');
   assert.equal(Core.translateString('Delete foo.txt?', c), '删除 foo.txt？');
+  assert.equal(Core.translateString('Select project, current: No Project', c), '选择项目，当前：无项目');
+  assert.equal(Core.translateString('Select project, current: MyRepo', c), '选择项目，当前：MyRepo');
   assert.equal(Core.translateString('Unknown label', c), null);
   assert.equal(Core.translateString('x'.repeat(Core.MAX_TEXT_LEN + 1), c), null);
 });

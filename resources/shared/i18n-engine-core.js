@@ -69,7 +69,10 @@
         if (!m) continue;
         out = t.out.replace(/\{(\w+)\}/g, (all, name) => {
           const i = t.names.indexOf(name);
-          return i >= 0 ? m[i + 1] : all;
+          if (i < 0) return all;
+          const val = m[i + 1];
+          const sub = compiled.exact.get(val) ?? compiled.lower.get(val.toLowerCase());
+          return sub !== undefined ? sub : val;
         });
         break;
       }
