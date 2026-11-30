@@ -199,16 +199,25 @@ const ratio = (cache, input) => {
 };
 
 /**
- * 按模型名匹配价目（美元 / 百万 Token）：先精确匹配，再忽略括号内档位后匹配。
+ * 按模型名匹配价目（美元 / 百万 Token），依次尝试：
+ *   1) 精确匹配；
+ *   2) 忽略末尾括号档位与大小写、空白视为连字符后匹配（“Gemini 4 Neon (XHigh)” 命中 gemini-4-neon）；
+ *   3) 型号加后缀匹配（gemini-4-neon-xhigh 命中 gemini-4-neon），多个前缀同时命中时取最长的，避免误配。
+ * 归一化规则须与 summary-core.js 的 normPriceKey 保持一致。
  * @param {Record<string, any>} prices
  * @param {string} model
  */
 function priceFor(prices, model) {
   if (!prices || typeof prices !== "object" || !model) return null;
-  const norm = (s) => String(s).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase();
-  const exact = Object.keys(prices).find((k) => k.trim().toLowerCase() === model.trim().toLowerCase());
-  const loose = exact || Object.keys(prices).find((k) => norm(k) === norm(model));
-  const p = loose ? prices[loose] : null;
+  const norm = (s) => String(s).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase().replace(/\s+/g, "-");
+  const keys = Object.keys(prices);
+  const name = String(model);
+  const target = norm(name);
+  const exact = keys.find((k) => k.trim().toLowerCase() === name.trim().toLowerCase());
+  const loose = exact || keys.find((k) => norm(k) === target);
+  // 后缀匹配：同一型号的不同档位后缀（-xhigh、-thinking 等）沿用基础型号价目
+  const byPrefix = loose || keys.filter((k) => norm(k) && target.startsWith(`${norm(k)}-`)).sort((a, b) => norm(b).length - norm(a).length)[0];
+  const p = byPrefix ? prices[byPrefix] : null;
   if (!p || typeof p !== "object") return null;
   const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
   return { input: num(p.input), cacheRead: num(p.cacheRead ?? p.cache), output: num(p.output) };

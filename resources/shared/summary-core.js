@@ -66,7 +66,7 @@
       perTurn: "逐轮用量", recentTurns: "最近 {n} 轮", context: "上下文窗口", limit: "上限 {v}", mainAgent: "当前会话",
       ctxWarn: "已用 {p}%，接近提醒线", ctxCrit: "已用 {p}%，建议压缩上下文", live: "实时指标", lastVsAvg: "上一轮 / 会话均值",
       cacheHit: "缓存命中", ttft: "首字时长", reqs: "请求轮数", failed: "失败 {n}", cost: "折算费用", avg: "均值 {v}",
-      costHint: "按自定义价目折算，仅供参考", noPrice: "未设置价目", updatedAt: "数据更新于 {t}", openMonitor: "打开完整监控",
+      costHint: "按内置价目折算，仅供参考", noPrice: "无匹配价目", updatedAt: "数据更新于 {t}", openMonitor: "打开完整监控",
       quota: "额度", allGroups: "所有分组", currentModel: "当前模型", fiveHour: "5 小时", weekly: "每周",
       resetIn: "{d}后重置 · {t}", full: "满额", today: "今日", thisSession: "本会话", todayUsage: "今日用量", sessionUsage: "本会话用量",
       allClients: "本机所有客户端", tokenTotal: "Token 合计", requests: "{n} 次请求", modelShare: "模型消耗占比", byToken: "按 Token",
@@ -91,7 +91,7 @@
       perTurn: "Per turn", recentTurns: "Last {n} turns", context: "Context window", limit: "Limit {v}", mainAgent: "This conversation",
       ctxWarn: "{p}% used, nearing the warning line", ctxCrit: "{p}% used, consider compacting", live: "Live metrics", lastVsAvg: "Last / avg",
       cacheHit: "Cache hit", ttft: "First token", reqs: "Requests", failed: "{n} failed", cost: "Cost estimate", avg: "avg {v}",
-      costHint: "Estimated from your price table", noPrice: "No prices set", updatedAt: "Updated {t}", openMonitor: "Open full monitor",
+      costHint: "Estimated from built-in prices; reference only", noPrice: "No matching price", updatedAt: "Updated {t}", openMonitor: "Open full monitor",
       quota: "Quota", allGroups: "All groups", currentModel: "Current model", fiveHour: "5 hours", weekly: "Weekly",
       resetIn: "Resets in {d} · {t}", full: "Full", today: "Today", thisSession: "Session", todayUsage: "Usage today", sessionUsage: "Session usage",
       allClients: "All local clients", tokenTotal: "Tokens", requests: "{n} requests", modelShare: "By model", byToken: "By tokens",
@@ -116,7 +116,7 @@
       perTurn: "По ходам", recentTurns: "Последние ходы: {n}", context: "Окно контекста", limit: "Лимит {v}", mainAgent: "Этот диалог",
       ctxWarn: "Занято {p}%, близко к порогу", ctxCrit: "Занято {p}%, стоит сжать контекст", live: "Текущие показатели", lastVsAvg: "Последний / среднее",
       cacheHit: "Попадания в кэш", ttft: "Первый токен", reqs: "Запросы", failed: "Ошибок: {n}", cost: "Оценка стоимости", avg: "в среднем {v}",
-      costHint: "Оценка по вашей таблице цен", noPrice: "Цены не заданы", updatedAt: "Обновлено {t}", openMonitor: "Открыть полный монитор",
+      costHint: "Оценка по встроенному прайсу, только для справки", noPrice: "Нет подходящей цены", updatedAt: "Обновлено {t}", openMonitor: "Открыть полный монитор",
       quota: "Квота", allGroups: "Все группы", currentModel: "Текущая модель", fiveHour: "5 часов", weekly: "Неделя",
       resetIn: "Сброс через {d} · {t}", full: "Полная", today: "Сегодня", thisSession: "Сессия", todayUsage: "Использование сегодня", sessionUsage: "Использование сессии",
       allClients: "Все локальные клиенты", tokenTotal: "Токены", requests: "Запросов: {n}", modelShare: "По моделям", byToken: "По токенам",
@@ -193,6 +193,41 @@
     return (Array.isArray(list) ? list : []).filter((x) => x && x.on).map((x) => x.id);
   }
 
+  // ============================================================
+  // 内置默认价目
+  // ============================================================
+
+  /** 价目键归一化：去掉末尾括号档位（如“(XHigh)”）、转小写、空白改连字符，使“Gemini 4 Neon (XHigh)”与“gemini-4-neon”等价；规则须与 summary-data.js 的 priceFor 保持一致 */
+  function normPriceKey(s) {
+    return String(s).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase().replace(/\s+/g, "-");
+  }
+
+  const price = (input, cacheRead, output) => Object.freeze({ input, cacheRead, output });
+  const GEMINI_31_PRO = price(2, 0.2, 12);
+
+  /**
+   * 内置默认价目（美元 / 百万 Token，Standard 档文本口径，键为监控里显示的模型 slug）。
+   * 来源：https://aistudio.google.com/docs/pricing（2026-11-30 核对，页面没有“最后更新”日期）。
+   * 仅供参考：Antigravity 按额度计费；3.1 Pro 只收录 ≤200k 提示档，音频输入与缓存存储费不计；
+   * 带促销期的模型（4 系 Carbon / Argon、3.6 / 3.8 Flash）按促销到期后的标准价给出。
+   * 未收录的模型不计入费用并标记 partial；用户在 antigravityProxy.summary.prices 里的同名项优先。
+   */
+  const DEFAULT_PRICES = Object.freeze({
+    "gemini-4-carbon": price(4, 0.2, 20),
+    "gemini-4-argon": price(4, 0.2, 20),
+    "gemini-4-neon": price(3, 0.15, 15),
+    "gemini-4-hydrogen": price(1.5, 0.075, 7.5),
+    "gemini-3.8-flash": price(1.5, 0.15, 7.5),
+    "gemini-3.6-flash": price(1.5, 0.15, 7.5),
+    "gemini-3.5-flash-lite": price(0.3, 0.03, 2.5),
+    "gemini-3.1-flash-lite": price(0.25, 0.025, 1.5),
+    "gemini-3-flash-preview": price(0.5, 0.05, 3),
+    "gemini-3.1-pro-preview": GEMINI_31_PRO,
+    // 监控里常见的无 preview 后缀写法，价目与上一行相同
+    "gemini-3.1-pro": GEMINI_31_PRO,
+    "gemini-2.5-flash-lite": price(0.1, 0.01, 0.4),
+  });
+
   /** 校验整份摘要配置 */
   function sanitizeConfig(raw) {
     const r = raw && typeof raw === "object" ? raw : {};
@@ -205,6 +240,11 @@
         const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
         prices[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
       }
+    }
+    // 合并内置默认价目：用户项在前、默认项在后（priceFor 按键顺序命中，同名时用户设置优先）；归一化后与用户项同名的默认项直接跳过
+    const taken = new Set(Object.keys(prices).map(normPriceKey));
+    for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
+      if (!taken.has(normPriceKey(k))) prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output };
     }
     return {
       enabled: r.enabled !== false,
@@ -439,6 +479,8 @@
     sanitizeFields,
     serializeFields,
     sanitizeConfig,
+    DEFAULT_PRICES,
+    normPriceKey,
     formatTokens,
     formatCount,
     formatSpeed,

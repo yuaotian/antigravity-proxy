@@ -82,7 +82,10 @@ test("字段清单校验：丢弃未知与重复字段，遗漏的已知字段�
   const cfg = Core.sanitizeConfig({ style: "z", unit: "x", prices: { "M": { input: "2", cache: 0.5, output: -1 }, bad: 3 } });
   assert.equal(cfg.style, "a");
   assert.equal(cfg.unit, "cn");
-  assert.deepEqual(cfg.prices, { M: { input: 2, cacheRead: 0.5, output: 0 } });
+  // 用户项经过校验（非法数值归零、非对象项丢弃）；内置默认价目会一并合并进来，不能再整体比较
+  assert.deepEqual(cfg.prices.M, { input: 2, cacheRead: 0.5, output: 0 });
+  assert.equal(cfg.prices.bad, undefined);
+  assert.deepEqual(cfg.prices["gemini-4-neon"], { input: 3, cacheRead: 0.15, output: 15 });
 });
 
 test("宿主额度归一化与当前分组判定", () => {
@@ -241,6 +244,30 @@ test("无价目时费用为空，部分模型缺价目时标记 partial", () => 
   const partial = buildSessionSummary("x", { mtimeMs: 1, turns }, { a: { input: 1e6, cacheRead: 0, output: 0 } });
   assert.equal(partial.cost, 10);
   assert.equal(partial.costPartial, true);
+});
+
+test("内置默认价目：未配置时 Gemini 模型有折算费用，用户同名项覆盖内置，未收录模型标记 partial", () => {
+  const turn = (model) => ({ gen: 0, tsMs: null, model, input: 1e6, cache: 1e6, output: 1e6, thinking: null, ttftMs: null, decodeMs: null, contextTokens: null, contextLimit: null, error: false });
+  const summarize = (models, prices) => buildSessionSummary("x", { mtimeMs: 1, turns: models.map(turn) }, prices);
+  const defaults = Core.sanitizeConfig({}).prices;
+  // 内置价目：gemini-4-neon 为 输入 3 + 缓存读取 0.15 + 输出 15 = 18.15（各 100 万 Token）
+  const hit = summarize(["gemini-4-neon"], defaults);
+  assert.equal(hit.cost, 18.15);
+  assert.equal(hit.costPartial, false);
+  // 展示名（含括号档位、空格）与带档位后缀的 slug 都沿用基础型号价目
+  assert.equal(summarize(["Gemini 4 Neon (XHigh)"], defaults).cost, 18.15);
+  assert.equal(summarize(["gemini-4-neon-xhigh"], defaults).cost, 18.15);
+  // 用户同名项覆盖内置，且内置同名项不会重复出现在合并后的价目里
+  const merged = Core.sanitizeConfig({ prices: { "Gemini 4 Neon (High)": { input: 1, cacheRead: 0, output: 0 } } }).prices;
+  assert.equal(summarize(["gemini-4-neon"], merged).cost, 1);
+  assert.equal(Object.keys(merged).filter((k) => /gemini[- ]4[- ]neon/i.test(k)).length, 1);
+  // 未收录的模型不计入费用并标记 partial
+  const mixed = summarize(["gemini-4-neon", "some-unknown-model"], defaults);
+  assert.equal(mixed.cost, 18.15);
+  assert.equal(mixed.costPartial, true);
+  // 内置价目是冻结的纯数据：修改合并结果不能污染默认表
+  merged["gemini-4-hydrogen"].input = 999;
+  assert.equal(Core.DEFAULT_PRICES["gemini-4-hydrogen"].input, 1.5);
 });
 
 // ============================================================

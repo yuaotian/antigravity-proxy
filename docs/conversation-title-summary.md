@@ -68,7 +68,7 @@ version.dll（DllMain，IDE 主进程）
 | 上下文占用与上限 | 本地 `gen_metadata`（宿主记录的上下文窗口） |
 | 今日 Token、今日各模型占比 | 本地：今天修改过的会话库里、时间戳落在今天的生成记录（本机所有客户端） |
 | 5 小时 / 每周额度（所有分组）与重置时间 | 宿主 `retrieveUserQuotaSummary` |
-| 折算费用 | 估算：用户在设置里维护的价目（美元 / 百万 Token），仅供参考 |
+| 折算费用 | 估算：默认使用内置 Gemini 价目（`resources/shared/summary-core.js` 的 `DEFAULT_PRICES`，美元 / 百万 Token，Standard 档文本口径，2026-11-30 对照 https://aistudio.google.com/docs/pricing），设置里 `prices` 的同名项覆盖内置；未收录的模型不计入并标记 partial，仅供参考 |
 
 没有做的：上下文按类别（系统提示 / 工具定义 / 工具返回 / 对话）拆分、子 Agent 上下文行。本地没有不读正文就能得到的数据源。
 
@@ -83,7 +83,7 @@ version.dll（DllMain，IDE 主进程）
 | `antigravityProxy.summary.unit` | `"cn"` | `cn` 万/亿，`en` K/M/B |
 | `antigravityProxy.summary.titleFields` | `["io","ctx"]` | 可选 `io ctx tps hit total ttft cost`，顺序即窄宽度下的保留优先级 |
 | `antigravityProxy.summary.usageFields` | `["q5","qw","tps","today"]` | 可选 `q5 qw tps today todayCost qOther` |
-| `antigravityProxy.summary.prices` | `{}` | 例：`{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
+| `antigravityProxy.summary.prices` | `{}`（实际生效的是内置默认价目与此项合并，同名以此项为准） | 例：`{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
 
 DLL 设置（IDE 目录下的 `config.json`）：
 
@@ -132,7 +132,7 @@ IDE 钩子在设置页（路由 `/settings-standalone`，与聊天页同属本�
 - 额度来自宿主自身接口，宿主刚启动时可能拿不到，页面每 10 秒重试直到成功。
 - 跨窗口时宿主自己的会话列表不会实时同步（另一个窗口新建的会话要重载窗口后才出现在列表里），这是宿主行为，与摘要无关。
 - 页面文案支持中 / 俄 / 英三语，跟随 `antigravityProxy.language`；读不到或识别不了的语言回落简体中文。
-- 折算费用只是按用户价目估算；Antigravity 实际按额度计费。
+- 折算费用只是按内置价目（可被设置覆盖）估算；Antigravity 实际按额度计费。内置价目不含音频输入与缓存存储费，3.1 Pro 只按 ≤200k 提示档计价，带促销期的模型按促销结束后的标准价计价，历史请求可能偏高或偏低。
 
 ## 8. 排障
 

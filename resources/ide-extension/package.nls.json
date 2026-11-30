@@ -60,5 +60,5 @@
   "config.summaryClientPlacement.dock": "Docked panel on the right",
   "config.summaryClientTitleFields": "Session fields shown in the desktop client summary, in priority order (session data needs Antigravity IDE running with this extension).",
   "config.summaryClientUsageFields": "Quota and usage fields shown in the desktop client summary, in priority order (quota fields work without the IDE).",
-  "config.summaryPrices": "Optional price table for cost estimates, in USD per million tokens. Keys are model names as shown in the monitor, for example `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity bills by quota, so costs are estimates only."
+  "config.summaryPrices": "Price table for cost estimates, in USD per million tokens. A built-in Gemini price table is used by default (reference only); entries added here override built-in ones with the same model name. Keys are model names as shown in the monitor, for example `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`. Antigravity bills by quota, so costs are estimates only."
 }

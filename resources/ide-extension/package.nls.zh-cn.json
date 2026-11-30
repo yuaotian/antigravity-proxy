@@ -60,5 +60,5 @@
   "config.summaryClientPlacement.dock": "右侧固定面板",
   "config.summaryClientTitleFields": "桌面客户端会话摘要显示的字段，按优先级排序（会话数据需要运行已装本插件的 Antigravity IDE）。",
   "config.summaryClientUsageFields": "桌面客户端额度与用量摘要显示的字段，按优先级排序（额度字段不依赖 IDE）。",
-  "config.summaryPrices": "可选的折算价目（美元 / 百万 Token），键为监控里显示的模型名，例如 `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`。Antigravity 按额度计费，费用仅供参考。"
+  "config.summaryPrices": "折算价目（美元 / 百万 Token）。默认使用内置的 Gemini 价目表（仅供参考），此处填写的同名模型会覆盖内置价目；键为监控里显示的模型名，例如 `{ \"Gemini 3 Pro (High)\": { \"input\": 2, \"cacheRead\": 0.2, \"output\": 12 } }`。Antigravity 按额度计费，费用仅供参考。"
 }
