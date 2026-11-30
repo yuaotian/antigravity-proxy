@@ -1,4 +1,7 @@
 #pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <winsock2.h>
 #include <windows.h>
 #include <atomic>
@@ -259,7 +262,7 @@ namespace Network {
         }
 
         static std::string GetStatsFilePath() {
-            const std::string dir = Core::Logger::GetLogDirectory();
+            const std::string dir = Core::Logger::GetLogDirectoryPath();
             if (dir.empty()) return "";
             return dir + "\\traffic-stats-" + std::to_string(GetCurrentProcessId()) + ".json";
         }
