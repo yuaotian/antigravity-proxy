@@ -105,13 +105,17 @@ $script:VsGeneratorNames = [ordered]@{
 
 # 取 cmake 支持的 VS 生成器名集合（`cmake --help` 里带 "*" 的是默认生成器）
 function Get-CmakeVsGenerators {
+    return @(Get-CmakeGenerators | Where-Object { $_ -match '^Visual Studio \d+ \d{4}$' })
+}
+
+# 取 cmake 支持的全部生成器名（含 Ninja / Makefiles 等非 VS 生成器）。
+# 行格式为 "  <名称> = Generates ..."，名称可能含短横线、点号与空格。
+function Get-CmakeGenerators {
     $names = @()
     try {
         $help = & cmake --help 2>&1
         foreach ($line in $help) {
-            if ($line -match '^\s*\*?\s*(Visual Studio \d+ \d{4})\s*=') {
-                $names += $Matches[1]
-            }
+            if ($line -match '^\s*\*?\s*(\S.*?)\s*=\s*Generates\s') { $names += $Matches[1].Trim() }
         }
     } catch { }
     return @($names)
@@ -145,9 +149,12 @@ function Resolve-CmakeGenerator {
     param([string]$Explicit)
 
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
-        $supported = Get-CmakeVsGenerators
-        if ($supported.Count -gt 0 -and $supported -notcontains $Explicit) {
-            Write-Error "指定的生成器不受当前 CMake 支持: $Explicit（可用: $($supported -join ', ')）"
+        # 用完整生成器列表校验，而非只看 VS 名称：-Generator Ninja 这类同样合法。
+        # 列表取不到时（cmake --help 异常）直接放行，交给 CMake 自己判定。
+        $all = Get-CmakeGenerators
+        if ($all.Count -gt 0 -and $all -notcontains $Explicit) {
+            Write-Error "指定的生成器不受当前 CMake 支持: $Explicit"
+            Write-Host "  可用: $($all -join ', ')" -ForegroundColor DarkGray
             return ""
         }
         return $Explicit
@@ -270,8 +277,8 @@ $cmakeArch = if ($Arch -eq "x64") { "x64" } else { "Win32" }
 
 # 生成器自动探测：硬编码某一版 VS 会在只装了其它版本的机器上直接失败
 $cmakeGenerator = Resolve-CmakeGenerator -Explicit $Generator
+# Resolve-CmakeGenerator 在显式指定无效时已打印原因，这里只负责终止
 if ([string]::IsNullOrWhiteSpace($cmakeGenerator) -and -not [string]::IsNullOrWhiteSpace($Generator)) {
-    Write-Error "生成器无效，已终止"
     exit 1
 }
 Write-Host "  CMake 生成器: $(if ($cmakeGenerator) { $cmakeGenerator } else { '(CMake 默认)' })" -ForegroundColor White

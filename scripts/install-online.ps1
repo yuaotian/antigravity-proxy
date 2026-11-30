@@ -6,7 +6,7 @@
 .DESCRIPTION
     一行命令（在 PowerShell 中粘贴执行，直连 GitHub 优先，失败依次回退 gh-proxy.com、wget.la 镜像）：
 
-      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s))
+      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; & ([scriptblock]::Create($s))
 
     需要传参时把参数加在末尾，例如 ... Create($s)) -Product ide -Version 2.5
 
@@ -131,9 +131,6 @@ $script:Msg = @{
     TokenUse        = @("直连 / 代理访问 GitHub 时使用令牌（来源：{0}，API 限额 5000 次/小时）；镜像请求不带令牌。",
                         "Using a GitHub token for direct/proxied access (from {0}; API limit 5000/hour); mirror requests carry no token.",
                         "Для прямого доступа через прокси используется токен GitHub (из {0}; лимит API 5000/час); запросы к зеркалам идут без токена.")
-    TokenIgnored    = @("提示：-GitHubToken 在 ExtensionOnly 模式下不生效（只下载 Release 资产，不使用 GitHub API）。",
-                        "Note: -GitHubToken has no effect with -ExtensionOnly (it downloads a release asset, not the GitHub API).",
-                        "Примечание: -GitHubToken не действует вместе с -ExtensionOnly (загружается asset релиза, а не GitHub API).")
     ProxyInjected   = @("下载经代理补丁转发到 {0}（与 IDE 相同），失败时改走镜像。", "Downloads go through the proxy patch to {0} (same as the IDE); mirrors are used if that fails.", "Загрузка идёт через патч на прокси {0} (как у IDE); при сбое используются зеркала.")
     ViaProxy        = @("代理 {0}", "proxy {0}", "прокси {0}")
     Direct          = @("直连 github.com", "direct github.com", "напрямую github.com")
@@ -665,8 +662,13 @@ function Resolve-RealPath([string]$Path) {
         $target = $item.Target
         if ($target) {
             if ($target -is [array]) { $target = $target[0] }
-            if (-not [string]::IsNullOrWhiteSpace($target) -and (Test-Path -LiteralPath $target)) {
-                return [IO.Path]::GetFullPath($target)
+            if (-not [string]::IsNullOrWhiteSpace($target)) {
+                # 相对 target 要相对链接所在目录解析：[IO.Path]::GetFullPath 用的是进程 CWD，不对
+                if (-not [IO.Path]::IsPathRooted($target)) {
+                    $target = Join-Path (Split-Path -Parent $item.FullName) $target
+                }
+                $target = [IO.Path]::GetFullPath($target)
+                if (Test-Path -LiteralPath $target) { return $target }
             }
         }
     } catch { }
@@ -912,11 +914,12 @@ function Invoke-ExtensionOnlyInstall {
         return
     }
 
-    # 确定要下载了，再探测代理（会打印提示）
+    # 确定要下载了，再探测代理与令牌（会打印提示）
     Initialize-WebProxy
-    # 本模式只下载 Release 资产，不调用 GitHub API，令牌没有作用
-    if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) { Write-Dim (T "TokenIgnored") }
+    Initialize-GitHubToken
 
+    # 未指定 -Version 时 Resolve-ReleaseTag 要调 api.github.com/releases/latest，
+    # 正是匿名 403 限流的高发点，因此本模式同样需要令牌
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
     $asset = "antigravity-proxy-$tag-ide-extension-win-$arch.vsix"

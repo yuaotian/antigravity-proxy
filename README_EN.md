@@ -108,7 +108,7 @@ Reload the IDE window after installation. The extension restores `version.dll` o
 Paste and run in PowerShell:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; if(-not $s){throw 'Failed to download the install script (direct and mirror both failed)'}; & ([scriptblock]::Create($s))
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; if(-not $s){throw 'Failed to download the install script (direct and mirror both failed)'}; & ([scriptblock]::Create($s))
 ```
 
 The script is fetched from GitHub directly and falls back to the gh-proxy.com and wget.la mirrors in that order. gh-proxy.com returns content byte-identical to the direct fetch; wget.la rewrites the download URLs inside the script to point at itself, so it is tried last.
@@ -201,7 +201,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 **Still failing: online script (extension only, direct GitHub first, mirror as fallback):**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; if(-not $s){throw 'Failed to download the install script (direct and mirror both failed)'}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
 ```
 
 | Status bar | Meaning |

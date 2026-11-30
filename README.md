@@ -110,7 +110,7 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 在 PowerShell 中粘贴执行：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & ([scriptblock]::Create($s))
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & ([scriptblock]::Create($s))
 ```
 
 脚本优先从 GitHub 直连获取，失败时依次回退到 gh-proxy.com 与 wget.la 镜像。gh-proxy.com 返回的内容与直连字节一致；wget.la 会改写脚本内的下载地址（锁死到它自己），所以排在最后。
@@ -208,7 +208,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 **仍然失败：在线脚本（只装插件，直连优先、失败回退镜像）**：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$s=(New-Object Net.WebClient).DownloadString($x);break}catch{}}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
+[Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & ([scriptblock]::Create($s)) -ExtensionOnly -Yes
 ```
 
 | 状态栏 | 含义 |

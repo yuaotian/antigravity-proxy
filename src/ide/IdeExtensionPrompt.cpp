@@ -371,7 +371,7 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
                L"将执行的命令：\n" + command + L"\n\n是否继续？（选择「否」后本版本不再提示）";
     case UiLang::Ru:
         return L"Откроется окно PowerShell для онлайн-установки расширения Antigravity Proxy:\n\n"
-               L"• скрипт установки загружается напрямую с GitHub, при сбое — через зеркало wget.la; пакет расширения — из GitHub Release с проверкой SHA256\n" +
+               L"• скрипт установки загружается напрямую с GitHub, при сбое — через зеркала gh-proxy.com и wget.la; пакет расширения — из GitHub Release с проверкой SHA256\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• прокси из config.json сейчас недоступен: по очереди пробуются локальный прокси, зеркала, прямое подключение "
                                    L"(до 3 попыток, тайм-аут 60 с)\n")
@@ -382,8 +382,8 @@ std::wstring ConfirmOnlineText(UiLang lang, const std::wstring& command, const s
                L"\n\nПродолжить? (Если выбрать «Нет», для этой версии вопрос больше не появится.)";
     default:
         return L"A PowerShell window will open to install the Antigravity Proxy companion extension online:\n\n"
-               L"• The install script is fetched from GitHub directly, falling back to the wget.la mirror; the extension package is "
-               L"downloaded from GitHub Release and verified with SHA256\n" +
+               L"• The install script is fetched from GitHub directly, falling back to the gh-proxy.com and wget.la mirrors; the "
+               L"extension package is downloaded from GitHub Release and verified with SHA256\n" +
                (proxyAddr.empty()
                     ? std::wstring(L"• The proxy in config.json is not reachable right now: tries a local proxy, then mirrors, then a direct "
                                    L"connection (up to 3 attempts each, 60 s timeout)\n")

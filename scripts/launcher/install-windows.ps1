@@ -454,8 +454,13 @@ function Resolve-RealPath([string]$Path) {
         $target = $item.Target
         if ($target) {
             if ($target -is [array]) { $target = $target[0] }
-            if (-not [string]::IsNullOrWhiteSpace($target) -and (Test-Path -LiteralPath $target)) {
-                return [IO.Path]::GetFullPath($target)
+            if (-not [string]::IsNullOrWhiteSpace($target)) {
+                # 相对 target 要相对链接所在目录解析：[IO.Path]::GetFullPath 用的是进程 CWD，不对
+                if (-not [IO.Path]::IsPathRooted($target)) {
+                    $target = Join-Path (Split-Path -Parent $item.FullName) $target
+                }
+                $target = [IO.Path]::GetFullPath($target)
+                if (Test-Path -LiteralPath $target) { return $target }
             }
         }
     } catch { }

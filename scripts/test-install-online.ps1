@@ -309,6 +309,20 @@ if ($linkCreated) {
     $resolved = Resolve-RealPath $shimExe
     Assert-Equal -Name "软链解析到真实文件" -Expected $realExe -Actual $resolved
     Assert-Equal -Name "软链父目录是真实目录" -Expected $realDir -Actual (Split-Path -Parent $resolved)
+
+    # 相对 target 必须相对链接所在目录解析，而不是进程 CWD
+    $relShim = Join-Path $shimDir 'agy-rel.exe'
+    $relLink = $false
+    try {
+        New-Item -ItemType SymbolicLink -Path $relShim -Target '..\real\agy.exe' -ErrorAction Stop | Out-Null
+        $relLink = $true
+    } catch { }
+    if ($relLink) {
+        $relResolved = Resolve-RealPath $relShim
+        Assert-Equal -Name "相对软链按链接所在目录解析" -Expected $realExe -Actual $relResolved
+    } else {
+        Write-Host "  [跳过] 无法创建相对符号链接" -ForegroundColor DarkGray
+    }
 } else {
     Write-Host "  [跳过] 当前环境无法创建符号链接（需要开发者模式或管理员权限）" -ForegroundColor DarkGray
 }
@@ -365,6 +379,18 @@ try {
 } finally {
     [Environment]::SetEnvironmentVariable('GITHUB_TOKEN', $savedToken)
     [Environment]::SetEnvironmentVariable('GH_TOKEN', $savedGh)
+}
+
+# -ExtensionOnly 在未指定 -Version 时同样要调 api.github.com/releases/latest，
+# 两个入口都必须调用 Initialize-GitHubToken，否则令牌在该模式下静默失效。
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
+foreach ($fn in @('Invoke-OnlineInstall', 'Invoke-ExtensionOnlyInstall')) {
+    $def = $ast.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn
+    }, $true) | Select-Object -First 1
+    $body = if ($def) { $def.Extent.Text } else { '' }
+    Assert-True -Name ("{0} 调用 Initialize-GitHubToken" -f $fn) -Condition ($body -match 'Initialize-GitHubToken')
 }
 
 # 端到端：构造真实请求，确认 Authorization 实际只落到 GitHub 官方主机

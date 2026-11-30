@@ -46,7 +46,6 @@ Ankh.NoLoad
 .vscode/
 .idea/
 .sanshu-memory/
-.commandcode/
 
 #输出文件
 output/
