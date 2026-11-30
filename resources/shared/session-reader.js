@@ -405,6 +405,8 @@ function readConversationDbMetrics(dbPath, sessionId) {
     let inputSum = null;
     let outputSum = null;
     let cacheSum = null;
+    let cacheWriteSum = null;
+    let errorCount = 0;
     let latencySum = 0;
     let latencyCount = 0;
     let latestModel = "";
@@ -421,6 +423,8 @@ function readConversationDbMetrics(dbPath, sessionId) {
       if (decoded.inputTokens !== null) inputSum = (inputSum ?? 0) + decoded.inputTokens;
       if (decoded.outputTokens !== null) outputSum = (outputSum ?? 0) + decoded.outputTokens;
       if (decoded.cacheReadTokens !== null) cacheSum = (cacheSum ?? 0) + decoded.cacheReadTokens;
+      if (decoded.cacheWriteTokens !== null) cacheWriteSum = (cacheWriteSum ?? 0) + decoded.cacheWriteTokens;
+      if (decoded.hasError) errorCount += 1;
       if (decoded.latencyMs !== null) {
         latencySum += decoded.latencyMs;
         latencyCount += 1;
@@ -435,6 +439,8 @@ function readConversationDbMetrics(dbPath, sessionId) {
         inputTokens: decoded.inputTokens,
         outputTokens: decoded.outputTokens,
         cacheReadTokens: decoded.cacheReadTokens,
+        cacheWriteTokens: decoded.cacheWriteTokens,
+        decodeMs: decoded.decodeMs,
         latencyMs: decoded.latencyMs,
         ttftMs: decoded.ttftMs,
       });
@@ -453,7 +459,9 @@ function readConversationDbMetrics(dbPath, sessionId) {
         inputTokens: inputSum,
         outputTokens: outputSum,
         cacheReadTokens: cacheSum,
+        cacheWriteTokens: cacheWriteSum,
         requestCount: requests.length,
+        errorCount,
         avgLatencyMs,
       },
       requests,

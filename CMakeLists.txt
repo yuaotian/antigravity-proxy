@@ -292,4 +292,14 @@ if(BUILD_TESTS)
   )
   target_link_libraries(proxy_auth_tests PRIVATE ws2_32)
   add_test(NAME proxy_auth_tests COMMAND proxy_auth_tests)
+
+  add_executable(traffic_monitor_tests
+    "tests/test_traffic_monitor.cpp"
+  )
+  target_include_directories(traffic_monitor_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_link_libraries(traffic_monitor_tests PRIVATE ws2_32)
+  add_test(NAME traffic_monitor_tests COMMAND traffic_monitor_tests)
 endif()

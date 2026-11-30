@@ -2086,6 +2086,7 @@ static bool DoProxyHandshake(SOCKET s, const std::string& host, uint16_t port) {
 
     // 记录 socket -> 原始目标映射，便于在断开时输出可复盘日志
     RememberSocketTarget(s, host, port);
+    Network::TrafficMonitor::Instance().RecordConnection(s, Network::TrafficRoute::Proxied);
     
     // 隧道就绪日志：始终打印，便于排查问题（如"隧道建立成功但后续不通"）
     Core::Logger::Info("代理隧道就绪: sock=" + std::to_string((unsigned long long)s) +
@@ -2743,6 +2744,7 @@ int PerformProxyConnect(SOCKET s, const struct sockaddr* name, int namelen, bool
         int directLen = 0;
         const sockaddr* direct = ResolveDirectTarget(name, namelen, originalHost, originalPort, "端口白名单外直连",
                                                      &directAddr, &directLen);
+        Network::TrafficMonitor::Instance().RecordConnection(s, Network::TrafficRoute::Direct);
         return isWsa ? fpWSAConnect(s, direct, directLen, NULL, NULL, NULL, NULL)
                      : fpConnect(s, direct, directLen);
     }
@@ -2806,6 +2808,7 @@ int PerformProxyConnect(SOCKET s, const struct sockaddr* name, int namelen, bool
     }
     
     // 无代理配置，直接连接
+    Network::TrafficMonitor::Instance().RecordConnection(s, Network::TrafficRoute::Direct);
     return isWsa ? fpWSAConnect(s, name, namelen, NULL, NULL, NULL, NULL) : fpConnect(s, name, namelen);
 }
 
@@ -2848,6 +2851,7 @@ int WSAAPI DetourConnect(SOCKET s, const struct sockaddr* name, int namelen) {
         const int result = fpConnect(s, name, namelen);
         const int error = result == SOCKET_ERROR ? WSAGetLastError() : 0;
         UpdateLocalBypassSocketAfterConnect(s, result == 0, error);
+        Network::TrafficMonitor::Instance().SetSocketRoute(s, Network::TrafficRoute::Local);
         LogLocalTargetBypass("connect", s, SockaddrToString(name));
         if (result == SOCKET_ERROR) WSASetLastError(error);
         return result;
@@ -2866,6 +2870,7 @@ int WSAAPI DetourWSAConnect(SOCKET s, const struct sockaddr* name, int namelen,
             s, name, namelen, lpCallerData, lpCalleeData, lpSQOS, lpGQOS);
         const int error = result == SOCKET_ERROR ? WSAGetLastError() : 0;
         UpdateLocalBypassSocketAfterConnect(s, result == 0, error);
+        Network::TrafficMonitor::Instance().SetSocketRoute(s, Network::TrafficRoute::Local);
         LogLocalTargetBypass("WSAConnect", s, SockaddrToString(name));
         if (result == SOCKET_ERROR) WSASetLastError(error);
         return result;
@@ -2922,7 +2927,10 @@ int WSAAPI DetourCloseSocket(SOCKET s) {
     if (IsLocalBypassSocket(s)) {
         const int result = fpCloseSocket(s);
         const int error = result == SOCKET_ERROR ? WSAGetLastError() : 0;
-        if (result == 0) SetLocalBypassSocket(s, false);
+        if (result == 0) {
+            SetLocalBypassSocket(s, false);
+            Network::TrafficMonitor::Instance().ForgetSocket(s);
+        }
         if (result == SOCKET_ERROR) WSASetLastError(error);
         return result;
     }
@@ -2959,6 +2967,7 @@ int WSAAPI DetourCloseSocket(SOCKET s) {
     // 关闭成功后清理映射，避免句柄复用导致的误关联
     ForgetSocketTarget(s);
     SetLocalBypassSocket(s, false);
+    Network::TrafficMonitor::Instance().ForgetSocket(s);
 
     if (Core::Logger::IsEnabled(Core::LogLevel::Debug)) {
         Core::Logger::Debug("closesocket: 完成, sock=" + std::to_string((unsigned long long)s));
@@ -3374,6 +3383,7 @@ BOOL PASCAL DetourConnectEx(
             lpdwBytesSent, lpOverlapped);
         const int error = result ? 0 : WSAGetLastError();
         UpdateLocalBypassSocketAfterConnect(s, result == TRUE, error);
+        Network::TrafficMonitor::Instance().SetSocketRoute(s, Network::TrafficRoute::Local);
         LogLocalTargetBypass("ConnectEx", s, SockaddrToString(name));
         if (!result) WSASetLastError(error);
         return result;
@@ -3672,7 +3682,15 @@ BOOL WSAAPI DetourWSAGetOverlappedResult(
         return FALSE;
     }
     if (IsLocalBypassSocket(s)) {
-        return fpWSAGetOverlappedResult(s, lpOverlapped, lpcbTransfer, fWait, lpdwFlags);
+        BOOL result = fpWSAGetOverlappedResult(s, lpOverlapped, lpcbTransfer, fWait, lpdwFlags);
+        if (result && lpOverlapped && lpcbTransfer) {
+            Network::TrafficMonitor::Instance().CompleteOverlappedIo(lpOverlapped, *lpcbTransfer);
+        } else if (!result && lpOverlapped) {
+            int err = WSAGetLastError();
+            if (err != WSA_IO_INCOMPLETE) Network::TrafficMonitor::Instance().DropOverlappedIo(lpOverlapped);
+            WSASetLastError(err);
+        }
+        return result;
     }
     BOOL result = fpWSAGetOverlappedResult(s, lpOverlapped, lpcbTransfer, fWait, lpdwFlags);
     if (result && lpOverlapped) {
@@ -3693,13 +3711,16 @@ BOOL WSAAPI DetourWSAGetOverlappedResult(
             if (HandleUdpOverlappedCompletion(lpOverlapped, internalBytes, &userBytes)) {
                 *lpcbTransfer = userBytes;
             }
+            Network::TrafficMonitor::Instance().CompleteOverlappedIo(lpOverlapped, *lpcbTransfer);
         }
     } else if (!result && lpOverlapped) {
         int err = WSAGetLastError();
         if (err != WSA_IO_INCOMPLETE) {
             DropConnectExContext(lpOverlapped);
             DropUdpOverlappedContext(lpOverlapped);
+            Network::TrafficMonitor::Instance().DropOverlappedIo(lpOverlapped);
         }
+        WSASetLastError(err);
     }
     return result;
 }
@@ -3735,10 +3756,12 @@ BOOL WINAPI DetourGetQueuedCompletionStatus(
             if (HandleUdpOverlappedCompletion(*lpOverlapped, internalBytes, &userBytes)) {
                 *lpNumberOfBytes = userBytes;
             }
+            Network::TrafficMonitor::Instance().CompleteOverlappedIo(*lpOverlapped, *lpNumberOfBytes);
         }
     } else if (!result && lpOverlapped && *lpOverlapped) {
         DropConnectExContext(*lpOverlapped);
         DropUdpOverlappedContext(*lpOverlapped);
+        Network::TrafficMonitor::Instance().DropOverlappedIo(*lpOverlapped);
     }
     return result;
 }
@@ -3783,6 +3806,7 @@ BOOL WINAPI DetourGetQueuedCompletionStatusEx(
                 }
                 DropConnectExContext(ovl);
                 DropUdpOverlappedContext((LPWSAOVERLAPPED)ovl);
+                Network::TrafficMonitor::Instance().DropOverlappedIo(ovl);
                 continue;
             }
             
@@ -3805,6 +3829,7 @@ BOOL WINAPI DetourGetQueuedCompletionStatusEx(
             if (HandleUdpOverlappedCompletion((LPWSAOVERLAPPED)ovl, internalBytes, &userBytes)) {
                 lpCompletionPortEntries[i].dwNumberOfBytesTransferred = userBytes;
             }
+            Network::TrafficMonitor::Instance().CompleteOverlappedIo(ovl, lpCompletionPortEntries[i].dwNumberOfBytesTransferred);
         }
     } else if (!result && lpCompletionPortEntries && ulNumEntriesRemoved && *ulNumEntriesRemoved > 0) {
         // 失败时清理残留上下文，避免 Overlapped 复用导致错配
@@ -4067,7 +4092,9 @@ BOOL WINAPI DetourCreateProcessA(
 
 int WSAAPI DetourSend(SOCKET s, const char* buf, int len, int flags) {
     if (IsLocalBypassSocket(s)) {
-        return fpSend(s, buf, len, flags);
+        int rc = fpSend(s, buf, len, flags);
+        if (rc > 0) Network::TrafficMonitor::Instance().RecordSendBytes(s, (size_t)rc);
+        return rc;
     }
     auto& config = Core::Config::Instance();
 
@@ -4097,6 +4124,7 @@ int WSAAPI DetourSend(SOCKET s, const char* buf, int len, int flags) {
                 }
 
                 // 流量监控日志：记录用户 payload（不含 SOCKS5 UDP 头）
+                Network::TrafficMonitor::Instance().RecordSendBytes(s, (size_t)len);
                 Network::TrafficMonitor::Instance().LogSend(s, buf, len);
                 return len;
             }
@@ -4105,12 +4133,18 @@ int WSAAPI DetourSend(SOCKET s, const char* buf, int len, int flags) {
 
     // 默认：保持原语义
     Network::TrafficMonitor::Instance().LogSend(s, buf, len);
-    return fpSend(s, buf, len, flags);
+    int rc = fpSend(s, buf, len, flags);
+    if (rc > 0) {
+        Network::TrafficMonitor::Instance().RecordSendBytes(s, (size_t)rc);
+    }
+    return rc;
 }
 
 int WSAAPI DetourRecv(SOCKET s, char* buf, int len, int flags) {
     if (IsLocalBypassSocket(s)) {
-        return fpRecv(s, buf, len, flags);
+        int rc = fpRecv(s, buf, len, flags);
+        if (rc > 0) Network::TrafficMonitor::Instance().RecordRecvBytes(s, (size_t)rc);
+        return rc;
     }
     auto& config = Core::Config::Instance();
 
@@ -4142,6 +4176,7 @@ int WSAAPI DetourRecv(SOCKET s, char* buf, int len, int flags) {
                 }
 
                 memcpy(buf, unwrap.payload, payloadLen);
+                Network::TrafficMonitor::Instance().RecordRecvBytes(s, payloadLen);
                 Network::TrafficMonitor::Instance().LogRecv(s, buf, (int)payloadLen);
                 return (int)payloadLen;
             }
@@ -4150,6 +4185,7 @@ int WSAAPI DetourRecv(SOCKET s, char* buf, int len, int flags) {
 
     int result = fpRecv(s, buf, len, flags);
     if (result > 0) {
+        Network::TrafficMonitor::Instance().RecordRecvBytes(s, (size_t)result);
         Network::TrafficMonitor::Instance().LogRecv(s, buf, result);
     }
     return result;
@@ -4162,9 +4198,21 @@ int WSAAPI DetourWSASend(
     LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine
 ) {
     if (IsLocalBypassSocket(s)) {
-        return fpWSASend(
+        int rc = fpWSASend(
             s, lpBuffers, dwBufferCount, lpNumberOfBytesSent,
             dwFlags, lpOverlapped, lpCompletionRoutine);
+        if (rc == 0) {
+            if (lpNumberOfBytesSent && *lpNumberOfBytesSent > 0) {
+                Network::TrafficMonitor::Instance().RecordSendBytes(s, (size_t)*lpNumberOfBytesSent);
+            }
+        } else if (rc == SOCKET_ERROR && lpOverlapped) {
+            int err = WSAGetLastError();
+            if (err == WSA_IO_PENDING) {
+                Network::TrafficMonitor::Instance().TrackOverlappedIo(lpOverlapped, s, true);
+            }
+            WSASetLastError(err);
+        }
+        return rc;
     }
     auto& config = Core::Config::Instance();
 
@@ -4256,7 +4304,19 @@ int WSAAPI DetourWSASend(
     if (lpBuffers && dwBufferCount > 0) {
         Network::TrafficMonitor::Instance().LogSend(s, lpBuffers[0].buf, lpBuffers[0].len);
     }
-    return fpWSASend(s, lpBuffers, dwBufferCount, lpNumberOfBytesSent, dwFlags, lpOverlapped, lpCompletionRoutine);
+    int rc = fpWSASend(s, lpBuffers, dwBufferCount, lpNumberOfBytesSent, dwFlags, lpOverlapped, lpCompletionRoutine);
+    if (rc == 0) {
+        if (lpNumberOfBytesSent && *lpNumberOfBytesSent > 0) {
+            Network::TrafficMonitor::Instance().RecordSendBytes(s, (size_t)*lpNumberOfBytesSent);
+        }
+    } else if (rc == SOCKET_ERROR && lpOverlapped) {
+        int err = WSAGetLastError();
+        if (err == WSA_IO_PENDING) {
+            Network::TrafficMonitor::Instance().TrackOverlappedIo(lpOverlapped, s, true);
+        }
+        WSASetLastError(err);
+    }
+    return rc;
 }
 
 int WSAAPI DetourWSARecv(
@@ -4266,9 +4326,21 @@ int WSAAPI DetourWSARecv(
     LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine
 ) {
     if (IsLocalBypassSocket(s)) {
-        return fpWSARecv(
+        int rc = fpWSARecv(
             s, lpBuffers, dwBufferCount, lpNumberOfBytesRecvd,
             lpFlags, lpOverlapped, lpCompletionRoutine);
+        if (rc == 0) {
+            if (lpNumberOfBytesRecvd && *lpNumberOfBytesRecvd > 0) {
+                Network::TrafficMonitor::Instance().RecordRecvBytes(s, (size_t)*lpNumberOfBytesRecvd);
+            }
+        } else if (rc == SOCKET_ERROR && lpOverlapped) {
+            int err = WSAGetLastError();
+            if (err == WSA_IO_PENDING) {
+                Network::TrafficMonitor::Instance().TrackOverlappedIo(lpOverlapped, s, false);
+            }
+            WSASetLastError(err);
+        }
+        return rc;
     }
     auto& config = Core::Config::Instance();
 
@@ -4359,9 +4431,17 @@ int WSAAPI DetourWSARecv(
     }
 
     int result = fpWSARecv(s, lpBuffers, dwBufferCount, lpNumberOfBytesRecvd, lpFlags, lpOverlapped, lpCompletionRoutine);
-    // 注意：异步操作无法立即获取数据，仅记录同步接收
-    if (result == 0 && lpNumberOfBytesRecvd && *lpNumberOfBytesRecvd > 0 && lpBuffers && dwBufferCount > 0) {
-        Network::TrafficMonitor::Instance().LogRecv(s, lpBuffers[0].buf, *lpNumberOfBytesRecvd);
+    if (result == 0 && lpNumberOfBytesRecvd && *lpNumberOfBytesRecvd > 0) {
+        Network::TrafficMonitor::Instance().RecordRecvBytes(s, (size_t)*lpNumberOfBytesRecvd);
+        if (lpBuffers && dwBufferCount > 0) {
+            Network::TrafficMonitor::Instance().LogRecv(s, lpBuffers[0].buf, *lpNumberOfBytesRecvd);
+        }
+    } else if (result == SOCKET_ERROR && lpOverlapped) {
+        int err = WSAGetLastError();
+        if (err == WSA_IO_PENDING) {
+            Network::TrafficMonitor::Instance().TrackOverlappedIo(lpOverlapped, s, false);
+        }
+        WSASetLastError(err);
     }
     return result;
 }
@@ -5087,6 +5167,7 @@ namespace Hooks {
             g_connectExTrampolineByTarget.clear();
             fpConnectEx = NULL;
         }
+        Network::TrafficMonitor::Instance().CleanupStatsFile();
         MH_DisableHook(MH_ALL_HOOKS);
         MH_Uninitialize();
     }

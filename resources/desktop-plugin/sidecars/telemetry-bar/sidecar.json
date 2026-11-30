@@ -1,0 +1,7 @@
+{
+  "display_name": "Antigravity Proxy Telemetry Status Bar",
+  "description": "Renders an inline composer telemetry pill and hover-persistent detail card (throughput, TTFT, context usage, recent calls, and proxy/direct network traffic) inside Antigravity Desktop when a debugging port is available.",
+  "command": "node",
+  "args": ["main.js"],
+  "restart_policy": "always"
+}

@@ -228,6 +228,8 @@
     const inputTokens = toNonNegInt(raw.inputTokens);
     const outputTokens = toNonNegInt(raw.outputTokens);
     const cacheReadTokens = toNonNegInt(raw.cacheReadTokens);
+    const cacheWriteTokens = toNonNegInt(raw.cacheWriteTokens);
+    const decodeMs = toNonNegNum(raw.decodeMs);
     const latencyMs = toNonNegNum(raw.latencyMs);
     // 仅保留来源明确测得的 TTFT（绝不用代理探活耗时替代）
     const ttftMs = toNonNegNum(raw.ttftMs);
@@ -243,6 +245,8 @@
       inputTokens,
       outputTokens,
       cacheReadTokens,
+      cacheWriteTokens,
+      decodeMs,
       latencyMs,
       ttftMs,
     };
@@ -342,7 +346,9 @@
     const inputTokens = toNonNegInt(rawTotals.inputTokens);
     const outputTokens = toNonNegInt(rawTotals.outputTokens);
     const cacheReadTokens = toNonNegInt(rawTotals.cacheReadTokens);
+    const cacheWriteTokens = toNonNegInt(rawTotals.cacheWriteTokens);
     const requestCount = toNonNegInt(rawTotals.requestCount ?? (requests.length > 0 ? requests.length : null));
+    const errorCount = toNonNegInt(rawTotals.errorCount);
     const avgLatencyMs = toNonNegNum(rawTotals.avgLatencyMs);
     const cacheHitRate = computeCacheHitRate(inputTokens, cacheReadTokens, cacheIncludedInInput);
 
@@ -369,7 +375,9 @@
         inputTokens,
         outputTokens,
         cacheReadTokens,
+        cacheWriteTokens,
         requestCount,
+        errorCount,
         avgLatencyMs,
         cacheHitRate,
       },
