@@ -59,8 +59,10 @@
     proxyHealth: null,
     /** 桌面端只读代理/日志摘要面板 */
     desktopSubView: "monitor", // "monitor" | "proxy"
-    /** G 方案当前页（ov/rq/er/ac/pr/st/mo/sm/tk/sa/sd），由图标轨切换 */
+    /** 当前页按图标轨切换；宿主额度与本地用量的可用性分别判断。 */
     page: "ov",
+    hostMeta: /** @type {any} */ (null),
+    selectedChildId: "",
     /** @type {any} */
     desktopProxyInfo: null,
     desktopLink: null,
@@ -1023,11 +1025,10 @@
   // ============================================================
   // G 方案「极光图标轨」外壳：悬浮图标轨 + 页头 + 页面容器
   // ============================================================
-  /** 十一页：[页面 id, 图标名, 完整名, 图标轨短标签]；名称用函数返回，词条 key 写成字面量，i18n 测试才扫得到 */
+  /** 页面顺序也是键盘导航顺序；错误筛选已并入请求页。 */
   const G_NAV = [
     ["ov", "grid", () => T("mon.g.nav.ov"), () => T("mon.g.navS.ov")],
     ["rq", "list", () => T("mon.g.nav.rq"), () => T("mon.g.navS.rq")],
-    ["er", "alert", () => T("mon.g.nav.er"), () => T("mon.g.navS.er")],
     ["ac", "user", () => T("mon.g.nav.ac"), () => T("mon.g.navS.ac")],
     ["pr", "tag", () => T("mon.g.nav.pr"), () => T("mon.g.navS.pr")],
     ["st", "gear", () => T("mon.g.nav.st"), () => T("mon.g.navS.st")],
@@ -1040,15 +1041,56 @@
 
   /** 各页面渲染（monitor-pages.js）；t 用包装函数，语言切换后自动取最新的 T */
   const Pages = win.AGPMonitorPages
-    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render() })
+    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render(), openSession, selectSubagent })
     : null;
   const gIcon = (name) => (Pages ? Pages.ic(name) : null);
+
+  // 点击不等于已跳转：仅在宿主确认相同键且取得其快照后切页。
+  let pendingDetail = "";
+  let lastMetaRead = 0;
+  // 展开才取一个子会话的指标；列表变动、换绑和离开页面都不能复用旧明细。
+  function selectSubagent(childId) {
+    if (HOST_TYPE !== "desktop" || state.page !== "sa") return;
+    state.selectedChildId = state.hostMeta?.subagentCalls?.rows.some((r) => r.id === childId) ? childId : "";
+    requestMeta(true);
+  }
+  function openSession(candidate) {
+    pendingDetail = candidate.key;
+    post({ type: "selectSession", hostSource: candidate.hostSource, sessionId: candidate.sessionId, showRequests: true });
+  }
+
+  function requestMeta(force = false) {
+    if (!["ac", "sa"].includes(state.page) || document.visibilityState === "hidden") return;
+    if (!force && Date.now() - lastMetaRead < 10000) return;
+    const b = state.monitor?.bound;
+    lastMetaRead = Date.now();
+    post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId });
+  }
+
+  function receiveMonitor(mon, targetKey) {
+    if (!mon) return;
+    const changed = (state.monitor?.bound?.key || "") !== (mon.bound?.key || "");
+    state.monitor = mon;
+    if (changed) { state.hostMeta = null; state.selectedChildId = ""; }
+    // IDE 窄栏可以打开一个全新面板，也可以复用已经存在的面板。
+    if (targetKey) pendingDetail = targetKey;
+    if (pendingDetail && mon.bound?.key === pendingDetail) {
+      const found = mon.candidates.some((c) => c.key === pendingDetail && c.status === "active");
+      pendingDetail = "";
+      if (found && mon.snapshot?.key === mon.bound.key && mon.bindState === "bound") gotoPage("rq");
+      else showToast("info", T("mon.g.sdChanged"));
+    }
+    requestMeta(changed);
+  }
 
   /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
   function gotoPage(id) {
     state.page = G_NAV.some((n) => n[0] === id) ? id : "ov";
+    if (state.page !== "sa") state.selectedChildId = "";
+    pendingDetail = "";
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
+    requestMeta(true);
     render();
     window.scrollTo(0, 0);
     const a = document.querySelector(`.g-rail a[data-v="${state.page}"]`);
@@ -1088,7 +1130,7 @@
       h("span", { class: `badge ${st.cls}`, text: st.text }),
       h("span", { class: "g-sp" }),
       inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
-      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); post({ type: "getUsage" }); }),
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); requestMeta(true); }),
       HOST_TYPE === "ide"
         ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
         : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
@@ -1117,7 +1159,7 @@
     // 概览页顶部保留公开公告卡（庆祝动效挂载在 #ann-card 上）；与会话相关的页面顶部放会话选择条，否则没法关联会话
     const head = [];
     if (state.page === "ov") head.push(buildAnnouncementCard());
-    if (["rq", "er", "mo"].includes(state.page)) head.push(buildSessionCard());
+    if (["rq", "mo", "tk", "sa"].includes(state.page)) head.push(buildSessionCard());
     return [head.length ? h("div", { class: "g-head" }, head) : null, builder()];
   }
 
@@ -1188,7 +1230,7 @@
         if (msg.lang) LANG = msg.lang;
         T = I18n ? I18n.createT(LANG) : T;
         state.initialized = true;
-        if (msg.monitor) state.monitor = msg.monitor;
+        receiveMonitor(msg.monitor, msg.detailKey);
         if (msg.announcement !== undefined) state.announcement = msg.announcement;
         if (msg.proxyHealth !== undefined) state.proxyHealth = msg.proxyHealth;
         render();
@@ -1196,9 +1238,18 @@
         break;
       case "monitorUpdate":
         state.initialized = true;
-        if (msg.monitor) state.monitor = msg.monitor;
+        receiveMonitor(msg.monitor, msg.detailKey);
         scheduleBackgroundRender();
         break;
+      case "hostMetaUpdate": {
+        // 旧会话或旧宿主的异步回包不能出现在新会话页上。
+        const b = state.monitor?.bound;
+        if ((msg.hostSource || "") !== (b?.hostSource || "") || (msg.sessionId || "") !== (b?.sessionId || "") || (msg.childId || "") !== state.selectedChildId) break;
+        state.hostMeta = msg.hostMeta || null;
+        if (state.selectedChildId && !state.hostMeta?.subagentCalls?.rows.some((r) => r.id === state.selectedChildId)) state.selectedChildId = "";
+        scheduleBackgroundRender();
+        break;
+      }
       case "announcementUpdate":
         state.announcement = msg.announcement || null;
         if (msg.celebration) {

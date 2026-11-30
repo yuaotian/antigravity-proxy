@@ -15,6 +15,7 @@ test("桌面 MCP：monitor_get_usage / monitor_save_config 仅面板可见，转
   try {
     const saved = [];
     const usageClient = {
+      getHostMeta: async (id) => ({ quota: { status: "live" }, marker: id }),
       getUsage: async () => ({ available: true, marker: 3 }),
       saveConfig: async (patch) => { saved.push(patch); return patch.style === "bad" ? { ok: false, reason: "noBridge" } : { ok: true }; },
     };
@@ -26,7 +27,7 @@ test("桌面 MCP：monitor_get_usage / monitor_save_config 仅面板可见，转
     });
     const rpc = (id, method, params) => server.handleMessage({ jsonrpc: "2.0", id, method, params });
     const list = await rpc(1, "tools/list");
-    for (const name of ["monitor_get_usage", "monitor_save_config"]) {
+    for (const name of ["monitor_get_usage", "monitor_get_host_meta", "monitor_save_config"]) {
       const tool = list.result.tools.find((x) => x.name === name);
       assert.ok(tool, `${name} 应已注册`);
       assert.deepEqual(tool._meta.ui.visibility, ["app"]);
@@ -34,6 +35,11 @@ test("桌面 MCP：monitor_get_usage / monitor_save_config 仅面板可见，转
     }
     const got = await rpc(2, "tools/call", { name: "monitor_get_usage", arguments: {} });
     assert.equal(got.result.structuredContent.usage.marker, 3);
+    // 子调用限定桌面绑定；IDE 会话参数不会被桌面工具透传。
+    for (const [hostSource, expected] of [["ide", ""], ["desktop", "parent01"]]) {
+      const meta = await rpc(8, "tools/call", { name: "monitor_get_host_meta", arguments: { hostSource, sessionId: "parent01" } });
+      assert.equal(meta.result.structuredContent.hostMeta.marker, expected);
+    }
     const ok = await rpc(3, "tools/call", { name: "monitor_save_config", arguments: { style: "b" } });
     assert.deepEqual(ok.result.structuredContent.configSaved, { ok: true, reason: "" });
     assert.equal(ok.result.structuredContent.usage.marker, 3);
@@ -45,6 +51,42 @@ test("桌面 MCP：monitor_get_usage / monitor_save_config 仅面板可见，转
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+test("仅展开已绑定父会话的已证实子调用时读一个子库，只投影模型和数值", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-child-metrics-"));
+  try {
+    const open = [], parent = "parent-01", child = "child-001", hostSource = "desktop";
+    const reader = new SessionReader({ metadataOnly: true, syntheticProvider: {
+      listCandidates: () => [{ sessionId: parent, hostSource, status: "active" }],
+      readSnapshot: (host, id) => {
+        open.push(id);
+        return { hostSource: host, sessionId: id, status: "active", model: "Gemini", totals: { inputTokens: 0, outputTokens: 11 }, requests: [{ label: "omit this" }] };
+      },
+    } });
+    let sampledAt = Date.now();
+    const server = DesktopServer.createDesktopMcpServer({ stateDir, sessionReader: reader, proxyInfoProvider: () => ({}),
+      usageClient: { getHostMeta: async () => ({ subagentCalls: { hostSource, sessionId: parent, sampledAt, rows: [{ id: child }] } }) } });
+    const tool = async (name, args) => (await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result.structuredContent;
+    const selection = { panelId: "panel-1", hostSource, sessionId: parent };
+    const query = async (extra) => (await tool("monitor_get_host_meta", { ...selection, ...extra })).hostMeta.subagentCalls;
+    assert.equal(await query({ childId: child }), null);
+    await tool("monitor_get_snapshot", { ...selection, visible: false });
+    open.length = 0;
+    assert.equal((await query({})).metrics, null);
+    assert.equal((await query({ childId: "fakechild" })).metrics, null);
+    assert.equal(await query({ hostSource: "ide", childId: child }), null);
+    assert.equal(await query({ panelId: "other", childId: child }), null);
+    assert.equal(await query({ sessionId: "another-parent", childId: child }), null);
+    assert.deepEqual(open, []);
+    const data = await query({ childId: child });
+    assert.deepEqual(open, [child]);
+    assert.deepEqual(data.metrics, { childId: child, model: "Gemini", input: 0, output: 11, cache: null });
+    assert.ok(!JSON.stringify(data).includes("omit this"));
+    sampledAt -= 36000;
+    assert.equal(await query({ childId: child }), null);
+    assert.deepEqual(open, [child]);
+  } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
 test("打包与内联：桌面插件带上数据桥客户端与监控页面模块，monitor-pages 先于 monitor.js 加载", () => {

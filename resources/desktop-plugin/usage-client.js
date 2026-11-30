@@ -125,6 +125,15 @@ function createUsageClient(opts = {}) {
   }
 
   return {
+    /** 额度或子调用包含当前宿主归属信息，多窗口时绝不尝试首个可用桥。 @param {string} [id] */
+    async getHostMeta(id = "") {
+      const bridges = listBridges(opts.home);
+      const none = (/** @type {string} */ status) => ({ quota: { status, groups: [], sampledAt: null }, subagentCalls: null });
+      if (bridges.length !== 1) return none(bridges.length ? "ambiguous" : "unavailable");
+      const query = id && /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(id) ? "?id=" + encodeURIComponent(id) : "";
+      const r = await callBridge(bridges[0], "GET", "/v1/host-meta" + query);
+      return r.ok && r.json?.hostMeta?.quota ? r.json.hostMeta : none("unavailable");
+    },
     /** 读取监控页用量视图；找不到数据桥或读取失败时返回 { available: false } */
     async getUsage() {
       const r = await firstOk("GET", "/v1/usage");

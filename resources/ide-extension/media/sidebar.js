@@ -45,7 +45,7 @@
     logFile: "",
     /** @type {Record<string, any>} */
     settings: {},
-    /** @type {{ candidateCount: number, activeCount: number, latestCandidate: any } | null} */
+    /** @type {{ candidateCount: number, activeCount: number, activeSessions?: {hostSource:string,sessionId:string,shortId:string}[] } | null} */
     monitorSummary: null,
     /** @type {any} */
     announcement: null,
@@ -252,6 +252,7 @@
         h("button", { class: "mini", title: T("side.openMonitor"), on: { click: () => post({ type: "action", action: "openMonitor" }) } }, icon("link-external")),
       ),
       monitorSummaryText,
+      h("div", { id: "mon-sb-active", class: "mon-sb-active" }),
       monitorHint,
       monitorOpenBtn,
     );
@@ -487,6 +488,7 @@
     // 重新缓存节点引用（骨架重建后旧引用失效）
     refs["mon-sb-summary"] = /** @type {any} */ (app.querySelector("#mon-sb-summary"));
     refs["mon-sb-hint"] = /** @type {any} */ (app.querySelector("#mon-sb-hint"));
+    refs["mon-sb-active"] = app.querySelector("#mon-sb-active");
     refs["sb-ann-body"] = /** @type {any} */ (app.querySelector("#sb-ann-body"));
     refs["sb-ann-toggle"] = /** @type {any} */ (app.querySelector("#sb-ann-toggle"));
     refs["sb-ann-text"] = /** @type {any} */ (app.querySelector("#sb-ann-text"));
@@ -983,13 +985,24 @@
     const sumEl = refs["mon-sb-summary"];
     const hintEl = refs["mon-sb-hint"];
     if (!sumEl) return;
+    // 真实会话列表按身份和顺序变化才替换，后台轮询不会打断键盘焦点。
+    const sessionBox = refs["mon-sb-active"];
+    if (sessionBox) {
+      const active = summary?.activeSessions || [];
+      const signature = JSON.stringify([document.documentElement.lang, active]);
+      if (sessionBox.dataset.signature !== signature) {
+        sessionBox.dataset.signature = signature;
+        sessionBox.replaceChildren(...active.map((c) => h("button", { class: "act", type: "button", title: T("mon.g.sdOpenRequests"),
+          on: { click: () => post({ type: "openActiveSession", hostSource: c.hostSource, sessionId: c.sessionId }) } }, icon("pulse"), c.hostSource + " · #" + c.shortId)));
+      }
+    }
     if (!summary || !summary.candidateCount) {
       sumEl.textContent = T("side2.monitorEmpty");
       if (hintEl) hintEl.textContent = T("side2.monitorHint");
       return;
     }
     sumEl.textContent = T("side2.monitorCandidates", { count: summary.candidateCount, active: summary.activeCount || 0 });
-    if (hintEl) hintEl.textContent = T("side2.monitorHint");
+    if (hintEl) hintEl.textContent = T("mon.g.sdCoverage");
   }
 
   /** 渲染窄侧栏的公开重置公告轻卡 */

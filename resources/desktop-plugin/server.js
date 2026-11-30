@@ -108,7 +108,7 @@ function createDesktopMcpServer(opts = {}) {
   const version = String(opts.version || "2.6.7");
   const now = opts.now || Date.now;
   const fetcher = opts.fetcher || HttpClient.request;
-  const reader = opts.sessionReader || new SessionReaderMod.SessionReader();
+  const reader = opts.sessionReader || new SessionReaderMod.SessionReader({ metadataOnly: true });
   const announcements = new AnnouncementCore.AnnouncementStore({
     stateDir: opts.stateDir,
     hostId: opts.hostId || `desktop-${process.pid}`,
@@ -397,6 +397,13 @@ function createDesktopMcpServer(opts = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "monitor_get_host_meta",
+      title: "Read Host Measurements",
+      description: "App-only read of recent numeric quota and optional direct subagent metadata. No conversation text.",
+      inputSchema: { type: "object", properties: { panelId: { type: "string", maxLength: 96 }, hostSource: { type: "string", enum: ["ide", "desktop", ""] }, sessionId: { type: "string", maxLength: 81 }, childId: { type: "string", maxLength: 81 } }, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "monitor_get_usage",
       title: "Get Usage View (Read-Only)",
       description: "App-only read tool returning per-day usage, period summaries, built-in and user prices and the summary settings. It reads through the IDE summary data bridge, so the IDE must be running; otherwise it returns available=false.",
@@ -639,6 +646,34 @@ function createDesktopMcpServer(opts = {}) {
             structuredContent: { proxyInfo },
           },
         };
+      }
+
+      if (name === "monitor_get_host_meta") {
+        // 额度属于桌面账户；子调用只对明确绑定的桌面会话返回。
+        const sessionId = args.hostSource === "desktop" && typeof args.sessionId === "string" && /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(args.sessionId) ? args.sessionId : "";
+        let hostMeta = usageClient.getHostMeta ? await usageClient.getHostMeta(sessionId) : null;
+        const childId = typeof args.childId === "string" && /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(args.childId) ? args.childId : "";
+        const calls = hostMeta?.subagentCalls;
+        if (calls) {
+          // 读取子库前同时核对本面板实际绑定、宿主来源及本次有效父子清单；任意 ID、过期响应均不读库。
+          const owner = typeof args.panelId === "string" ? panelBindings.get(args.panelId) : null;
+          const bound = owner && Date.now() - owner.lastUsedAt <= PANEL_TTL_MS ? owner.binding.getState().bound : null;
+          const age = Number.isFinite(calls.sampledAt) ? Date.now() - calls.sampledAt : Infinity;
+          const valid = !!sessionId && calls.hostSource === "desktop" && calls.sessionId === sessionId && bound?.hostSource === "desktop" && bound.sessionId === sessionId && age >= 0 && age < 35000 && Array.isArray(calls.rows);
+          let metrics = null;
+          if (valid && reader.metadataOnly === true && childId && childId !== sessionId && calls.rows.some((row) => row?.id === childId)) {
+            try {
+              const snap = reader.readSessionSnapshot("desktop", childId);
+              if (snap?.hostSource === "desktop" && snap.sessionId === childId) {
+                const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : null;
+                metrics = { childId, model: typeof snap.model === "string" ? snap.model.trim().slice(0, 128) || null : null,
+                  input: count(snap.totals?.inputTokens), output: count(snap.totals?.outputTokens), cache: count(snap.totals?.cacheReadTokens) };
+              }
+            } catch { /* 单个子库关闭或损坏时仍保留已证实的调用清单。 */ }
+          }
+          hostMeta = { ...hostMeta, subagentCalls: valid ? { ...calls, metrics } : null };
+        }
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { hostMeta } } };
       }
 
       if (name === "monitor_get_usage") {

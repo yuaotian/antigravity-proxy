@@ -10,7 +10,7 @@ const http = require("http");
 const vm = require("vm");
 
 const Core = require("../../shared/summary-core.js");
-const { SummaryData, decodeStepMetadata, buildSessionSummary, startOfToday } = require("../../shared/summary-data.js");
+const { SummaryData, decodeStepMetadata, readExecutionSteps, buildSessionSummary, startOfToday } = require("../../shared/summary-data.js");
 const { getDatabaseSync } = require("../../shared/session-reader.js");
 const { SummaryBridge } = require("../lib/summaryBridge.js");
 
@@ -139,6 +139,84 @@ test("steps.metadata 解码：时间戳、生成标记与序号", () => {
   const plain = decodeStepMetadata(stepMeta({ tsMs: 1764400000000, genIndex: 0, generation: false }));
   assert.equal(plain.isGeneration, false);
   assert.equal(plain.genIndex, 0);
+});
+
+test("执行步骤只读白名单列、筛掉父会话生成；零耗时、缺结束与截断分别保留", { skip: !getDatabaseSync() }, () => {
+  const db = new (getDatabaseSync())(":memory:");
+  try {
+    assert.equal(readExecutionSteps(db, "scope01"), null);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, status INTEGER, step_payload TEXT)");
+    const reads = [];
+    const tracker = { prepare(sql) { reads.push(sql); return db.prepare(sql); } };
+    assert.deepEqual(readExecutionSteps(tracker, "scope01").rows, []);
+    const ts = (field, seconds) => bytesField(field, varintField(1, seconds));
+    const add = db.prepare("INSERT INTO steps VALUES (?, ?, ?, '会话正文不得进入结果')");
+    for (let i = 0; i < 50; i++) add.run(i, ts(1, 100), 0);
+    add.run(50, Buffer.concat([ts(32, 101), ts(8, 101)]), 3);
+    add.run(51, Buffer.concat([ts(32, 103), bytesField(9, Buffer.alloc(0)), bytesField(20, varintField(3, 9))]), 2);
+    add.run(52, Buffer.concat([ts(1, 102), ts(32, 105)]), 2);
+    const result = readExecutionSteps(tracker, "scope01", new Set([9]));
+    assert.ok(result.sampledAt > 0);
+    assert.equal(result.truncated, true);
+    assert.equal(result.rows.length, 47);
+    assert.deepEqual(result.rows[0], { index: 52, createdMs: 102000, startedMs: 105000, completedMs: null, running: true });
+    assert.deepEqual(result.rows[1], { index: 50, createdMs: null, startedMs: 101000, completedMs: 101000, running: false });
+    assert.equal(result.rows.some((r) => r.index === 51), false);
+    assert.ok(reads.every((sql) => !/step_payload|SELECT\s+\*/i.test(sql)));
+    db.exec("ALTER TABLE steps DROP COLUMN status");
+    assert.equal(readExecutionSteps(db, "scope01").rows[0].running, false);
+  } finally { db.close(); }
+});
+
+test("子调用只读直接子关系，跳过分叉/旁问/孙会话，不读标题或工具内容", () => {
+  const parentId = "parent01";
+  const spec = { get role() { throw new Error("不得读取角色文本"); } };
+  const child = { get summary() { throw new Error("不得读取摘要"); }, status: 2, stepCount: 0,
+    trajectoryMetadata: { parentConversationId: parentId, subagentSpec: spec, createdAt: { seconds: 42 } } };
+  const summaries = {
+    [parentId]: {}, child001: child, branch01: { trajectoryMetadata: { parentConversationId: parentId } },
+    side0001: { trajectoryMetadata: child.trajectoryMetadata, isSideQuestion: true },
+    child002: { trajectoryMetadata: child.trajectoryMetadata, baseTrajectoryIdentifier: { identifier: { value: "xyz" } } },
+    grand001: { trajectoryMetadata: { parentConversationId: "child001", rootConversationId: parentId, subagentSpec: spec } },
+  };
+  assert.equal(Core.directSubagentCalls(null, parentId), null);
+  assert.equal(Core.directSubagentCalls(summaries, "missing1"), null);
+  assert.deepEqual(Core.directSubagentCalls(summaries, parentId), { partial: true,
+    rows: [{ id: "child001", status: "running", stepCount: 0, completedMs: null, createdMs: 42000 }] });
+  child.status = 1;
+  assert.equal(Core.directSubagentCalls(summaries, parentId).rows[0].status, "unknown");
+  assert.deepEqual(Core.directSubagentCalls(summaries, "grand001"), { partial: true, rows: [] });
+});
+
+test("运行步骤只在已绑定活跃会话显示进行中；示例和其他会话的子调用不混入实测视图", () => {
+  const window = {};
+  const file = path.join(__dirname, "../media/monitor-pages.js");
+  vm.runInNewContext(fs.readFileSync(file, "utf8"), { window });
+  const h = (_tag, props, ...kids) => [props.text, ...kids].flat(Infinity).filter((v) => v != null).join(" ");
+  const state = { monitor: { bindState: "bound", bound: { hostSource: "desktop", sessionId: "parent01" },
+    snapshot: { key: "desktop:parent01", status: "active", executionSteps: { sampledAt: 3000, rows: [
+      { index: 2, createdMs: 1000, startedMs: 1500, completedMs: null, running: true },
+      { index: 1, createdMs: 1000, startedMs: 1000, completedMs: 1000, running: false },
+    ] } } }, hostMeta: { subagentCalls: { hostSource: "desktop", sessionId: "parent01", rows: [{ id: "child001", status: "running" }] } } };
+  const pages = (host) => window.AGPMonitorPages.create({ h, svgEl: h, state, host, t: require("../media/i18n").createT("zh-cn"),
+    Core: require("../../shared/monitor-core"), rerender() {}, post() {} }).builders;
+  const live = pages("desktop");
+  assert.match(live.tk(), /进行中.*步骤 #2.*1.5 s/s);
+  assert.match(live.tk(), /0 ms/);
+  assert.doesNotMatch(live.tk(), /示例数据/);
+  state.monitor.bindState = "paused";
+  assert.doesNotMatch(live.tk(), /进行中/);
+  assert.match(live.sa(), /child001/);
+  assert.doesNotMatch(live.sa(), /示例数据/);
+  state.selectedChildId = "child001";
+  state.hostMeta.subagentCalls.metrics = { childId: "other001", model: "wrong-model", input: 25, cache: 9, output: 5 };
+  assert.doesNotMatch(live.sa(), /wrong-model/);
+  state.hostMeta.subagentCalls.metrics = { childId: "child001", model: "real-model", input: 0, cache: null, output: 8 };
+  assert.match(live.sa(), /real-model.*输入 0 · 缓存读取 — · 输出 8/s);
+  assert.match(pages("ide").sa(), /只能在客户端设置生效/);
+  state.monitor.bound.sessionId = "other001";
+  assert.doesNotMatch(live.sa(), /child001/);
+  assert.match(live.sa(), /示例数据/);
 });
 
 test("会话摘要与今日用量：只读数值列，正文列内容绝不出现在结果里", { skip: !getDatabaseSync() }, () => {
@@ -552,8 +630,8 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   assert.doesNotThrow(() => new vm.Script(code, { filename: "summary-page.js" }));
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
-  // 已有实例的版本号必须与脚本的 VERSION 一致（当前为 3：2 起支持桌面客户端模式，3 起用量面板有区间切换），否则会被当成旧实例销毁重建
-  const win = { __agpSummary: { version: "3", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  // 同版本的实例只刷新桥登记，不创建第二个采样器。
+  const win = { __agpSummary: { version: "4", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -564,7 +642,7 @@ test("页面注入脚本：已有同版本实例时，客户端钩子下发的�
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "3", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "4", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };

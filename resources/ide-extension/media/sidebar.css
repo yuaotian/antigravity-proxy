@@ -507,6 +507,9 @@ mark {
   border-color: transparent;
 }
 
+/* 空会话组不占位，有活跃项时保留原生按钮的焦点与触控命中区。 */
+.mon-sb-active:not(:empty) { display: grid; gap: 4px; }
+
 .act.desktop-monitor-btn:hover {
   background: var(--vscode-button-hoverBackground);
   color: var(--vscode-button-foreground);

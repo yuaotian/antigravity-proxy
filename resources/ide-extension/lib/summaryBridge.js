@@ -19,6 +19,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { HostObservations } = require("./hostObservations");
 
 // IDE 聊天页是 http://127.0.0.1:<端口>，桌面客户端主界面是 https://127.0.0.1:<端口>；两者都只认回环地址
 const ORIGIN_RE = /^https?:\/\/127\.0\.0\.1:\d{2,5}$/;
@@ -57,6 +58,7 @@ class SummaryBridge {
   constructor(deps) {
     this.deps = deps;
     this.registryDir = deps.registryDir || defaultRegistryDir();
+    this.hostObservations = new HostObservations();
     this.token = crypto.randomBytes(24).toString("hex");
     this.port = 0;
     /** @type {http.Server | null} */
@@ -113,9 +115,26 @@ class SummaryBridge {
   }
 
   dispose() {
+    // 关闭即失效，重开桥不能带出上一次启动或账号的额度。
+    this.hostObservations = new HostObservations();
     try { if (this.server) this.server.close(); } catch { /* ignore */ }
     this.server = null;
     try { fs.unlinkSync(this.registryFile); } catch { /* 已不存在 */ }
+  }
+
+  /** 独立读取宿主采样，不触发用量数据库扫描。 @param {'ide'|'desktop'} host @param {string} [sessionId] */
+  readHostMeta(host, sessionId = "") {
+    const unavailable = { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null };
+    if (!this.server || this.deps.getConfig().enabled === false) return unavailable;
+    try {
+      // 既有发现机制会列出所有 IDE 窗口的桥；多桥时没有当前账户归属证据，不选最近的窗口。
+      const active = fs.readdirSync(this.registryDir).filter((name) => {
+        const m = /^bridge-(\d+)\.json$/.exec(name);
+        return m && isPidAlive(Number(m[1]));
+      });
+      if (!active.includes(path.basename(this.registryFile))) return unavailable;
+      return this.hostObservations.read(host, active.length > 1, sessionId);
+    } catch { return unavailable; }
   }
 
   /**
@@ -183,6 +202,21 @@ class SummaryBridge {
 
     const url = new URL(req.url || "/", `http://127.0.0.1:${this.port}`);
     const cfg = this.deps.getConfig();
+    // 宿主额度单独按来源存取；沿用外层回环、Origin、令牌和请求体限制，不接受页面自报宿主类型。
+    if (url.pathname === "/v1/host-meta") {
+      if (req.method === "GET" && !origin) {
+        const id = url.searchParams.get("id") || "";
+        if (id && !SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+        return this.send(res, req, 200, { hostMeta: this.readHostMeta("desktop", id) });
+      }
+      if (req.method !== "POST" || !origin) return this.send(res, req, 403, { error: "origin" });
+      if (cfg.enabled === false || !this.server) return this.send(res, req, 503, { error: "inactive" });
+      if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
+      const observation = await this.readJson(req);
+      const host = origin.startsWith("https:") ? "desktop" : "ide";
+      const ok = this.hostObservations.observe(host, observation);
+      return this.send(res, req, ok ? 200 : 400, { ok });
+    }
     if (req.method === "GET" && url.pathname === "/v1/config") {
       return this.send(res, req, 200, { config: cfg });
     }

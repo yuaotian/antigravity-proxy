@@ -34,7 +34,7 @@ class MonitorService {
     this.deps = deps;
     this.now = deps.now || Date.now;
     this.fetcher = deps.fetcher || request;
-    this.reader = deps.sessionReader || new SessionReaderMod.SessionReader();
+    this.reader = deps.sessionReader || new SessionReaderMod.SessionReader({ metadataOnly: true });
     this.announcements = new AnnouncementCore.AnnouncementStore({
       stateDir: deps.stateDir,
       hostId: deps.hostId || `ide-${process.pid}`,

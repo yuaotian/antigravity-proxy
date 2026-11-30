@@ -31,6 +31,7 @@ class ProxySidebarProvider {
    *   lang: () => string,
    *   version: string,
    *   getSettings: () => Record<string, any>,
+   *   openActiveSession?: (candidate:any) => void,
    *   actions: Record<string, (shown?:string, targetRevision?:number) => any>,
    * }} deps
    */
@@ -66,13 +67,14 @@ class ProxySidebarProvider {
   /** 构建窄侧栏所需的轻量会话摘要（不猜当前窗口，只汇总候选数与最近可用提示） */
   buildMonitorSummary() {
     const svc = this.deps.monitorService;
-    if (!svc) return { candidateCount: 0, activeCount: 0, latestCandidate: null };
+    if (!svc) return { candidateCount: 0, activeCount: 0, activeSessions: [] };
     const list = Array.isArray(svc.candidates) ? svc.candidates : [];
-    const activeCount = list.filter((c) => c && c.status === "active").length;
+    // 窄栏只发送路由键与匿名短 ID，不复制标题、路径或聊天正文。
+    const activeSessions = list.filter((c) => c && c.status === "active").map(({ hostSource, sessionId, shortId }) => ({ hostSource, sessionId, shortId }));
     return {
       candidateCount: list.length,
-      activeCount,
-      latestCandidate: list[0] || null,
+      activeCount: activeSessions.length,
+      activeSessions,
     };
   }
 
@@ -169,6 +171,13 @@ class ProxySidebarProvider {
     }
     if (type === "markAnnouncementRead") {
       this.deps.monitorService?.markAnnouncementRead(String(msg.claimKey || ""));
+      return;
+    }
+    if (type === "openActiveSession") {
+      // 只接受本机候选中的精确宿主与 ID，不接受来自 Webview 的文件或命令。
+      const candidate = this.deps.monitorService?.candidates.find((c) => c.status === "active" && c.hostSource === msg.hostSource && c.sessionId === msg.sessionId);
+      if (candidate) this.deps.openActiveSession?.(candidate);
+      else this.toast("info", this.deps.t("mon.g.sdChanged"));
       return;
     }
     if (type === "openAnnouncementLink") {

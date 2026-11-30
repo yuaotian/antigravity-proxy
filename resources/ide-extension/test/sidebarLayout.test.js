@@ -29,6 +29,8 @@ class El {
     }
   }
   addEventListener(type, cb) { this.events[type] = cb; }
+  // 与浏览器一致：批量替换子节点，不追加上一轮的会话列表。
+  replaceChildren(...els) { this.textContent = ""; this.append(...els); }
   click() { if (!this.disabled) this.events.click?.({ target: this }); }
   focus() {}
   get childElementCount() { return this.children.length; }
@@ -123,6 +125,23 @@ test("侧栏：公告在摘要上方，八个按钮后才是日志；折叠不�
   assert.equal(view.find("#logs-body").hidden, true);
   view.find(".logs-card").querySelector(".mini").click();
   assert.equal(view.messages.at(-1).action, "openLogWindow");
+});
+
+test("窄侧栏按宿主与 ID 打开活跃会话，轮询不重复生成按钮", () => {
+  const view = mount("sidebar");
+  const row = { hostSource: "ide", sessionId: "active-01", shortId: "active-0" };
+  const summary = { activeCount: 1, candidateCount: 2, activeSessions: [row] };
+  view.send({ type: "init", monitorSummary: summary });
+  const box = view.find("#mon-sb-active"), btn = box.querySelector("button");
+  assert.equal(box.childElementCount, 1);
+  btn.click();
+  assert.equal(view.messages.at(-1).type, "openActiveSession");
+  assert.equal(view.messages.at(-1).sessionId, row.sessionId);
+  assert.equal(view.messages.at(-1).hostSource, row.hostSource);
+  view.send({ type: "monitorSummary", summary });
+  assert.equal(box.querySelector("button"), btn);
+  view.send({ type: "monitorSummary", summary: { ...summary, activeCount: 0, activeSessions: [] } });
+  assert.equal(box.childElementCount, 0);
 });
 
 test("日志：暂停状态下跨折叠、筛选、语言切换保持快照；继续时补齐增量", () => {

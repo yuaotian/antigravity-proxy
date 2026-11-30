@@ -32,18 +32,23 @@ class MonitorPanel {
    * @property {() => Promise<void>} pickLanguage
    * @property {(key: string, params?: Record<string, any>) => string} t
    * @property {() => string} lang
+   * @property {() => any} [getHostMeta]
    * @property {string} version
    */
 
   /**
    * @param {MonitorPanelDeps} deps
-   * @param {{ hostSource?: string, sessionId?: string }} [opts]
+   * @param {{ hostSource?: string, sessionId?: string, showRequests?: boolean }} [opts]
    */
   static show(deps, opts = {}) {
     if (MonitorPanel.current) {
       MonitorPanel.current.panel.reveal();
       if (opts && opts.sessionId) {
         MonitorPanel.current.binding.applyLaunchParams(opts, "ide");
+        if (opts.showRequests) {
+          MonitorPanel.current.binding.setPaused(false);
+          MonitorPanel.current.detailKey = MonitorPanel.current.binding.getState().bound?.key;
+        }
         MonitorPanel.current.pushMonitorState();
       }
       return;
@@ -59,11 +64,14 @@ class MonitorPanel {
     p.post({ type: "lang", lang: p.deps.lang() });
   }
 
-  /** @param {MonitorPanelDeps} deps @param {{ hostSource?: string, sessionId?: string }} [opts] */
+  /** @param {MonitorPanelDeps} deps @param {{ hostSource?: string, sessionId?: string, showRequests?: boolean }} [opts] */
   constructor(deps, opts = {}) {
     this.deps = deps;
     this.binding = deps.monitorService.createBindingController();
     this.binding.applyLaunchParams(opts, "ide");
+    // 窄栏点选只在首份对应快照到达时打开明细，不在后续轮询中抢走用户的页面。
+    this.detailKey = opts.showRequests ? this.binding.getState().bound?.key : undefined;
+    this.webviewReady = false;
 
     const { vscode, extensionUri } = deps;
     const mediaUri = vscode.Uri.joinPath(extensionUri, "media");
@@ -118,7 +126,8 @@ class MonitorPanel {
       candidates: svc.candidates,
       resolveSnapshot: (hostSource, sessionId) => svc.readSessionSnapshot(hostSource, sessionId),
     });
-    this.post({ type: "monitorUpdate", monitor: this.withCosts(monitor) });
+    this.post({ type: "monitorUpdate", monitor: this.withCosts(monitor), detailKey: this.webviewReady ? this.detailKey : undefined });
+    if (this.webviewReady) this.detailKey = undefined;
   }
 
   /**
@@ -172,11 +181,14 @@ class MonitorPanel {
     this.post({
       type: "init",
       host: "ide",
+      detailKey: this.detailKey,
       lang: this.deps.lang(),
       monitor: this.withCosts(monitor),
       announcement: svc.getAnnouncementViewModel(),
       proxyHealth: svc.getProxyHealth(),
     });
+    this.webviewReady = true;
+    this.detailKey = undefined;
     // 若面板可见且缓存中有尚未认领的新 regular 公告，首帧就绪后立即尝试一次原子认领
     if (this.panel.visible) {
       const claim = svc.announcements.claimVisibleIfPending({
@@ -238,6 +250,7 @@ class MonitorPanel {
         this.postInit();
         break;
       case "selectSession":
+        if (msg.showRequests === true) this.binding.setPaused(false);
         this.binding.bind(msg.hostSource, msg.sessionId);
         monitorService.refreshSessions();
         this.pushMonitorState();
@@ -281,6 +294,10 @@ class MonitorPanel {
       case "getUsage":
         // G 方案概览 / 价格 / 设置页取数：只读，读库失败时前端显示「暂无数据」
         this.pushUsage();
+        break;
+      case "getHostMeta":
+        // 数据桥未启用时与无采样具有同一只读空态。
+        this.post({ type: "hostMetaUpdate", hostSource: String(msg.hostSource || ""), sessionId: String(msg.sessionId || ""), childId: String(msg.childId || ""), hostMeta: this.deps.getHostMeta?.() || null });
         break;
       case "savePrices":
         // 价目只写用户自定义项；校验由宿主 updateSummaryConfig 统一完成

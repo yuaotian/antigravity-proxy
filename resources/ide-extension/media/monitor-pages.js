@@ -5,7 +5,7 @@
  * 约束：
  * - 零内联 style="" 属性、零内联脚本：进度与柱图用 SVG 属性，热力图强度用离散档位 class；
  * - 缺失数据显示「—」，实测 0 显示「0」，两者不混用；
- * - 无真实数据源的四页（账号与额度 / 任务进度 / 子智能体 / 侧栏进行中会话）只用明确标注的示例数据，页面顶部常驻「示例数据」徽标；
+ * - 实时额度、步骤与子调用受各自数据源限制；未接入时的示例独立展示并常驻徽标，绝不混入真实列表；
  * - 只依赖 monitor.js 经 create(ctx) 传入的 h / svgEl / t / state / post，本文件不直接触碰宿主 API。
  */
 (function () {
@@ -15,7 +15,7 @@
   const win = window;
 
   /**
-   * @param {{ h: Function, svgEl: Function, t: (key: string, params?: Record<string, any>) => string, state: any, post: (msg: any) => void, Core: any, host: string, rerender: () => void }} ctx
+   * @param {{ h: Function, svgEl: Function, t: (key: string, params?: Record<string, any>) => string, state: any, post: (msg: any) => void, Core: any, host: string, rerender: () => void, openSession: (candidate:any) => void, selectSubagent: (id:string) => void }} ctx
    */
   function create(ctx) {
     const { h, svgEl, state, post, Core, rerender } = ctx;
@@ -144,7 +144,7 @@
       return h("span", { class: "g-ref" }, ic("info"), t("mon.g.costRef"));
     }
     // ---- 页面界面状态：只记选择（时间范围、度量、选中的日期），数据一律来自 state.usage ----
-    const ui = { ov: { r: "today", mt: "tokens", day: null } };
+    const ui = { ov: { r: "today", mt: "tokens", day: null, hourDate: null, hour: 0 } };
 
     /** 改状态后整页重绘，并把键盘焦点还给刚点的控件（重绘会重建 DOM，不还焦点会丢键盘位置） */
     function act(fn, focusKey) {
@@ -178,12 +178,69 @@
     /** 热力图 / 趋势按度量取值：没有记录的日子是真实的 0；有记录但没有价目的费用返回 null（显示「—」，不当成 0） */
     function dayVal(d, mt) {
       if (!d.has) return 0;
-      return mt === "cost" ? d.cost : mt === "req" ? d.reqs : d.total;
+      // 只有错误而没有任何 Token 计数时，聚合器的 total 也可能是 0；这里与实测零分开。
+      if (mt === "tokens" && d.input === null && d.cache === null && d.output === null) return null;
+      const value = mt === "cost" ? d.cost : mt === "req" ? d.reqs : d.total;
+      return Number.isFinite(value) ? value : null;
     }
 
     function fmtMetric(mt, v) {
       if (v === null || v === undefined) return "—";
       return mt === "cost" ? usd(v) : mt === "req" ? String(Math.round(v)) : fmtTok(v);
+    }
+
+    /** 只汇总窗口内已观测的活动日：空白日的零不豁免活跃日缺价；峰值只在有实数的活动日中挑。 */
+    function trendStats(days, metric) {
+      let total = 0, active = 0, known = 0, partial = false, peak = null;
+      for (const day of days) {
+        if (!day.has || !day.reqs) continue;
+        active += 1;
+        const value = dayVal(day, metric);
+        if (value === null) { partial = true; continue; }
+        known += 1;
+        total += value;
+        if (metric === "cost" && day.costPartial) partial = true;
+        if (!peak || value > peak.value) peak = { date: day.date, value };
+      }
+      return { total: !days.length || (active > 0 && !known) ? null : total, active, partial, peak };
+    }
+
+    /** 24 格都占满图高，零柱也可命中。鼠标、触摸、键盘更新同一读数，不重新计算概览或重建 DOM。 */
+    function hourlyChart(day) {
+      const values = day.hourly;
+      if (!Array.isArray(values) || values.length !== 24) return null;
+      const s = ui.ov;
+      const max = Math.max(1, ...values.filter(Number.isFinite));
+      const hour = (i) => String(i).padStart(2, "0");
+      const describe = (i) => t("mon.g.hourReadout", { date: day.date, hour: hour(i), n: Core.formatCount(values[i]) });
+      const saved = s.hourDate === day.date ? s.hour : null;
+      const hint = t("mon.g.hourHint");
+      const readout = h("div", { class: "g-hour-readout", role: "status", text: saved === null ? hint : describe(saved) });
+      let selected = saved === null ? 0 : saved;
+      const buttons = values.map((count, i) => {
+        const label = describe(i);
+        const select = () => {
+          buttons[selected].tabIndex = -1;
+          buttons[selected].setAttribute("aria-pressed", "false");
+          buttons[i].tabIndex = 0;
+          buttons[i].setAttribute("aria-pressed", "true");
+          selected = i; s.hourDate = day.date; s.hour = i;
+          readout.textContent = label;
+        };
+        return h("button", { class: "g-hour-bin", type: "button", tabindex: i === selected ? 0 : -1, "aria-pressed": String(saved === i),
+          "aria-label": label, title: label, "data-f": `h:${day.date}:${i}`, on: {
+            pointerenter: () => { readout.textContent = label; },
+            focus: select, click: select,
+            keydown: (e) => {
+              const to = { ArrowLeft: Math.max(0, i - 1), ArrowRight: Math.min(23, i + 1), Home: 0, End: 23 }[e.key];
+              if (to !== undefined) { e.preventDefault(); buttons[to].focus(); }
+            },
+          } }, svgEl("svg", { viewBox: "0 0 10 40", preserveAspectRatio: "none", "aria-hidden": "true" },
+            Number.isFinite(count) ? svgEl("rect", { class: "g-hr-bar", x: 1, width: 8, y: 40 - 38 * count / max, height: 38 * count / max, rx: 1 }) : null));
+      });
+      return h("div", { class: "g-day-hours" }, h("b", { text: t("mon.g.dayHours") }),
+        h("div", { class: "g-hour-scroll" }, h("div", { class: "g-hour-bars", role: "group", "aria-label": t("mon.g.dayHoursAria"),
+          on: { pointerleave: () => { readout.textContent = s.hourDate === day.date ? describe(s.hour) : hint; } } }, buttons)), readout);
     }
 
     /** 图例项：色块 + 文案 + 数值 */
@@ -220,7 +277,8 @@
       // 顶部条：时间范围 + 费用口径徽标 + 数据口径提示
       const notes = [];
       if ((u.periods && u.periods.truncated) || (u.daily && u.daily.truncated)) notes.push(h("span", { class: "g-note", text: t("mon.g.truncated") }));
-      const unk = (u.periods && u.periods.unknownTs) || 0;
+      // 热力图回溯时间更长；两份统计共享会话，不能把缺时间戳的数量直接相加。
+      const unk = (u.daily && u.daily.unknownTs) || (u.periods && u.periods.unknownTs) || 0;
       if (unk > 0) notes.push(h("span", { class: "g-note", text: t("mon.g.unknownTs", { n: unk }) }));
       const bar = h("div", { class: "g-bar" },
         seg(t("mon.g.rangeAria"), RG, s.r, (id) => act(() => { s.r = id; }, `r:${id}`), "r"),
@@ -284,26 +342,42 @@
           h("tbody", {}, body))));
 
       // 热力图：每列一周共 7 行；前面补空位让每一行对应同一个星期几，强度离散成 5 档用 class 表达
-      const vals = days.map((d) => { const v = dayVal(d, s.mt); return v === null ? 0 : v; });
-      const max = Math.max(0, ...vals);
-      const pad = days.length ? new Date(days[0].tsMs).getDay() : 0;
+      const vals = days.map((d) => dayVal(d, s.mt));
+      const max = Math.max(0, ...vals.filter(Number.isFinite));
+      // 用数据宿主给出的自然日键而非浏览器时区；跨日刷新时也保持用户选择的日期，而非旧数组下标。
+      const dateObj = (date) => new Date(date + "T00:00:00Z");
+      const pad = days.length ? dateObj(days[0].date).getUTCDay() : 0;
+      const dd = days.find((d) => d.date === s.day) || days[days.length - 1];
+      const pickDay = (date) => act(() => { s.day = date; }, `d:${date}`);
+      const dateLabel = (d, value) => `${d.date}: ${fmtMetric(s.mt, value)}${s.mt === "cost" && d.costPartial ? " · " + t("mon.g.knownOnly") : ""}`;
       const cells = [];
       for (let i = 0; i < pad; i += 1) cells.push(h("span", { class: "g-heat-pad", "aria-hidden": "true" }));
       days.forEach((d, i) => {
         const lv = heatLevel(vals[i], max);
-        const label = `${d.date}: ${fmtMetric(s.mt, dayVal(d, s.mt))}`;
+        const label = dateLabel(d, vals[i]);
         cells.push(h("button", {
-          type: "button", class: `g-heat-cell${lv ? ` l${lv}` : ""}`, "aria-pressed": String(s.day === i), "aria-label": label, title: label, "data-f": `d:${i}`,
-          on: { click: () => act(() => { s.day = i; }, `d:${i}`) },
+          type: "button", class: `g-heat-cell${vals[i] === null ? " g-no-value" : lv ? ` l${lv}` : ""}`, "aria-pressed": String(d === dd), "aria-label": label, title: label, "data-f": `d:${d.date}`,
+          tabindex: d === dd ? 0 : -1, on: { click: () => pickDay(d.date), keydown: (e) => {
+            const offset = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7 }[e.key];
+            if (offset !== undefined) { e.preventDefault(); pickDay(days[Math.max(0, Math.min(days.length - 1, i + offset))].date); }
+          } },
         }));
       });
-      const sel = s.day !== null && days[s.day] ? `${days[s.day].date}: ${fmtMetric(s.mt, dayVal(days[s.day], s.mt))}` : t("mon.g.heatHint");
-      // 选中日详情：热力图右侧的面板，没点选时默认显示今天，不再留空；数值全部来自按天汇总，缺失显示「—」
-      const di = s.day !== null && days[s.day] ? s.day : days.length - 1;
-      const dd = days[di];
+      // 月份和星期跟随界面语言，但从宿主的日期键算，绝不把日期移到相邻一天。
+      const locale = document.documentElement.lang || undefined;
+      const monthFmt = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+      const weekFmt = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
+      const months = [];
+      let lastMonth = "";
+      for (let i = 0; i < days.length + pad; i += 7) {
+        const date = days[Math.max(0, i - pad)].date;
+        const month = date.slice(0, 7);
+        months.push(h("span", { text: month !== lastMonth ? monthFmt.format(dateObj(date)) : "" }));
+        lastMonth = month;
+      }
+      const weekdays = Array.from({ length: 7 }, (_, i) => h("span", { text: i % 2 === 0 ? weekFmt.format(new Date(Date.UTC(2024, 0, 7 + i))) : "" }));
       const dayKids = [];
       if (dd) {
-        dayKids.push(h("div", { class: "g-day-hd", text: t("mon.g.dayTitle", { date: dd.date }) }));
         if (!dd.has) {
           dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayEmpty") }));
         } else {
@@ -316,37 +390,47 @@
             dg.set(m.base, g);
           });
           const dl = Array.from(dg.entries());
-          const row = (label, val) => h("div", { class: "g-row" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
+          const row = (label, val) => h("div", { class: "g-day-stat" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
           dayKids.push(
-            h("div", { class: "g-s", text: t("mon.g.dayReqs", { n: Core.formatCount(dd.reqs), e: Core.formatCount(dd.errors || 0) }) }),
-            h("div", { class: "g-v", text: fmtTok(dd.total) }),
-            stackBar([{ cls: "g-fill-in", v: dd.input }, { cls: "g-fill-cache", v: dd.cache }, { cls: "g-fill-out", v: dd.output }], t("mon.g.compTitle")),
-            row(t("mon.g.dayHit"), pct(hitRate(dd.cache, dd.input))),
-            row(t("mon.g.dayCost"), usd(dd.cost)),
-            row(t("mon.g.dayPeakCtx"), pct(dd.peakCtx)),
-            row(t("mon.g.dayTtft"), dd.avgTtft === null || dd.avgTtft === undefined ? "—" : Core.formatMs(dd.avgTtft)));
+            h("div", { class: "g-day-stats" },
+              row(t("mon.g.metricTokens"), fmtTok(dayVal(dd, "tokens"))),
+              row(t("mon.g.metricReq"), t("mon.g.dayReqs", { n: Core.formatCount(dd.reqs), e: Core.formatCount(dd.errors) })),
+              row(t("mon.g.dayHit"), pct(hitRate(dd.cache, dd.input))),
+              row(t("mon.g.dayCost"), usd(dd.cost) + (dd.costPartial ? " · " + t("mon.g.knownOnly") : "")),
+              row(t("mon.g.dayPeakCtx"), pct(dd.peakCtx)),
+              row(t("mon.g.dayTtft"), dd.avgTtft === null || dd.avgTtft === undefined ? "—" : Core.formatMs(dd.avgTtft))),
+            h("div", { class: "g-day-models" }, h("b", { text: t("mon.g.compTitle") }),
+              stackBar([{ cls: "g-fill-in", v: dd.input }, { cls: "g-fill-cache", v: dd.cache }, { cls: "g-fill-out", v: dd.output }], t("mon.g.compTitle")),
+              h("div", { class: "g-legend" }, legendItem("g-sw-in", t("mon.inputTokens"), dd.input),
+                legendItem("g-sw-cache", t("mon.cacheRead"), dd.cache), legendItem("g-sw-out", t("mon.outputTokens"), dd.output))));
           if (dl.length) {
-            dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayModels") }),
+            dayKids.push(h("div", { class: "g-day-models" }, h("b", { text: t("mon.g.dayModels") }),
               stackBar(dl.map(([, g]) => ({ cls: g.cls, v: g.total })), t("mon.g.dayModels")),
-              h("div", { class: "g-legend" }, dl.map(([name, g]) => h("span", {}, h("b", { class: g.cls }), name))));
+              h("div", { class: "g-legend" }, dl.map(([name, g]) => h("span", {}, h("b", { class: g.cls }), name)))));
           }
-          if (Array.isArray(dd.hourly)) {
-            // 24 小时请求分布：每小时一根柱，高度按当天最大值归一，全用 SVG 属性
-            const hm = Math.max(1, ...dd.hourly);
-            dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayHours") }),
-              svgEl("svg", { class: "g-hr", viewBox: "0 0 96 28", role: "img", "aria-label": t("mon.g.dayHoursAria") },
-                svgEl("line", { class: "g-axis", x1: 0, y1: 27.5, x2: 96, y2: 27.5 }),
-                dd.hourly.map((c, i) => svgEl("rect", { class: "g-hr-bar", x: i * 4 + 0.5, y: (27 - (c / hm) * 25).toFixed(1), width: 3, height: ((c / hm) * 25).toFixed(1), rx: 1 }))));
-          }
+          dayKids.push(hourlyChart(dd));
         }
       }
-      const heat = card("c8", "grid", t("mon.g.heatTitle"), t("mon.g.heatSub", { weeks: 20 }),
-        seg(t("mon.g.metricAria"), MT, s.mt, (id) => act(() => { s.mt = id; s.day = null; }, `m:${id}`), "m"),
-        h("div", { class: "g-heat-split" },
-          h("div", { class: "g-heat-main" },
-            h("div", { class: "g-heat", role: "group", "aria-label": t("mon.g.heatAria", { weeks: 20 }) }, cells),
-            h("div", { class: "g-s", "aria-live": "polite", text: sel })),
-          dayKids.length ? h("aside", { class: "g-day" }, dayKids) : null));
+      const calendar = h("div", { class: "g-calendar-scroll" }, h("div", { class: "g-months", "aria-hidden": "true" }, months),
+        h("div", { class: "g-heat", role: "group", "aria-label": t("mon.g.heatAria", { weeks: 20 }) }, cells));
+      // 窄栏默认选中今天时也要看得见该格；仅移动日历内部横轴，不抢焦点或改变页面纵向位置。
+      requestAnimationFrame(() => {
+        if (!calendar.isConnected || calendar.scrollWidth <= calendar.clientWidth) return;
+        const selected = calendar.querySelector('[aria-pressed="true"]');
+        if (!selected) return;
+        const r = selected.getBoundingClientRect(), box = calendar.getBoundingClientRect();
+        if (r.right > box.right - 3) calendar.scrollLeft += r.right - box.right + 3;
+        else if (r.left < box.left + 3) calendar.scrollLeft += r.left - box.left - 3;
+      });
+      const heat = card("c7 g-history", "grid", t("mon.g.heatTitle"), t("mon.g.heatSub", { weeks: 20 }),
+        seg(t("mon.g.metricAria"), MT, s.mt, (id) => act(() => { s.mt = id; }, `m:${id}`), "m"),
+        h("div", { class: "g-calendar" }, h("div", { class: "g-weekdays", "aria-hidden": "true" }, weekdays), calendar),
+        h("div", { class: "g-cal-foot g-s" }, h("span", { text: t("mon.g.heatHint") }), h("span", { class: "g-heat-scale" },
+          t("mon.g.lowUsage"), [0, 1, 2, 3, 4, 5].map((n) => h("i", { class: `g-heat-cell l${n}`, "aria-hidden": "true" })), t("mon.g.highUsage"),
+          h("i", { class: "g-heat-cell g-no-value", "aria-hidden": "true" }), t("mon.g.unknownValue"))));
+      // 将所选日从高矮不一的左右卡中移出：宽屏利用整行，窄栏自然按摘要、模型、小时顺序排列。
+      const detail = dd ? card("g-day", "layers", t("mon.g.dayTitle", { date: dd.date }), "", dayKids[0],
+        dd.has ? h("div", { class: "g-day-bands" }, dayKids.slice(1)) : null) : null;
 
       // 近 30 天趋势：折线用 SVG path 属性；有记录但没有价目的日子（费用为 null）断开，不画成 0
       // 新增：悬停时显示日期与数值的 tooltip
@@ -365,18 +449,18 @@
         pen = true;
       });
       const mName = (MT.find((x) => x[0] === s.mt) || ["", ""])[1];
+      const stats = trendStats(last, s.mt);
       // 悬停提示：每个有值的日子一组 <g class="g-tp">（透明命中带 + 竖线 + 圆点 + 提示框），显示由 monitor.css 的 :hover / :focus 控制；
       // 不用内联 style、不挂全局监听，重绘时随 DOM 重建；提示框画在 SVG 内，点在右半边时翻到点的左侧，避免被裁切
       const step = last.length > 1 ? 300 / (last.length - 1) : 300;
       const tips = trendPoints.map((pt) => {
-        const val = fmtMetric(s.mt, pt.value);
-        const text = `${pt.date}  ${val}`;
-        const tw = Math.round(text.length * 5.4 + 12);
-        const tx = pt.x > 150 ? pt.x - tw - 6 : pt.x + 6;
+        const text = dateLabel(last[pt.dayIdx], pt.value);
+        const tw = Math.min(298, Math.round(text.length * 5.4 + 12));
+        const tx = Math.max(1, Math.min(299 - tw, pt.x > 150 ? pt.x - tw - 6 : pt.x + 6));
         const ty = pt.y < 30 ? pt.y + 6 : pt.y - 22;
         const x0 = Math.max(0, pt.x - step / 2);
         const x1 = Math.min(300, pt.x + step / 2);
-        return svgEl("g", { class: "g-tp", tabindex: "0", role: "img", "aria-label": `${pt.date}: ${val}` },
+        return svgEl("g", { class: "g-tp", tabindex: "0", role: "img", "aria-label": text, "data-f": `trend:${pt.date}` },
           svgEl("rect", { class: "g-tp-hit", x: x0.toFixed(1), y: 0, width: (x1 - x0).toFixed(1), height: 80 }),
           svgEl("line", { class: "g-tp-guide", x1: pt.x, y1: 0, x2: pt.x, y2: 78 }),
           svgEl("circle", { class: "g-tp-dot", cx: pt.x, cy: pt.y, r: 3 }),
@@ -384,13 +468,20 @@
             svgEl("rect", { x: tx.toFixed(1), y: ty.toFixed(1), width: tw, height: 16, rx: 4 }),
             svgEl("text", { x: (tx + 6).toFixed(1), y: (ty + 11.5).toFixed(1) }, text)));
       });
-      const trend = card("c4", "timer", t("mon.g.trendTitle"), mName,
+      const trend = card("c5 g-trend", "timer", t("mon.g.trendTitle"), mName,
         svgEl("svg", { class: "g-svg-block", viewBox: "0 0 300 80", role: "group", "aria-label": t("mon.g.trendAria", { metric: mName }) },
           svgEl("line", { class: "g-axis", x1: 0, y1: 78, x2: 300, y2: 78 }),
           dstr ? svgEl("path", { class: "g-line-path", d: dstr.trim() }) : null,
-          tips));
+          tips),
+        last.length ? h("div", { class: "g-date-range g-s" }, h("span", { text: last[0].date }), h("span", { text: last[last.length - 1].date })) : null,
+        h("dl", { class: "g-trend-stats" },
+          h("div", {}, h("dt", { text: t("mon.g.observedTotal") }), h("dd", { text: fmtMetric(s.mt, stats.total) })),
+          h("div", {}, h("dt", { text: t("mon.g.activeDays") }), h("dd", { text: last.length ? String(stats.active) : "—" })),
+          h("div", {}, h("dt", { text: t("mon.g.peakDay") }), h("dd", {}, stats.peak ? h("button", { class: "g-peak-link", type: "button", title: t("mon.g.peakLink"),
+            on: { click: () => pickDay(stats.peak.date) } }, fmtMetric(s.mt, stats.peak.value), h("small", { text: stats.peak.date })) : "—"))),
+        stats.partial ? h("div", { class: "g-s", text: t("mon.g.knownOnly") }) : null);
 
-      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, comp, priceCard, table, heat, trend));
+      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, comp, priceCard, table, heat, trend, detail));
     }
 
     // ---- 会话类页面共用 ----
@@ -408,7 +499,26 @@
     }
 
     // ---- 页面 02 请求事件 ----
-    const uiRq = { q: "", mm: "", rs: "", lim: 8, why: null };
+    const uiRq = { q: "", mm: "", rs: "", lim: 8, why: null, copied: "", key: "", expanded: new Set() };
+
+    // 合并错误页时保留单条失败请求的数值与复制操作；不要读取错误正文。
+    function errorResult(r, badge) {
+      const text = ["ID: " + r.id, t("mon.model") + ": " + (r.model || "—"),
+        t("mon.inputTokens") + ": " + Core.formatCount(r.inputTokens), t("mon.outputTokens") + ": " + Core.formatCount(r.outputTokens),
+        t("mon.cacheRead") + ": " + Core.formatCount(r.cacheReadTokens), t("mon.g.rqThLat") + ": " + Core.formatMs(r.latencyMs)].join("\n");
+      const copy = async () => {
+        if (ctx.host === "ide") { post({ type: "copy", text }); return; }
+        const key = uiRq.key;
+        try { await navigator.clipboard.writeText(text); if (key === uiRq.key) uiRq.copied = r.id; }
+        catch { if (key === uiRq.key) uiRq.copied = "!" + r.id; }
+        if (key === uiRq.key) rerender();
+      };
+      return h("details", { class: "g-request-error", open: uiRq.expanded.has(r.id), on: { toggle: (e) => {
+        if (e.currentTarget.isConnected) e.currentTarget.open ? uiRq.expanded.add(r.id) : uiRq.expanded.delete(r.id);
+      } } }, h("summary", { "data-f": "rq:detail:" + r.id }, badge), h("pre", { text }),
+      h("button", { type: "button", class: "g-btn", on: { click: copy }, "data-f": "rq:copy:" + r.id, "aria-live": "polite" },
+        ic("copy"), uiRq.copied === r.id ? t("mon.g.erCopied") : uiRq.copied === "!" + r.id ? t("mon.g.erCopyFail") : t("mon.g.erCopy")));
+    }
 
     function buildRequests() {
       const gate = sessionGate();
@@ -417,6 +527,7 @@
       const reqs = Array.isArray(snap.requests) ? snap.requests : [];
       const drops = Core.annotateCacheDrops(reqs, snap.cacheIncludedInInput);
       const s = uiRq;
+      if (s.key !== snap.key) { Object.assign(s, { key: snap.key, why: null, copied: "", lim: 8, q: "", mm: "", rs: "" }); s.expanded.clear(); }
       const needle = s.q.trim().toLowerCase();
       const models = Array.from(new Set(reqs.map((r) => r.model).filter(Boolean)));
       const list = reqs.map((r, k) => [r, k]).filter(([r, k]) => {
@@ -443,7 +554,7 @@
         return h("tr", { class: d ? "anom" : null },
           h("td", { class: "l g-mono", text: r.shortTime || "—" }),
           h("td", { class: "l g-mono", text: r.model || "—" }),
-          h("td", { class: "l" }, res ? tone(res[0], res[1], res[2]) : "—"),
+          h("td", { class: "l" }, r.status === "error" && res ? errorResult(r, tone(res[0], res[1], res[2])) : res ? tone(res[0], res[1], res[2]) : "—"),
           h("td", { text: lat }),
           h("td", { text: Core.formatCount(r.inputTokens) }),
           h("td", { text: Core.formatCount(r.cacheReadTokens) }),
@@ -478,52 +589,6 @@
           noTime ? h("div", { class: "g-s", text: t("mon.g.rqNoTime") }) : null));
     }
 
-    // ---- 页面 03 错误事件 ----
-    // 宿主只记录「出错」标记，没有错误文本：卡片只展示已采集的字段，不编造错误信息
-    const uiEr = { mm: "", open: {}, cp: null };
-
-    /** 复制文本：IDE 走宿主剪贴板（宿主会弹「已复制」提示）；桌面端用浏览器剪贴板并在按钮上反馈结果 */
-    function copyText(text, id) {
-      if (ctx.host === "ide") { post({ type: "copy", text }); return; }
-      const cb = navigator.clipboard;
-      (cb ? cb.writeText(text) : Promise.reject(new Error("no clipboard"))).then(
-        () => { uiEr.cp = id; rerender(); },
-        () => { uiEr.cp = "!" + id; rerender(); });
-    }
-
-    function buildErrors() {
-      const gate = sessionGate();
-      if (gate) return h("div", { class: "g-view" }, gate);
-      const snap = state.monitor.snapshot;
-      const all = (Array.isArray(snap.requests) ? snap.requests : []).filter((r) => r.status === "error");
-      const s = uiEr;
-      const models = Array.from(new Set(all.map((r) => r.model).filter(Boolean)));
-      const list = all.filter((r) => !s.mm || r.model === s.mm);
-      const sel = h("select", { class: "g-sel", "aria-label": t("mon.g.thModel"), "data-f": "er:mm", on: { change: (e) => act(() => { s.mm = e.target.value; }, "er:mm") } },
-        [h("option", { value: "", selected: !s.mm }, t("mon.g.rqModelAll"))].concat(models.map((m) => h("option", { value: m, selected: s.mm === m }, m))));
-      const cards = list.map((r) => {
-        const open = !!s.open[r.id];
-        const lines = [
-          `ID: ${r.id}`,
-          `${t("mon.model")}: ${r.model || "—"}`,
-          `${t("mon.inputTokens")}: ${Core.formatCount(r.inputTokens)}`,
-          `${t("mon.outputTokens")}: ${Core.formatCount(r.outputTokens)}`,
-          `${t("mon.cacheRead")}: ${Core.formatCount(r.cacheReadTokens)}`,
-          `${t("mon.g.rqThLat")}: ${Core.formatMs(r.latencyMs)}`,
-        ];
-        const copy = `${r.shortTime || "—"} · ${r.label || t("mon.g.rqErr")}\n${lines.join("\n")}`;
-        const cpText = s.cp === r.id ? t("mon.g.erCopied") : s.cp === "!" + r.id ? t("mon.g.erCopyFail") : t("mon.g.erCopy");
-        return h("section", { class: "g-card c6" },
-          h("h2", {}, tone("crit", "alert", r.label || t("mon.g.rqErr")), h("small", { text: `${r.shortTime || "—"} · ${r.model || "—"}` })),
-          h("div", { class: "g-err" + (open ? "" : " clamp") }, h("div", { class: "g-err-in", text: lines.join("\n") })),
-          h("div", { class: "g-actions" },
-            h("button", { type: "button", class: "g-btn", "aria-expanded": String(open), "data-f": `er:o${r.id}`, on: { click: () => act(() => { s.open[r.id] = !open; }, `er:o${r.id}`) } }, open ? t("ui.collapse") : t("ui.expand")),
-            h("button", { type: "button", class: "g-btn", "aria-live": "polite", "data-f": `er:c${r.id}`, on: { click: () => copyText(copy, r.id) } }, ic("copy"), cpText)));
-      });
-      return h("div", { class: "g-view" },
-        h("div", { class: "g-bar" }, sel, h("span", { class: "g-note", text: t("mon.g.erNote") })),
-        h("div", { class: "g-bento" }, cards.length ? cards : h("section", { class: "g-card" }, h("div", { class: "g-empty", text: t("mon.g.erEmpty") }))));
-    }
 
     // ---- 页面 05 价格 ----
     // 价目只写用户自定义项；内置默认价目不落盘，只能「覆盖」，或「恢复默认」（清空全部自定义项）
@@ -801,15 +866,14 @@
         h("p", { class: "g-s g-pane-desc", text: t("mon.g.moQuotaNote") }));
     }
 
-    // ---- 页面 04 账号与额度（示例数据） ----
-    // 额度来自宿主聊天页自己的接口，监控页取不到：本页只用明确标注的示例数据，不代表真实额度
+    // ---- 页面 04 账号与额度；示例仅供用户展开查看，与真实数据分开 ----
     const SAMPLE_QUOTA = [
       { key: "gemini", five: { p: 94, min: 190 }, wk: { p: 77, min: 5800 } },
       { key: "other", five: { p: 100, min: 0 }, wk: { p: 88, min: 5900 } },
       { key: "demo", five: { p: 38, min: 80 }, wk: { p: 12, min: 2900 } },
     ];
 
-    /** 剩余分钟数格式化成「X 天 Y 小时」或「X 小时 Y 分」；0 表示未使用，无需重置 */
+    /** 剩余分钟数只用于未来重置时间；没有时间戳不等于当前额度未使用。 */
     function fmtReset(min) {
       if (!min) return t("mon.g.acNoReset");
       const d = Math.floor(min / 1440);
@@ -819,20 +883,33 @@
 
     /** 单条额度：档位文字加图标加进度条，不只靠颜色 */
     function quotaRow(label, q) {
+      if (!q || q.disabled || !Number.isFinite(q.p)) return h("div", { class: "g-qrow" },
+        h("div", { class: "g-qhead" }, h("b", { text: label }), h("span", { class: "g-s", text: q?.disabled ? t("mon.g.acDisabled") : "—" })));
       const tn = quotaTone(q.p);
       const remain = t("mon.g.acRemain", { p: q.p });
       return h("div", { class: "g-qrow" },
         h("div", { class: "g-qhead" }, h("b", { text: label }), tone(tn, tn === "ok" ? "check" : "alert", `${toneText(tn)} · ${remain}`)),
         meter(q.p, tn, `${label} ${remain}`),
-        h("div", { class: "g-s", text: t("mon.g.acReset", { time: fmtReset(q.min) }) }));
+        h("div", { class: "g-s", text: t("mon.g.acReset", { time: q.resetLabel ?? fmtReset(q.min) }) }));
     }
 
+    let quotaExampleOpen = false;
     function buildAccount() {
+      const q = state.hostMeta?.quota;
+      const hasData = (q?.status === "live" || q?.status === "stale") && Array.isArray(q.groups) && q.groups.length > 0;
       const names = { gemini: "Gemini", other: t("mon.g.acGroupOther"), demo: t("mon.g.acGroupDemo") };
+      // 过期时间只显示实际时间；不到刷新时不猜测宿主是否已经恢复满额。
+      const realSlot = (s) => s && { disabled: s.disabled, p: Number.isFinite(s.frac) ? Math.round(s.frac * 100) : null,
+        resetLabel: Number.isFinite(s.resetMs) ? new Date(s.resetMs).toLocaleString(document.documentElement.lang || undefined) : "—" };
+      const note = hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) })
+        : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
+      const example = () => h("details", { open: quotaExampleOpen || undefined, on: { toggle: (e) => { quotaExampleOpen = e.currentTarget.open; } } },
+        h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", names[g.key], t("mon.g.example"),
+          quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))));
       return h("div", { class: "g-view" },
-        h("div", { class: "g-bar" }, exampleBadge(), h("span", { class: "g-note", text: t("mon.g.acNote") })),
-        h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", names[g.key], "",
-          quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))),
+        h("div", { class: "g-bar" }, ic(hasData && q.status === "live" ? "check" : "info"), h("span", { class: "g-note", text: note })),
+        hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", g.id === "3p" ? names.other : g.id === "gemini" ? names.gemini : g.id, "",
+          quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : example(),
         h("p", { class: "g-s g-pane-desc", text: t("mon.g.acTones") }));
     }
 
@@ -885,9 +962,40 @@
       return h("div", { class: "g-view" }, bar, h("div", { class: "g-stack-v" }, rows, dock));
     }
 
-    // ---- 页面 09 任务进度（示例数据） ----
-    // 任务进度要解析步骤清单（会读到对话正文），与「不读正文」的约定冲突：本页只用明确标注的示例数据
-    const uiTk = { k: "run", open: true };
+    // ---- 页面 09 执行步骤：有绑定库就读真实时间，命名计划和示例独立 ----
+    const uiTk = { k: "run", open: true, expandedKey: "" };
+
+    /** 长耗时以分秒显示；零毫秒与缺失区分，不根据刷新时刻猜测已经结束的时间。 */
+    function elapsedLabel(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return "—";
+      if (ms < 1000) return Core.formatMs(ms);
+      if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+      return Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+    }
+
+    /** 步骤不是命名计划；仅在所有可见起止都明确时计算该批记录的墙钟跨度，绝不相加并行耗时。 */
+    function buildExecutionSteps(snap, data) {
+      const rows = data.rows;
+      const complete = (r) => Number.isFinite(r.startedMs) && Number.isFinite(r.completedMs) && r.completedMs >= r.startedMs;
+      const span = rows.length && rows.every(complete)
+        ? Math.max(...rows.map((r) => r.completedMs)) - Math.min(...rows.map((r) => r.startedMs)) : null;
+      const expanded = uiTk.expandedKey === snap.key;
+      const limit = expanded ? rows.length : 8;
+      const list = rows.slice(0, limit).map((r) => {
+        const closed = Number.isFinite(r.completedMs) && (!Number.isFinite(r.startedMs) || r.completedMs >= r.startedMs);
+        const running = !closed && r.running && snap.status === "active" && state.monitor.bindState === "bound";
+        const status = closed ? t("mon.g.tkStDone") : running ? t("mon.g.tkStRun") : Number.isFinite(r.startedMs) ? t("mon.g.tkAwaitEnd") : t("mon.g.tkRecorded");
+        const elapsed = complete(r) ? r.completedMs - r.startedMs : running && Number.isFinite(data.sampledAt) && Number.isFinite(r.startedMs) ? data.sampledAt - r.startedMs : null;
+        const stamp = fmtClock(r.startedMs || r.createdMs);
+        return h("li", {}, tone(closed ? "ok" : running ? "low" : "", closed ? "check" : running ? "spin" : "circle", status),
+          h("span", { class: "g-trunc", text: t("mon.g.tkStepN", { n: r.index }) }),
+          h("span", { class: "g-s", text: stamp }), h("b", { class: "sec", text: elapsedLabel(elapsed) }));
+      });
+      return h("div", { class: "g-view" }, card("", "layers", t("mon.g.tkReal"), data.truncated ? t("mon.g.tkRecent", { n: rows.length }) : String(rows.length),
+        h("p", { class: "g-note", text: t("mon.g.tkMetaNote") }), rows.length ? h("ul", { class: "g-steps" }, list) : moEmpty(t("mon.g.tkNoRecords")),
+        rows.length > 8 ? h("button", { type: "button", class: "g-btn", "aria-expanded": String(expanded), "data-f": "tk:recent", on: { click: () => act(() => { uiTk.expandedKey = expanded ? "" : snap.key; }, "tk:recent") } }, t(expanded ? "ui.collapse" : "ui.expand")) : null,
+        rows.length ? h("div", { class: "g-row" }, h("span", { class: "g-s", text: t("mon.g.tkSpan") }), h("b", { text: elapsedLabel(span) })) : null));
+    }
 
     /** 三种示例状态：进行中 / 全部完成 / 没有步骤清单；步骤名也走词条，三种语言下都不会露出别的语言 */
     function sampleTask(kind) {
@@ -905,6 +1013,8 @@
     }
 
     function buildTask() {
+      const snap = state.monitor?.snapshot;
+      if (snap && Array.isArray(snap.executionSteps?.rows)) return buildExecutionSteps(snap, snap.executionSteps);
       const s = uiTk;
       const KS = [["run", t("mon.g.tkRun")], ["done", t("mon.g.tkDone")], ["none", t("mon.g.tkNone")]];
       const d = sampleTask(s.k);
@@ -920,10 +1030,6 @@
             return h("li", {}, tone(i[2], i[0], i[1]), h("span", { class: "g-trunc", text: x.n }), h("span", { class: "sec", text: x.sec === null ? "—" : `${x.sec}s` }));
           }))
         : h("div", { class: "g-s g-pane-desc" }, t("mon.g.tkNoSteps"), " ", h("span", { class: "g-mono", text: d.running }));
-      // 示例额度：与「账号与额度」页同一份示例数据；偏低 / 告急时加警示图标，不只靠颜色
-      const gn = ["Gemini", t("mon.g.acGroupOther")];
-      const quota = SAMPLE_QUOTA.slice(0, 2).map((g, i) => h("div", { class: "g-tk-q" }, h("b", { class: "g-sm-grow", text: gn[i] }),
-        [[t("mon.g.tkQ5"), g.five.p], [t("mon.g.tkQW"), g.wk.p]].map(([k, p]) => h("span", { class: "g-chip" }, quotaTone(p) === "ok" ? null : ic("alert"), `${k} ${p}%`))));
       const ringLabel = n ? t("mon.g.tkRingAria", { done: dn, total: n, p: pc }) : t("mon.g.tkRingNone");
       const frame = h("div", { class: "g-frame nar" },
         h("div", { class: "g-tk-hd" }, h("b", { text: t("mon.g.nav.tk") }), h("span", { class: "g-chip", text: n ? `${dn} / ${n}` : "—" }),
@@ -933,8 +1039,7 @@
               h("div", { class: "g-tk-main" }, ring(pc, ringLabel), h("div", { class: "g-tk-txt" }, h("b", { text: head }), h("div", { class: "g-s", text: d.title }))),
               list,
               h("div", { class: "g-tk-ft g-s" }, h("span", { text: t("mon.g.tkTools", { n: d.tools }) }), h("span", { text: t("mon.g.tkElapsed", { time: d.elapsed }) })))
-          : h("div", { class: "g-s g-pane-desc", text: `${head} · ${t("mon.g.tkElapsed", { time: d.elapsed })}` }),
-        h("div", { class: "g-tk-qbox" }, h("div", { class: "g-s", text: t("mon.g.tkQuota") }), quota));
+          : h("div", { class: "g-s g-pane-desc", text: `${head} · ${t("mon.g.tkElapsed", { time: d.elapsed })}` }));
       return h("div", { class: "g-view" },
         h("div", { class: "g-bar" }, exampleBadge(),
           seg(t("mon.g.tkStateAria"), KS, s.k, (id) => act(() => { s.k = id; }, `tk:k:${id}`), "tk:k"),
@@ -942,9 +1047,8 @@
         frame);
     }
 
-    // ---- 页面 10 子智能体（示例数据） ----
-    // 子智能体的模型、上下文与 Token 要读宿主的子会话记录，监控页没有这个数据源：本页只用明确标注的示例数据
-    const uiSa = { open: null, empty: false };
+    // ---- 页面 10 子智能体：只接受与当前面板、父会话匹配的实测调用；无源才显示带徽标的示例 ----
+    const uiSa = { open: null, empty: false, preview: false };
     const SAMPLE_CTX_LIMIT = 983000;
     const SAMPLE_SUBS = [
       { key: "1", st: "done", model: "Carbon", full: "gemini-4-carbon", ctx: 18.4, i: 42000, c: 1200000, o: 18000, tps: 63.5, dur: "3:20", price: [4, 0.2, 20], err: false },
@@ -955,6 +1059,27 @@
     const subCost = (x) => (x.i * x.price[0] + x.c * x.price[1] + x.o * x.price[2]) / 1e6;
 
     function buildSubagents() {
+      const bound = state.monitor?.bound;
+      const calls = state.hostMeta?.subagentCalls;
+      if (ctx.host === "desktop" && bound?.hostSource === "desktop" && calls?.hostSource === "desktop" &&
+          calls.sessionId === bound.sessionId && Array.isArray(calls.rows)) {
+        const rows = calls.rows.map((x) => {
+          // 会话切换或关闭行时由监控消息层撤销选择；只使用属于当前展开行的指标响应。
+          const open = state.selectedChildId === x.id;
+          const metrics = open && calls.metrics?.childId === x.id ? calls.metrics : null;
+          const statusKey = { running: "mon.g.saRun", stopping: "mon.g.saStopping", stopped: "mon.g.saStopped", done: "mon.g.saDone" }[x.status] || "mon.g.saUnknown";
+          return h("div", {}, h("button", { type: "button", class: "g-btn g-sa-row", "aria-expanded": String(open), "data-f": "sa:call:" + x.id,
+            on: { click: () => act(() => ctx.selectSubagent(open ? "" : x.id), "sa:call:" + x.id) } },
+          ic("bot"), h("span", { class: "g-mono", text: x.id.slice(0, 8) }), h("span", { class: "g-chip", text: t(statusKey) })),
+          open ? h("div", { class: "g-s g-sa-det" }, h("span", { text: x.id }),
+            h("span", { text: t("mon.g.saStarted", { time: fmtClock(x.createdMs) }) }),
+            h("span", { text: t("mon.g.saStepCount", { n: x.stepCount ?? "—" }) }),
+            h("span", { text: t("mon.model") + ": " + (metrics?.model || "—") }),
+            h("span", { text: t("mon.g.saTokens", { i: fmtTok(metrics?.input), c: fmtTok(metrics?.cache), o: fmtTok(metrics?.output) }) })) : null);
+        });
+        return h("div", { class: "g-view" }, card("", "bot", t("mon.g.saObserved"), String(rows.length),
+          h("p", { class: "g-note", text: t("mon.g.saPartial") }), rows.length ? rows : moEmpty(t("mon.g.saNoObserved"))));
+      }
       const s = uiSa;
       const titles = { 1: t("mon.g.saT1"), 2: t("mon.g.saT2"), 3: t("mon.g.saT3") };
       const IC = { done: ["check", t("mon.g.saDone"), "ok"], run: ["spin", t("mon.g.saRun"), "low"], fail: ["x", t("mon.g.saFail"), "crit"] };
@@ -989,57 +1114,34 @@
       const frame = h("div", { class: "g-frame nar g-sa-frame" },
         h("div", { class: "g-sa-hd" }, ic("bot"), h("b", { text: t("mon.g.nav.sa") }), h("span", { class: "g-chip", text: String(list.length) })),
         body);
-      return h("div", { class: "g-view" },
-        h("div", { class: "g-bar" }, exampleBadge(),
-          seg(t("mon.g.saStateAria"), [[false, t("mon.g.saList")], [true, t("mon.g.saNoList")]], s.empty, (id) => act(() => { s.empty = id; s.open = null; }, `sa:e:${id}`), "sa:e"),
-          h("span", { class: "g-note", text: t("mon.g.saNote") }), refBadge()),
-        frame);
+      // 真实列表在受限时整块屏蔽；示例折叠独立展现，徽标在收起和展开时都保留。
+      return h("div", { class: "g-view" }, card("", "info", t("mon.g.saUnavailable"), "",
+        h("p", { class: "g-note", role: "note", text: t(ctx.host === "ide" ? "mon.g.saIdeLimit" : "mon.g.saNote") })),
+        h("details", { class: "g-card", open: s.preview, on: { toggle: (e) => { s.preview = e.target.open; } } },
+          h("summary", {}, exampleBadge(), " ", t("mon.g.saPreview")),
+          h("div", { class: "g-bar" },
+            seg(t("mon.g.saStateAria"), [[false, t("mon.g.saList")], [true, t("mon.g.saNoList")]], s.empty, (id) => act(() => { s.empty = id; s.open = null; }, `sa:e:${id}`), "sa:e"), refBadge()), frame));
     }
 
-    // ---- 页面 11 侧栏进行中会话（示例数据） ----
-    // 侧栏顶部「进行中的会话」分组要读宿主侧栏的页面结构与状态，监控页取不到：本页只用明确标注的示例数据
-    const uiSd = { has: true, sel: null };
-    const SAMPLE_SESS = [
-      { key: "1", st: "run", proj: "atlas-web", time: "4:12", sub: 2 },
-      { key: "2", st: "run", proj: "demo-api", time: "1:08", sub: 0 },
-      { key: "3", st: "wait", proj: "atlas-web", time: "0:36", sub: 1 },
-      { key: "4", st: "done", proj: "atlas-web", time: "2:03", sub: 0 },
-    ];
-
+    // 只列出宿主明确标记为活跃的会话。目录修改时间不能作为运行状态或任务耗时。
     function buildSidebarSessions() {
-      const s = uiSd;
-      const titles = { 1: t("mon.g.sdT1"), 2: t("mon.g.sdT2"), 3: t("mon.g.sdT3"), 4: t("mon.g.sdT4") };
-      const ST = { run: ["spin", t("mon.g.saRun"), "low"], wait: ["pause", t("mon.g.sdWait"), "crit"], done: ["check", t("mon.g.sdJustDone"), "ok"] };
-      const timeText = (x) => (x.st === "run" ? t("mon.g.sdRunFor", { time: x.time }) : x.st === "wait" ? t("mon.g.sdWaitFor", { time: x.time }) : t("mon.g.sdFinished", { time: x.time }));
-      const list = s.has ? SAMPLE_SESS : [];
-      const active = list.filter((x) => x.st !== "done").length;
-      const pick = (i) => act(() => { s.sel = i; }, `sd:s${i}`);
-      const items = list.map((x, i) => {
-        const st = ST[x.st];
-        return h("div", { class: "g-ss", "data-s": x.st, role: "button", tabindex: "0", "data-f": `sd:s${i}`, on: { click: () => pick(i), keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(i); } } } },
-          h("div", { class: "g-ss-top" }, h("b", { class: "g-trunc g-sm-grow", text: titles[x.key] }), tone(st[2], st[0], st[1])),
-          h("div", { class: "g-s g-ss-meta" }, h("span", {}, ic("folder"), " " + x.proj), h("span", { text: timeText(x) }), h("span", { class: "g-push", text: t("mon.g.sdSub", { n: x.sub }) })),
-          x.st === "wait" ? h("div", { class: "g-ss-warn" }, tone("crit", "alert", t("mon.g.sdNeedConfirm"))) : null);
-      });
-      const group = list.length
-        ? h("div", { class: "g-sd-grp" }, h("div", { class: "g-sd-hd" }, h("b", { text: t("mon.g.sdTitle") }), h("span", { class: "g-chip g-push", text: t("mon.g.sdActive", { n: active }) })), items)
-        : null;
-      // 背景示意：按项目分组的会话列表，不属于要呈现的功能，只用来说明分组出现的位置
-      const BG = [["atlas-web", [[t("mon.g.sdB1"), "9m"], [t("mon.g.sdB2"), "35m"]]], ["docs-site", [[t("mon.g.sdB3"), "18h"]]]];
-      const bg = BG.map(([p, l]) => h("div", {}, h("div", { class: "g-s g-sd-proj" }, ic("folder"), " " + p), l.map((x) => h("div", { class: "g-row g-sd-bg" }, h("span", { class: "g-trunc", text: x[0] }), h("span", { text: x[1] })))));
-      const note = !s.has ? t("mon.g.sdEmptyNote") : s.sel === null ? t("mon.g.sdHint") : t("mon.g.sdJumped", { title: titles[SAMPLE_SESS[s.sel].key] });
-      return h("div", { class: "g-view" },
-        h("div", { class: "g-bar" }, exampleBadge(),
-          seg(t("mon.g.sdStateAria"), [[true, t("mon.g.sdHas")], [false, t("mon.g.sdNone")]], s.has, (id) => act(() => { s.has = id; s.sel = null; }, `sd:h:${id}`), "sd:h"),
-          h("span", { class: "g-note", text: t("mon.g.sdNote") })),
-        h("div", { class: "g-frame nar" }, group, h("div", { class: "g-s", text: t("mon.g.sdBg") }), bg),
-        h("div", { class: "g-s g-pane-desc", "aria-live": "polite", text: note }));
+      const all = state.monitor?.candidates || [];
+      const active = all.filter((c) => c.status === "active");
+      const notice = t("mon.g.sdCoverage");
+      return h("div", { class: "g-view" }, card("", "folder", t("mon.g.sdTitle"), String(active.length),
+        h("p", { class: "g-note", text: notice }),
+        active.length ? active.map((c) => h("button", { type: "button", class: "g-ss g-session-link", "data-f": "sd:" + c.key,
+          on: { click: () => ctx.openSession(c) } },
+          h("span", { class: "g-ss-top" }, ic("spin"), h("b", { class: "g-mono", text: "#" + c.shortId }), h("span", { class: "g-chip", text: c.hostSource })),
+          h("span", { class: "g-ss-meta", text: t("mon.g.sdLastActive", { time: c.lastActiveAt ? new Date(c.lastActiveAt).toLocaleString(document.documentElement.lang) : "—" }) }),
+          h("span", { class: "g-s", text: t("mon.g.sdOpenRequests") })))
+          : h("div", { class: "g-empty", text: t("mon.g.sdNoConfirmed") })));
     }
 
     // ==== SECTION:pages-next ====
 
     /** 页面 id → 渲染函数；尚未实现的页面由 monitor.js 回落到旧板块 */
-    const builders = { ov: buildOverview, rq: buildRequests, er: buildErrors, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
+    const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
     // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标
     return { builders, ic };

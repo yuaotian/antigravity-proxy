@@ -55,13 +55,13 @@ function skip(buf, st, wt, end) {
 
 /**
  * 解码 steps.metadata：字段 1 = 创建时间（Timestamp），字段 9 = 本步 usage（存在即表示这是一次模型生成），
- * 字段 20.3 = 对应的 gen_metadata 序号（proto3 默认 0 时省略）。
+ * 字段 20.3 = 生成序号；执行页另取字段 32（已开始）、8（已完成），不以创建时间冒充开始。
  * @param {Uint8Array} raw
- * @returns {{ tsMs: number | null, isGeneration: boolean, genIndex: number }}
+ * @returns {{ tsMs: number | null, startedMs: number | null, completedMs: number | null, isGeneration: boolean, genIndex: number }}
  */
 function decodeStepMetadata(raw) {
   const buf = raw instanceof Uint8Array ? raw : new Uint8Array(raw || []);
-  const out = { tsMs: /** @type {number | null} */ (null), isGeneration: false, genIndex: 0 };
+  const out = { tsMs: /** @type {number | null} */ (null), startedMs: /** @type {number | null} */ (null), completedMs: /** @type {number | null} */ (null), isGeneration: false, genIndex: 0 };
   const st = { off: 0 };
   const end = buf.length;
   try {
@@ -69,9 +69,10 @@ function decodeStepMetadata(raw) {
       const tag = Number(BigInt.asUintN(32, readVarint(buf, st, end)));
       const fn = tag >>> 3;
       const wt = tag & 7;
-      if (fn === 1 && wt === 2) {
+      if ((fn === 1 || fn === 8 || fn === 32) && wt === 2) {
         const len = Number(readVarint(buf, st, end));
-        const subEnd = Math.min(end, st.off + len);
+        const subEnd = st.off + len;
+        if (subEnd > end) break;
         let sec = 0;
         let nanos = 0;
         while (st.off < subEnd) {
@@ -80,7 +81,12 @@ function decodeStepMetadata(raw) {
           else if (t2 >>> 3 === 2 && (t2 & 7) === 0) nanos = Number(readVarint(buf, st, subEnd));
           else skip(buf, st, t2 & 7, subEnd);
         }
-        if (sec > 0) out.tsMs = sec * 1000 + Math.floor(nanos / 1e6);
+        const ms = sec * 1000 + Math.floor(nanos / 1e6);
+        if (sec > 0 && nanos >= 0 && nanos < 1e9 && Number.isSafeInteger(ms) && ms <= 8640000000000000) {
+          if (fn === 1) out.tsMs = ms;
+          else if (fn === 8) out.completedMs = ms;
+          else out.startedMs = ms;
+        }
         st.off = subEnd;
       } else if (fn === 9 && wt === 2) {
         out.isGeneration = true;
@@ -102,6 +108,34 @@ function decodeStepMetadata(raw) {
     // 损坏或截断的块：返回已解析部分
   }
   return out;
+}
+
+/**
+ * 只从已经按绑定 ID 打开的会话库取最近 48 个步骤。旧库缺少元数据与真正的空表分别返回 null、[]。
+ * 克隆自其他会话的生成记录由调用方已有的 gen_metadata 归属检查剔除；不访问计划、工具参数或正文列。
+ * @param {any} db
+ * @param {string} sessionId
+ * @param {Set<number>} [foreignGenerations]
+ */
+function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
+  if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
+  const limit = 48;
+  try {
+    // 旧版 steps 缺少 status；仍可读时间，但不可将没有结束时间的旧行断言为正在执行。
+    const cols = db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name);
+    if (!cols.includes("idx") || !cols.includes("metadata")) return null;
+    const select = cols.includes("status") ? "SELECT idx, metadata, status FROM steps" : "SELECT idx, metadata FROM steps";
+    const raw = db.prepare(select + " ORDER BY idx DESC LIMIT ?").all(limit + 1);
+    const rows = [];
+    for (const step of raw.slice(0, limit)) {
+      const index = Number(step.idx);
+      if (!Number.isSafeInteger(index) || index < 0) continue;
+      const m = decodeStepMetadata(step.metadata);
+      if (m.isGeneration && foreignGenerations.has(m.genIndex)) continue;
+      rows.push({ index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === 2 && m.completedMs === null });
+    }
+    return { rows, truncated: raw.length > limit, sampledAt: Date.now() };
+  } catch { return null; }
 }
 
 // ============================================================
@@ -653,6 +687,7 @@ module.exports = {
   annotateRequestCosts,
   startOfDay,
   decodeStepMetadata,
+  readExecutionSteps,
   readConversationTurns,
   buildSessionSummary,
   groupByModel,

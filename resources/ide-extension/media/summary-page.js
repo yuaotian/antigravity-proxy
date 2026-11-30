@@ -16,7 +16,8 @@
 
   // 版本 3：用量面板新增 3/7/30 天区间，打开面板时按会话状态自动选择区间（版本号变化才会替换页面里已注入的旧实例）
   // 版本 2：新增桌面客户端模式（放置位置、独立字段、右侧固定面板）
-  const VERSION = "3";
+  // 版本 4：已有宿主采样可以向监控面板发布不含正文的快照。
+  const VERSION = "4";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 桌面客户端的主进程钩子会附带 { kind: "client", config }（config 为插件最近一次写下的摘要设置快照，IDE 未运行时也能沿用）
@@ -47,6 +48,9 @@
   const SCAN_MS = 1000;
   const RUNNING_WINDOW_MS = 15000;
   const ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
+  // 匿名页面实例只用作区分窗口，既不写盘，也不从账号或会话标识派生。
+  const observationSource = window.crypto?.randomUUID?.();
+  let observationSeq = 0;
 
   /** 宿主同款 Material Symbols 路径（Apache-2.0，取自宿主发行包），viewBox 0 -960 960 960 */
   const ICONS = {
@@ -467,19 +471,60 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   /** 调用宿主自己的额度查询（与菜单 View Usage 相同的接口，凭据由宿主自行处理） */
+  let quotaRequest = 0;
   async function loadQuota() {
+    const attempt = ++quotaRequest;
     const core = findHostCore();
-    if (!core) { state.quotaError = true; return; }
+    if (!core) {
+      // 不把同时加载此脚本、但从未出现聊天窗格的设置页误认作第二个账户来源。
+      state.quotaError = true;
+      if (state.quotaAt || state.panes.size) void publishObservation({ groups: [] });
+      return;
+    }
     try {
       const r = await core.cloudCodeService.retrieveUserQuotaSummary(undefined, false);
+      if (attempt !== quotaRequest || state.destroyed) return;
       const groups = Core.normalizeQuota(r && r.response ? r.response : r);
       state.quota = groups;
       state.quotaAt = Date.now();
       state.quotaError = groups.length === 0;
+      // DTO 不包含云端返回对象、账户、显示名称或令牌。
+      void publishObservation({ groups: groups.slice(0, 32).map(({ id, five, week }) => ({ id, five, week })) });
     } catch {
+      if (attempt !== quotaRequest || state.destroyed) return;
       hostCore = null;
       state.quotaError = true;
+      void publishObservation({ groups: [] });
     }
+  }
+
+  /** 当前桥不唯一就不发布；只向既有、已认证的本机桥发送，不修改摘要位自身的可用性状态。 */
+  async function publishObservation(fields) {
+    if (state.destroyed || !state.config.enabled || !observationSource || state.bridges.length !== 1) return;
+    const b = state.bridges[0];
+    try {
+      await fetch(`http://127.0.0.1:${b.port}/v1/host-meta`, {
+        method: "POST", headers: { "x-agp-token": b.token, "content-type": "application/json" },
+        body: JSON.stringify({ source: observationSource, seq: ++observationSeq, ...fields }),
+        cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(5000),
+      });
+    } catch { /* 桥关闭或旧版本不支持时，监控使用独立空态。 */ }
+  }
+
+  /** 仅在桌面已启用可选适配器时投影当前唯一可见会话；不查找宿主模块、不加载扩展。 */
+  function publishDirectCalls() {
+    if (!state.client || state.bridges.length !== 1 || document.visibilityState !== "visible") return;
+    const panes = Array.from(state.panes.values()).filter((p) => ID_RE.test(p.id || "") && p.bar?.isConnected && p.bar.getClientRects().length > 0);
+    const id = panes.length === 1 ? panes[0].id : "";
+    let calls = null;
+    try {
+      const adapter = window.__agyNativeAdapter;
+      if (id && adapter?.active === true && window.__agyPowertools?.settings?.enabled === true && typeof adapter.store === "function" && typeof Core.directSubagentCalls === "function") {
+        const summaries = adapter.store()?.getState?.()?.trajectorySummaries?.summaries;
+        calls = Core.directSubagentCalls(summaries, id);
+      }
+    } catch { /* 宿主升级或适配器卸载时清空该来源的旧结果。 */ }
+    void publishObservation({ calls: calls && { sessionId: id, rows: calls.rows, partial: true } });
   }
 
   // ============================================================
@@ -1626,6 +1671,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (state.destroyed || document.visibilityState !== "visible") return;
     ticks += 1;
     const sec = ticks * (SCAN_MS / 1000);
+    if (sec % 15 === 0) publishDirectCalls();
     if (sec % (SESSION_POLL_MS / 1000) === 0) {
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
@@ -1644,6 +1690,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function onVisible() {
     if (document.visibilityState === "visible") { loadQuota().then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
+    else if (state.client) void publishObservation({ calls: null }); // 隐藏窗口即停止为“当前可见父会话”背书。
   }
 
   const onResize = () => { for (const p of state.panes.values()) p.needFit = true; queueScan(); };
@@ -1718,5 +1765,6 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   mutObs.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-label", "data-testid"] });
   const tickTimer = window.setInterval(tick, SCAN_MS);
   scan();
+  publishDirectCalls();
   loadQuota().then(renderAll);
 })();

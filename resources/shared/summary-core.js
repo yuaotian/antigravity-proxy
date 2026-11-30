@@ -392,11 +392,12 @@
         const m = id.match(/^(.+?)-(5h|weekly|week|daily)$/);
         if (!m) continue;
         item.id = item.id || m[1];
-        const rem = b.remaining && b.remaining.case === "remainingFraction" ? Number(b.remaining.value) : null;
+        // 宿主有 protobuf 与扁平两种返回；缺值与真实的零额度保持区分。
+        const rem = b.remaining && b.remaining.case === "remainingFraction" ? b.remaining.value : b.remainingFraction;
         const sec = b.resetTime && b.resetTime.seconds !== undefined ? Number(b.resetTime.seconds) : null;
         const slot = {
           frac: isNum(rem) ? Math.max(0, Math.min(1, rem)) : null,
-          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : null,
+          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : isNum(b.resetTimeMs) && b.resetTimeMs > 0 ? b.resetTimeMs : null,
           disabled: Boolean(b.disabled),
         };
         if (m[2] === "5h") item.five = slot;
@@ -419,6 +420,40 @@
   // ============================================================
   // 摘要分段取值（与具体渲染风格无关）
   // ============================================================
+
+  /**
+   * 只投影桌面宿主已加载、父 ID 明确且有子智能体声明的直接调用；不取标题、摘要、角色说明或正文。
+   * 摘要 store 不是完整调用历史，即使本次没有匹配也只代表当前快照；最后修改时间不是结束时间。
+   * @param {any} summaries
+   * @param {string} parentId
+   */
+  function directSubagentCalls(summaries, parentId) {
+    const validId = /^[a-z0-9][a-z0-9_-]{5,80}$/i;
+    if (typeof parentId !== "string" || !validId.test(parentId) || !summaries || typeof summaries !== "object" ||
+        Array.isArray(summaries) || !Object.prototype.hasOwnProperty.call(summaries, parentId) || !summaries[parentId]) return null;
+    const rows = [];
+    let inspected = 0;
+    for (const id in summaries) {
+      if (!Object.prototype.hasOwnProperty.call(summaries, id)) continue;
+      if (++inspected > 4096 || rows.length >= 64) break;
+      if (id === parentId || !validId.test(id)) continue;
+      const entry = summaries[id];
+      const meta = entry && entry.trajectoryMetadata;
+      if (!meta || (meta.parentConversationId || entry.parentConversationId) !== parentId ||
+          !meta.subagentSpec || typeof meta.subagentSpec !== "object") continue;
+      // 分叉/旁问同样可能带父键，必须排除，不能只凭不同的 ID 或模型当作子调用。
+      if (entry.isSideQuestion || meta.isSideQuestion || entry.trajectoryType === 22 || meta.trajectoryType === 22 ||
+          entry.baseTrajectoryIdentifier?.identifier?.value || meta.baseTrajectoryIdentifier?.identifier?.value ||
+          entry.parentCascadeId || meta.parentCascadeId) continue;
+      const spec = meta.subagentSpec;
+      if (!Object.prototype.hasOwnProperty.call(spec, "typeName") && !Object.prototype.hasOwnProperty.call(spec, "role")) continue;
+      const seconds = Number((meta.createdAt || entry.createdTime)?.seconds);
+      const createdMs = Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 8640000000000 ? seconds * 1000 : null;
+      const status = entry.killed ? "stopped" : (entry.status === 2 || entry.status === 4) ? "running" : entry.status === 3 ? "stopping" : "unknown";
+      rows.push({ id, status, createdMs, completedMs: null, stepCount: Number.isSafeInteger(entry.stepCount) && entry.stepCount >= 0 ? entry.stepCount : null });
+    }
+    return { rows, partial: true };
+  }
 
   /**
    * @param {"title" | "usage"} kind
@@ -509,6 +544,7 @@
     ctxTone,
     normalizeQuota,
     groupIdForModel,
+    directSubagentCalls,
     fieldValue,
   });
 });

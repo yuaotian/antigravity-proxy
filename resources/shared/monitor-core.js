@@ -196,7 +196,7 @@
       : null;
     const lastActiveAt = Number.isFinite(Number(raw.lastActiveAt)) && Number(raw.lastActiveAt) > 0
       ? Math.trunc(Number(raw.lastActiveAt))
-      : sampledAt;
+      : raw.lastActiveAt === null ? null : sampledAt;
     return {
       key: makeBindingKey(hostSource, sessionId),
       hostSource,
@@ -362,6 +362,13 @@
     return {
       ...base,
       dataSource: String(raw.dataSource || "unknown").trim(),
+      // 步骤快照只转发序号与时间，不把宿主的整行（可能含正文）传到 Webview。
+      executionSteps: Array.isArray(raw.executionSteps?.rows) ? {
+        sampledAt: toNonNegInt(raw.executionSteps.sampledAt),
+        truncated: raw.executionSteps.truncated === true || raw.executionSteps.rows.length > 48,
+        rows: raw.executionSteps.rows.slice(-48).filter((r) => Number.isSafeInteger(r?.index) && r.index >= 0)
+          .map((r) => ({ index: r.index, createdMs: toNonNegInt(r.createdMs), startedMs: toNonNegInt(r.startedMs), completedMs: toNonNegInt(r.completedMs), running: r.running === true })),
+      } : null,
       coverage,
       cacheIncludedInInput,
       trendMode: resolveTrendMode(cacheIncludedInInput),

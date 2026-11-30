@@ -29,6 +29,8 @@
   /** 握手完成后才能调用服务端工具；握手前页面请求的用量先记下，握手成功再补取 */
   let connected = false;
   let usageWanted = false;
+  // 握手前只保留最后一个绑定请求；返回原请求标识，晚到的旧会话响应由前端丢弃。
+  let hostMetaWanted = null;
 
   /** 为当前面板实例生成唯一的 panelId（P1-1 隔离用） */
   function generatePanelId() {
@@ -219,6 +221,7 @@
       void refreshSnapshot(true);
       connected = true;
       if (usageWanted) void fetchUsage();
+      if (hostMetaWanted) void fetchHostMeta(hostMetaWanted);
     } catch {
       // 独立预览或宿主未响应握手时保持安全未关联态
     }
@@ -232,6 +235,13 @@
     } catch {
       emitToApp({ type: "usageUpdate", usage: { available: false } });
     }
+  }
+
+  /** 额度有独立的失败状态，不因全局用量读取成功而填入默认值。 */
+  async function fetchHostMeta(selection) {
+    let hostMeta = null;
+    try { hostMeta = (await callServerTool("monitor_get_host_meta", { ...selection, panelId: activeSelection.panelId }))?.hostMeta || null; } catch { /* 无桥时显示空态 */ }
+    if (hostMetaWanted === selection) emitToApp({ type: "hostMetaUpdate", ...selection, hostMeta });
   }
 
   /** 把设置 / 价目写入转发给宿主工具（再由 IDE 数据桥校验落盘）；结果以 saveResult 告知页面 */
@@ -257,6 +267,7 @@
           void connectHost();
           break;
         case "selectSession":
+          if (msg.showRequests === true) activeSelection.paused = false;
           activeSelection.hostSource = String(msg.hostSource || "desktop");
           activeSelection.sessionId = String(msg.sessionId || "");
           void refreshSnapshot(false);
@@ -313,6 +324,10 @@
           // 监控页概览 / 价格 / 设置页取数：握手完成前先记下，握手成功后补取
           usageWanted = true;
           if (connected) void fetchUsage();
+          break;
+        case "getHostMeta":
+          hostMetaWanted = { hostSource: String(msg.hostSource || ""), sessionId: String(msg.sessionId || ""), childId: String(msg.childId || "") };
+          if (connected) void fetchHostMeta(hostMetaWanted);
           break;
         case "savePrices":
           void saveConfigViaHost({ prices: msg.prices });

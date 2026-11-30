@@ -443,7 +443,12 @@ function readConversationDbMetrics(dbPath, sessionId) {
   try {
     const st = fs.statSync(dbPath);
     db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all();
+    // 只复用本次已绑定的只读库；有些版本只有步骤表，没有生成统计。
+    const foreignGenerations = new Set();
+    let hasGenerationTable = true;
+    let rows;
+    try { rows = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all(); }
+    catch { hasGenerationTable = false; rows = []; }
     const requests = [];
     let inputSum = null;
     let outputSum = null;
@@ -458,6 +463,7 @@ function readConversationDbMetrics(dbPath, sessionId) {
       const decoded = decodeGenMetadataBlob(row.data, Number(row.idx || 0));
       // 过滤分叉/旁路会话克隆自父会话的历史记录
       if (decoded.originCascadeId && targetLower && decoded.originCascadeId !== targetLower) {
+        foreignGenerations.add(Number(row.idx));
         continue;
       }
       if (!decoded.hasAnyToken && !decoded.hasError) continue;
@@ -483,11 +489,14 @@ function readConversationDbMetrics(dbPath, sessionId) {
       });
     }
 
+    const executionSteps = require("./summary-data").readExecutionSteps(db, sessionId, foreignGenerations);
+    if (!hasGenerationTable && !executionSteps) return null;
     const avgLatencyMs = latencyCount > 0 ? Math.round(latencySum / latencyCount) : null;
     const hasAllThree = inputSum !== null && outputSum !== null && cacheSum !== null;
     const hasAny = inputSum !== null || outputSum !== null || cacheSum !== null;
     return {
       dataSource: "sqlite-gen-metadata",
+      executionSteps,
       coverage: !hasAny ? "none" : (hasAllThree ? "full" : "partial"),
       cacheIncludedInInput: /** @type {false} */ (false),
       model: latestModel || null,
@@ -496,7 +505,7 @@ function readConversationDbMetrics(dbPath, sessionId) {
         inputTokens: inputSum,
         outputTokens: outputSum,
         cacheReadTokens: cacheSum,
-        requestCount: requests.length,
+        requestCount: hasGenerationTable ? requests.length : null,
         avgLatencyMs,
       },
       requests,
@@ -539,12 +548,15 @@ class SessionReader {
    *   homeDir?: string,
    *   syntheticProvider?: { listCandidates: () => any[], readSnapshot: (hostSource: string, sessionId: string) => any } | null,
    *   enabled?: boolean,
+   *   metadataOnly?: boolean,
    * }} [opts]
    */
   constructor(opts = {}) {
     this.roots = Array.isArray(opts.roots) ? opts.roots : defaultProductRoots(opts.homeDir);
     this.syntheticProvider = opts.syntheticProvider || null;
     this.enabled = opts.enabled !== false;
+    // 监控面板严格跳过整份聊天日志；保留旧 API 供明确使用兼容读取器的调用方。
+    this.metadataOnly = opts.metadataOnly === true;
     /** @type {Map<string, { rootDir: string, meta: any }>} */
     this.index = new Map();
   }
@@ -553,7 +565,7 @@ class SessionReader {
   getCapabilities() {
     return {
       sqliteAvailable: Boolean(getDatabaseSync()),
-      transcriptFallbackAvailable: true,
+      transcriptFallbackAvailable: !this.metadataOnly,
       syntheticMode: Boolean(this.syntheticProvider),
       roots: this.roots.map((r) => ({
         hostSource: r.hostSource,
@@ -588,8 +600,10 @@ class SessionReader {
         let db = null;
         try {
           db = new DatabaseSync(summaryDbPath, { readOnly: true });
+          // 数值面板不读取会话标题、工作区路径、预览或注释文件，仅保留路由与状态元数据。
+          const labels = this.metadataOnly ? "" : "title, workspace_uris,";
           const rows = db.prepare(
-            `SELECT conversation_id, title, status, last_modified_time, workspace_uris, not_fully_idle, killed, app_data_dir
+            `SELECT conversation_id, ${labels} status, last_modified_time, not_fully_idle, killed, app_data_dir
              FROM conversation_summaries
              ORDER BY last_modified_time DESC
              LIMIT ?`
@@ -619,7 +633,7 @@ class SessionReader {
               String(row?.status || "").toUpperCase() === "CASCADE_RUN_STATUS_RUNNING" ||
               Boolean(Number(row?.not_fully_idle))
             );
-            const title = String(row?.title || "").trim() || readAnnotationTitle(ownerRoot.dir, sid) || readAnnotationTitle(root.dir, sid);
+            const title = String(row?.title || "").trim() || (!this.metadataOnly && (readAnnotationTitle(ownerRoot.dir, sid) || readAnnotationTitle(root.dir, sid))) || "";
             const candidate = MonitorCore.normalizeSessionCandidate({
               hostSource,
               sessionId: sid,
@@ -659,7 +673,7 @@ class SessionReader {
           for (const f of /** @type {any[]} */ (files)) {
             const key = MonitorCore.makeBindingKey(root.hostSource, f.id);
             if (byKey.has(key)) continue;
-            const title = readAnnotationTitle(root.dir, f.id);
+            const title = this.metadataOnly ? "" : readAnnotationTitle(root.dir, f.id);
             const candidate = MonitorCore.normalizeSessionCandidate({
               hostSource: root.hostSource,
               sessionId: f.id,
@@ -692,7 +706,7 @@ class SessionReader {
           for (const f of found.slice(0, MAX_CONVERSATIONS_PER_ROOT)) {
             const key = MonitorCore.makeBindingKey(root.hostSource, f.id);
             if (byKey.has(key)) continue;
-            const title = readAnnotationTitle(root.dir, f.id);
+            const title = this.metadataOnly ? "" : readAnnotationTitle(root.dir, f.id);
             const candidate = MonitorCore.normalizeSessionCandidate({
               hostSource: root.hostSource,
               sessionId: f.id,
@@ -739,6 +753,7 @@ class SessionReader {
    */
   readSessionSnapshot(hostSource, sessionId) {
     if (!this.enabled) return null;
+    if (this.metadataOnly && !/^[0-9a-z][0-9a-z_-]{0,80}$/i.test(sessionId)) return null;
     if (this.syntheticProvider) {
       const raw = this.syntheticProvider.readSnapshot(hostSource, sessionId);
       return raw ? MonitorCore.normalizeSessionSnapshot(raw) : null;
@@ -754,7 +769,8 @@ class SessionReader {
         candidateRoots.push(r.dir);
       }
     }
-    for (const r of this.roots) {
+    // 数值视图不接受跨宿主回退，避免同 ID 指向另一宿主的会话。
+    if (!this.metadataOnly) for (const r of this.roots) {
       if (!candidateRoots.includes(r.dir)) candidateRoots.push(r.dir);
     }
 
@@ -771,7 +787,7 @@ class SessionReader {
         }
       }
       const transcriptPath = path.join(rootDir, "brain", sessionId, ".system_generated", "logs", "transcript.jsonl");
-      if (fs.existsSync(transcriptPath)) {
+      if (!this.metadataOnly && fs.existsSync(transcriptPath)) {
         const fromTranscript = readTranscriptMetricsOnly(transcriptPath);
         if (fromTranscript) {
           metrics = fromTranscript;
@@ -785,7 +801,7 @@ class SessionReader {
     const meta = indexed?.meta || {
       hostSource,
       sessionId,
-      displayName: readAnnotationTitle(resolvedRoot, sessionId),
+      displayName: this.metadataOnly ? "" : readAnnotationTitle(resolvedRoot, sessionId),
       workspaceName: "",
       status: "idle",
     };

@@ -357,7 +357,7 @@ function activate(context) {
   const openLogsWindow = () => logView?.reveal();
 
   /** 打开会话监控单例标签页（与侧栏摘要入口及命令面板共用） */
-  const openMonitor = (/** @type {{ hostSource?: string, sessionId?: string } | undefined} */ opts) => MonitorPanel.show({
+  const openMonitor = (/** @type {{ hostSource?: string, sessionId?: string, showRequests?: boolean } | undefined} */ opts) => MonitorPanel.show({
     vscode,
     extensionUri: context.extensionUri,
     monitorService,
@@ -370,6 +370,8 @@ function activate(context) {
     updateSummaryConfig,
     // 用户自定义价目（不含内置项）：价格页据此区分「内置 / 覆盖内置 / 自定义」
     getUserPrices: summaryUserPrices,
+    // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
+    getHostMeta: () => summaryBridge.readHostMeta("ide"),
     t: tr,
     lang: currentLang,
     version: extVersion,
@@ -914,6 +916,7 @@ function activate(context) {
     version: extVersion,
     getSettings,
     actions: sidebarActions,
+    openActiveSession: (c) => openMonitor({ hostSource: c.hostSource, sessionId: c.sessionId, showRequests: true }),
   });
   logView = new LogViewProvider({
     vscode,

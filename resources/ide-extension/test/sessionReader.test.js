@@ -164,6 +164,25 @@ test("SessionReader 支持合成 SQLite 与 transcript.jsonl 回退，且绝不�
     assert.ok(candidates.some((c) => c.sessionId === "sess-jsonl" && c.hostSource === "ide"));
 
     const jsonlSnap = reader.readSessionSnapshot("ide", "sess-jsonl");
+    // 数值面板保留已确认的运行态，但不打开聊天日志、注释或跨宿主的同名文件。
+    const strict = new SessionReader({ roots: reader.roots, metadataOnly: true });
+    const originalRead = fs.readFileSync;
+    const bodyReads = [];
+    try {
+      fs.readFileSync = function (file, ...args) {
+        if (/transcript.jsonl$|.pbtxt$/i.test(String(file))) bodyReads.push(String(file));
+        return originalRead.call(fs, file, ...args);
+      };
+      const strictCandidates = strict.listCandidates();
+      assert.equal(strict.readSessionSnapshot("ide", "sess-jsonl"), null);
+      if (DatabaseSync) {
+        assert.equal(strictCandidates.find((c) => c.sessionId === "sess-sql").status, "active");
+        assert.equal(strict.readSessionSnapshot("ide", "sess-sql"), null);
+        assert.equal(strict.readSessionSnapshot("desktop", "sess-sql").totals.inputTokens, 800);
+        assert.ok(strictCandidates.every((c) => !c.displayName.includes("合成")));
+      }
+    } finally { fs.readFileSync = originalRead; }
+    assert.deepEqual(bodyReads, []);
     assert.equal(jsonlSnap.totals.inputTokens, 500);
     assert.equal(jsonlSnap.totals.outputTokens, 120);
     assert.equal(jsonlSnap.totals.cacheReadTokens, 1500);
