@@ -251,7 +251,7 @@
     // ---- 页面 01 概览 ----
     function buildOverview() {
       const gate = usageGate();
-      if (gate) return h("div", { class: "g-view" }, gate);
+      if (gate) return h("div", { class: "g-view" }, activityCard(), gate);
       const u = state.usage;
       const s = ui.ov;
       const RG = [["today", t("mon.g.rangeToday")], ["d3", t("mon.g.rangeD3")], ["d7", t("mon.g.rangeD7")], ["d30", t("mon.g.rangeD30")]];
@@ -481,7 +481,7 @@
             on: { click: () => pickDay(stats.peak.date) } }, fmtMetric(s.mt, stats.peak.value), h("small", { text: stats.peak.date })) : "—"))),
         stats.partial ? h("div", { class: "g-s", text: t("mon.g.knownOnly") }) : null);
 
-      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, comp, priceCard, table, heat, trend, detail));
+      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, activityCard(), comp, priceCard, table, heat, trend, detail));
     }
 
     // ---- 会话类页面共用 ----
@@ -683,12 +683,10 @@
     // ---- 页面 06 设置 ----
     // 摘要位的显示与字段：当前值与默认值来自宿主下发的 state.usage.config；
     // 改动先更新本地副本让界面立即响应，再发给宿主校验写回，宿主回推的真实值会覆盖本地副本
-    const uiSt = { msg: "" };
 
     /** 修改设置：先改本地副本，再通知宿主写回；focusKey 用于重绘后还原键盘焦点 */
     function setCfg(patch, focusKey) {
       Object.assign(state.usage.config, patch);
-      uiSt.msg = "";
       post({ type: "saveSetting", patch });
       act(() => {}, focusKey);
     }
@@ -696,6 +694,43 @@
     /** 设置块：标题 + 说明 + 内容 */
     function pane(cls, title, desc, ...kids) {
       return h("section", { class: "g-card " + cls }, h("h2", { text: title }), h("div", { class: "g-s g-pane-desc", text: desc }), kids);
+    }
+
+    // 事件按已绑定会话展示；名称与次数来自真实回执，缺失或未提供的指标不显示为零。
+    function activityCard() {
+      const a = state.activity;
+      const bound = state.monitor?.bindState === "bound" && state.monitor?.bound;
+      const observed = bound && a?.status === "observed" && a.hostSource === bound.hostSource && a.sessionId === bound.sessionId;
+      const val = (v) => observed && Number.isSafeInteger(v) && v >= 0 ? String(v) : t("mon.g.unknown");
+      return card("c12", "list", t("mon.g.activity"), observed ? fmtClock(a.sampledAt) : "",
+        h("p", { class: "g-s", text: t(bound ? "mon.g.activityHint" : "mon.g.noSession") }),
+        h("div", { class: "g-activity" }, [["MCP", a?.mcpCalls], [t("mon.g.nav.sa"), a?.subagentInvocations], [t("mon.g.skills"), null], ["Rules", null], [t("mon.g.compression"), null]].map(([label, num]) => h("span", { class: "g-chip" }, label + " · " + val(num)))),
+        observed && Array.isArray(a.events) && a.events.length ? h("ul", { class: "g-receipts" }, a.events.slice(0, 3).map((e) => h("li", {},
+          (["ag_proxy_report_progress", "ag_proxy_get_subagents", "invoke_subagent"].includes(e.tool) ? e.tool : t("mon.g.otherMcp")) + " · " + fmtClock(e.at) + " · " + t(e.ok === false ? "mon.check.failed" : e.ok === true ? "mon.check.success" : "mon.g.unknown")))) : null);
+    }
+
+    function buildSelfCheck() {
+      const s = state.selfCheck;
+      const phrase = (v) => t(`mon.check.${["installed", "missing", "changed", "reachable", "pending", "partial", "passed", "expired", "ambiguous"].includes(v) ? v : "unknown"}`);
+      const btn = (label, action, disabled = false) => h("button", { type: "button", class: "g-btn", disabled: disabled || state.checkBusy, "data-f": "check:" + action, on: { click: () => post({ type: action }) } }, label);
+      const prompt = s?.prompt;
+      const receipt = (label, yes) => h("span", { class: "g-chip" }, label + " · " + t(yes === true ? "mon.check.seen" : "mon.check.notSeen"));
+      // 先检查配置，再由用户生成校验口令；新建并投递是独立的第二个确认动作。
+      return card("c12", "check", t("mon.check.title"), "",
+        h("p", { class: "g-s", text: t("mon.check.hint") }),
+        h("div", { class: "g-activity", role: "status" }, [[t("mon.check.config"), s?.config], ["MCP", s?.mcp], ["Rules", s?.rule], ["Hook", s?.hook]].map(([label, v]) => h("span", { class: "g-chip" }, label + " · " + phrase(v)))),
+        h("div", { class: "g-actions" }, btn(t("mon.check.inspect"), "inspectCheck"), btn(t("mon.check.prepare"), "beginCheck", s?.mcp !== "reachable")),
+        state.checkError ? h("p", { role: "status", text: t("mon.check.error") }) : null,
+        prompt ? h("div", {}, h("label", { class: "g-s" }, t("mon.check.manual"), h("textarea", { class: "g-check-prompt", readonly: true, rows: 4, "data-f": "check:prompt", value: prompt })),
+          h("div", { class: "g-actions" }, state.canStartChat ? btn(t("mon.check.send"), "startCheckChat", s.status === "expired") : null,
+            h("button", { type: "button", class: "g-btn", on: { click: async () => {
+              try { await navigator.clipboard.writeText(prompt); }
+              catch { const el = document.querySelector('[data-f="check:prompt"]'); if (el) { el.focus(); el.select(); } }
+            } } }, ic("copy"), t("mon.check.copy")), btn(t("mon.check.refresh"), "refreshCheck")),
+          state.checkDelivery !== null && state.checkDelivery !== undefined ? h("p", { role: "status", text: t(state.checkDelivery ? "mon.check.sent" : "mon.check.deliveryUnknown") }) : null,
+          h("p", { role: "status" }, t("mon.check.receipts") + " · " + phrase(s.status)),
+          s.status === "passed" ? h("p", { class: "g-s", text: t("mon.check.verifyNew") }) : null,
+          h("div", { class: "g-activity" }, receipt(t("mon.check.start"), s.receipts?.started), receipt(t("mon.check.end"), s.receipts?.completed), receipt(t("mon.check.sub"), s.receipts?.subagents), receipt(t("mon.check.native"), s.nativeSubagent))) : null);
     }
 
     /** 字段清单：勾选、上移 / 下移、摘要预览；key 为配置键（titleFields 等），kind 为 title / usage（取字段显示名） */
@@ -722,22 +757,19 @@
     }
 
     function buildSettings() {
-      const gate = usageGate();
-      if (gate) return h("div", { class: "g-view" }, gate);
-      const c = state.usage.config;
-      if (!c) return h("div", { class: "g-view" }, h("section", { class: "g-card" }, h("div", { class: "g-empty", text: t("mon.g.unavailable") })));
+      // 配置源独立于会话采样；即使没有任何用量，也应能配置本端。
+      const c = state.usage?.config;
+      const desktop = ctx.host === "desktop";
+      const selfCheck = desktop ? buildSelfCheck() : null;
+      if (!c) return h("div", { class: "g-view" }, h("section", { class: "g-card" }, h("div", { class: "g-empty", text: t(state.usage ? "mon.g.unavailable" : "mon.loading") })), selfCheck);
       const sg = (aria, list, cur, key) => seg(aria, list, cur, (id) => setCfg({ [key]: id }, `st:${key}:${id}`), `st:${key}`);
       const enable = h("label", { class: "g-check" }, h("input", { type: "checkbox", checked: c.enabled, "data-f": "st:enabled", on: { change: (e) => setCfg({ enabled: e.target.checked }, "st:enabled") } }), t("mon.g.stEnableLabel"));
       const styles = [["a", t("mon.g.stStyleA")], ["b", t("mon.g.stStyleB")], ["c", t("mon.g.stStyleC")], ["d", t("mon.g.stStyleD")]];
       const units = [["cn", t("mon.g.stUnitCn")], ["en", t("mon.g.stUnitEn")]];
       const places = [["titlebar", t("mon.g.stPlTitlebar")], ["model", t("mon.g.stPlModel")], ["composer", t("mon.g.stPlComposer")], ["dock", t("mon.g.stPlDock")]];
-      // 恢复默认：只重置摘要设置，不动价目；默认值由宿主下发
-      const reset = () => {
-        const d = JSON.parse(JSON.stringify(c.defaults || {}));
-        Object.assign(c, d);
-        post({ type: "saveSetting", patch: d });
-        act(() => { uiSt.msg = t("mon.g.stResetDone"); }, "st:reset");
-      };
+      // 每张卡只写自己的一个字段键；外观、价目与另一张卡都不参与重置。
+      const fieldCard = (key, kind) => pane("c6", t(kind === "title" ? "mon.g.fieldOverview" : "mon.g.fieldUsage"), t("mon.g.stFieldsDesc"), fieldList(key, kind),
+        h("button", { type: "button", class: "g-btn", "data-f": "st:reset:" + key, disabled: !Array.isArray(c.defaults?.[key]), on: { click: () => setCfg({ [key]: c.defaults[key].map((f) => ({ ...f })) }, "st:reset:" + key) } }, t("mon.g.stReset")));
       // 界面语言只有 IDE 能改（走宿主的语言选择器）
       const langPane = ctx.host === "ide" ? pane("c4", t("mon.g.stLangTitle"), t("mon.g.stLangDesc"), h("button", { type: "button", class: "g-btn", on: { click: () => post({ type: "pickLanguage" }) } }, t("side2.languageTitle"))) : null;
       return h("div", { class: "g-view" },
@@ -747,12 +779,9 @@
           pane("c4", t("mon.g.stStyleTitle"), t("mon.g.stStyleDesc"), sg(t("mon.g.stStyleTitle"), styles, c.style, "style")),
           pane("c4", t("mon.g.stUnitTitle"), t("mon.g.stUnitDesc"), sg(t("mon.g.stUnitTitle"), units, c.unit, "unit")),
           langPane,
-          pane(langPane ? "c8" : "c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")),
-          pane("c6", t("mon.g.stFieldsIdeTitle"), t("mon.g.stFieldsDesc"), fieldList("titleFields", "title")),
-          pane("c6", t("mon.g.stFieldsIdeUsage"), t("mon.g.stFieldsDesc"), fieldList("usageFields", "usage")),
-          pane("c6", t("mon.g.stFieldsClTitle"), t("mon.g.stFieldsDescCl"), fieldList("clientTitleFields", "title")),
-          pane("c6", t("mon.g.stFieldsClUsage"), t("mon.g.stFieldsDescCl"), fieldList("clientUsageFields", "usage")),
-          pane("", t("mon.g.stResetTitle"), t("mon.g.stResetDesc"), h("div", { class: "g-actions" }, h("button", { type: "button", class: "g-btn pri", "data-f": "st:reset", on: { click: reset } }, t("mon.g.stReset")), h("span", { class: "g-s", "aria-live": "polite", text: uiSt.msg })))));
+          desktop ? pane("c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")) : null,
+          fieldCard(desktop ? "clientTitleFields" : "titleFields", "title"),
+          fieldCard(desktop ? "clientUsageFields" : "usageFields", "usage"), selfCheck));
     }
 
     // ---- 页面 07 会话监控浮层 ----
@@ -863,6 +892,7 @@
       return h("div", { class: "g-view" },
         h("div", { class: "g-bar" }, h("span", { class: "g-note", text: t("mon.g.moNote") })),
         buildPopover(),
+        activityCard(),
         h("p", { class: "g-s g-pane-desc", text: t("mon.g.moQuotaNote") }));
     }
 

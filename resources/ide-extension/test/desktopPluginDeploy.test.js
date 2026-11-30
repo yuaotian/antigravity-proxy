@@ -36,7 +36,8 @@ test("只有同名、完整且 CLI 列出的插件才算安装；描述、近似
   f.write(f.dst, "plugin.json", fs.readFileSync(path.join(f.src, "plugin.json")));
   assert.equal((await state([entry])).status, "partial");
   f.publish();
-  assert.deepEqual(await state([entry]), { installed: true, via: "agy", status: "installed" });
+  assert.deepEqual(await state([entry]), { installed: true, via: "agy", status: "installed", version: "1.2.3", enabled: null });
+  assert.equal((await state([{ ...entry, enabled: true }])).enabled, true);
   assert.deepEqual(await state(absent), { installed: false, via: "dir", status: "unconfirmed" });
   const bad = f.use(() => ({ ok: true, output: JSON.stringify({ description: D.PLUGIN_NAME }) }));
   assert.equal((await D.detectDesktopPlugin(bad)).status, "unconfirmed");

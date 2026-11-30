@@ -26,7 +26,9 @@ test("用量视图：没有数据源或读库抛错时 available=false；正常�
   assert.equal(u.config.names.title.io, "Input · Output");
   // 读库抛错不外溢，只告知不可用
   const broken = { daily() { throw new Error("boom"); }, periods() { return {}; } };
-  assert.deepEqual(buildUsageView({ summaryData: broken, getSummaryConfig: () => cfg }), { available: false });
+  assert.deepEqual(buildUsageView({ summaryData: broken, getSummaryConfig: () => cfg }), { available: false, config: buildConfigView(cfg) });
+  assert.ok(!Object.hasOwn(u.config, "clientTitleFields"));
+  assert.ok(!Object.hasOwn(buildConfigView(cfg, "desktop").defaults, "titleFields"));
   // 字段显示名随界面语言
   assert.equal(buildConfigView({ ...cfg, lang: "ru" }).names.usage.today, "Токены за сегодня");
   assert.equal(buildConfigView({ ...cfg, lang: "zh-cn" }).names.usage.today, "今日 Token");
@@ -72,7 +74,8 @@ test("摘要数据桥：/v1/usage 只读返回用量视图；/v1/config 接受 e
     assert.equal(u.json.usage.marker, 7);
     // 没有接入用量来源时如实返回不可用，而不是报错或编造
     assert.deepEqual((await call(without, "GET", "/v1/usage")).json, { usage: { available: false } });
-    await call(withUsage, "POST", "/v1/config", { enabled: false, prices: { a: { input: 1 } }, evil: 1 });
+    assert.equal((await call(withUsage, "POST", "/v1/config", { enabled: false, clientPlacement: "dock" })).status, 400);
+    await call(withUsage, "POST", "/v1/config", { enabled: false, prices: { a: { input: 1 } } });
     await call(withUsage, "POST", "/v1/config", { enabled: "no", prices: [1, 2] });
     assert.deepEqual(patches[0], { enabled: false, prices: { a: { input: 1 } } });
     assert.deepEqual(patches[1], {});

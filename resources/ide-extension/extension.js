@@ -50,7 +50,7 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity } = require("./lib/monitorShared");
 const { buildUsageView } = require("./lib/usageView");
 
 const CONFIG_SECTION = "antigravityProxy";
@@ -372,6 +372,7 @@ function activate(context) {
     getUserPrices: summaryUserPrices,
     // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
     getHostMeta: () => summaryBridge.readHostMeta("ide"),
+    getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     t: tr,
     lang: currentLang,
     version: extVersion,
@@ -390,13 +391,11 @@ function activate(context) {
       unit: c.get("unit", "cn"),
       titleFields: c.get("titleFields"),
       usageFields: c.get("usageFields"),
-      // 桌面客户端独立的一套：放置位置与两组字段
-      clientPlacement: c.get("clientPlacement"),
-      clientTitleFields: c.get("clientTitleFields"),
-      clientUsageFields: c.get("clientUsageFields"),
       prices: c.get("prices", {}),
     });
-    return { ...cfg, lang: SummaryCore.resolveLang(currentLang()) };
+    // 只投递 IDE 自己的键，客户端旧配置由桌面插件在首次启动时自行迁移。
+    const { enabled, style, unit, titleFields, usageFields, prices } = cfg;
+    return { enabled, style, unit, titleFields, usageFields, prices, lang: SummaryCore.resolveLang(currentLang()) };
   };
   /** 面板里的自定义写回用户全局设置；写入前再次校验，未知字段一律丢弃；改回默认值时删除该项，保持 settings.json 干净 */
   const updateSummaryConfig = async (/** @type {any} */ patch) => {
@@ -411,10 +410,6 @@ function activate(context) {
     if (patch.unit !== undefined && SummaryCore.UNITS.includes(patch.unit)) await put("unit", patch.unit, defaults.unit);
     if (patch.titleFields) await put("titleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.titleFields)), SummaryCore.serializeFields(defaults.titleFields));
     if (patch.usageFields) await put("usageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.usageFields)), SummaryCore.serializeFields(defaults.usageFields));
-    // 桌面客户端的放置位置与字段（与 IDE 各存一份）；写入前同样按注册表校验，改回默认值时删除该项
-    if (patch.clientPlacement !== undefined && SummaryCore.PLACEMENTS.includes(patch.clientPlacement)) await put("clientPlacement", patch.clientPlacement, defaults.clientPlacement);
-    if (patch.clientTitleFields) await put("clientTitleFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("title", patch.clientTitleFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientTitleFields));
-    if (patch.clientUsageFields) await put("clientUsageFields", SummaryCore.serializeFields(SummaryCore.sanitizeFields("usage", patch.clientUsageFields, SummaryCore.CLIENT_DEFAULT_FIELDS)), SummaryCore.serializeFields(defaults.clientUsageFields));
     // 价目：只写用户自定义项（内置默认价目不落盘）；写入前再校验一次，与默认值 {} 相同时删除该项，保持 settings.json 干净
     if (patch.prices && typeof patch.prices === "object") await put("prices", SummaryCore.sanitizeUserPrices(patch.prices), {});
   };
@@ -426,16 +421,17 @@ function activate(context) {
   };
   const summaryBridge = new SummaryBridge({
     data: summaryData,
+    host: "ide",
+    getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     getConfig: summaryConfig,
     updateConfig: updateSummaryConfig,
-    // 监控页用量视图：桌面 MCP App 经数据桥的 /v1/usage 取数，口径与 IDE 监控面板一致
+    // 两端复用计算逻辑，分别使用自己的数据桥与价目。
     getUsage: () => buildUsageView({ summaryData, getSummaryConfig: summaryConfig, getUserPrices: summaryUserPrices }),
     scripts: summaryScripts(),
     log,
-    onAction: async ({ type, id, client }) => {
-      // IDE 聊天页：多个窗口各有一个数据桥，页面把操作发给全部数据桥，只有当前获得焦点的窗口执行，避免在别的窗口打开页面；
-      // 桌面客户端里点击时没有 IDE 窗口获得焦点，页面只发给最近活跃的一个数据桥并带 client 标记，此时直接执行
-      if (!client && !vscode.window.state.focused) return { handled: false };
+    onAction: async ({ type, id }) => {
+      // 桌面动作不进入 IDE。多 IDE 窗口时仅获得焦点的一端导航。
+      if (!vscode.window.state.focused) return { handled: false };
       if (type === "openMonitor") {
         // IDE 的 Agent 会话可能落在桌面端数据目录，按会话 ID 在候选里找到真实来源再绑定，避免监控页显示“已失联”
         const cand = id ? monitorService.refreshSessions().find((x) => String(x.sessionId).toLowerCase() === id.toLowerCase()) : undefined;
@@ -471,18 +467,16 @@ function activate(context) {
     },
   });
 
-  // ---- 桌面客户端钩子的常驻登记：客户端目录里的 DLL 钩子读取它，找到本插件的翻译与摘要脚本；
-  //      不随 IDE 退出而删除，因此不开 IDE 直接打开客户端，界面翻译也能自动生效（会话数值需要 IDE 的数据桥） ----
-  const clientHookFile = path.join(require("os").homedir(), ".gemini", "antigravity-proxy", "client-hook.json");
+  // 客户端翻译的常驻登记：IDE 退出后仍可加载词典，与独立的桌面摘要桥无关。
+  // 保留旧 client-hook.json 供桌面首次迁移；此后翻译登记不再携带任何摘要配置。
+  const clientHookFile = path.join(require("os").homedir(), ".gemini", "antigravity-proxy", "client-i18n-hook.json");
   const writeClientHookRegistry = () => {
     try {
       const shared = i18nSharedDir();
-      const cfg = summaryConfig();
       const body = {
         v: 1,
         updatedAt: Date.now(),
         i18n: { core: path.join(shared, "i18n-engine-core.js"), engine: path.join(shared, "dom-translator.js"), dictDir: path.join(shared, "i18n-dict") },
-        summary: { enabled: cfg.enabled, scripts: summaryScripts(), config: cfg },
       };
       fs.mkdirSync(path.dirname(clientHookFile), { recursive: true });
       const tmp = `${clientHookFile}.${process.pid}.tmp`;
@@ -863,7 +857,8 @@ function activate(context) {
   /** 侧边栏动作表：webview 只发 action 名称，具体行为都在宿主侧 */
   const sidebarActions = {
     openMonitor: () => openMonitor(),
-    desktopMonitorAction: (/** @type {string} */ shown, /** @type {number} */ targetRevision) => desktopHub.action(shown, targetRevision),
+    // 兼容旧侧栏发来的动作名，但不再代客户端安装、启用或重启插件。
+    desktopMonitorAction: () => desktopHub.refresh(),
     refreshDesktopMonitor: () => desktopHub.refresh(),
     // 侧栏“打开 agy 终端临时代理”按钮（原“翻译界面启动桌面客户端”已并入客户端默认行为）
     openAgyTerminal: (/** @type {string} */ mode) => openAgy(mode),
@@ -959,7 +954,7 @@ function activate(context) {
     vscode.commands.registerCommand(`${CONFIG_SECTION}.applyUpdate`, () => updater.downloadAndInstall()),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.switchLanguage`, pickLanguage),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.setupAcp`, setupAcp),
-    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => desktopHub.check(true))),
+    vscode.commands.registerCommand(`${CONFIG_SECTION}.checkClientPatch`, () => runClientPatchCheck(true).then(() => desktopHub.refresh())),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.openAgyTerminal`, openAgy),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.installPwsh`, runInstallPwsh),
     vscode.commands.registerCommand(`${CONFIG_SECTION}.stopDesktopI18n`, stopDesktopI18n),
@@ -976,8 +971,8 @@ function activate(context) {
       }
       // 会话摘要位开关变化时启停数据桥（字段/风格变化由页面轮询自动拿到）
       if (e.affectsConfiguration(`${CONFIG_SECTION}.summary.enabled`)) syncSummaryBridge();
-      // 摘要设置或界面语言变化时，刷新桌面客户端钩子的常驻登记，并让客户端翻译偏好跟随界面语言
-      if (e.affectsConfiguration(`${CONFIG_SECTION}.summary`) || e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
+      // 桌面翻译仍可跟随语言；改变 IDE 摘要不再写客户端登记。
+      if (e.affectsConfiguration(`${CONFIG_SECTION}.language`)) {
         writeClientHookRegistry();
         syncClientI18nPref();
       }
@@ -1130,7 +1125,10 @@ function activate(context) {
   // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
   // 旧补丁的非模态通知可能一直未回答，监控检测不应排队等待该选择。
-  const checkDesktop = () => { void runClientPatchCheck(); void desktopHub.check(); };
+  const checkDesktop = () => {
+    void runClientPatchCheck(); // 独立的代理补丁维护流程不属于监控插件互检。
+    if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) void desktopHub.refresh();
+  };
   const clientPatchStartup = setTimeout(checkDesktop, 6000);
   const clientPatchTimer = setInterval(checkDesktop, 10 * 60 * 1000);
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();

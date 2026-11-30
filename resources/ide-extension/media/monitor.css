@@ -348,6 +348,11 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-check { display: inline-flex; align-items: center; gap: 8px; }
 .g-pane-desc { margin-bottom: 8px; }
 .g-pane-prev { margin-top: 8px; }
+/* 活动与自检沿用主题卡片，窄屏换行；提示词始终可选中复制。 */
+.g-activity { display:flex; flex-wrap:wrap; align-items:center; gap:5px 8px; margin:6px 0; }
+.g-activity .g-chip { color:var(--g-ink2); border-color:var(--g-line); }
+.g-receipts { margin:6px 0 0; padding-inline-start:18px; color:var(--g-ink2); overflow-wrap:anywhere; }
+.g-check-prompt { display:block; width:100%; box-sizing:border-box; margin-top:5px; border:1px solid var(--g-line); border-radius:8px; padding:8px; color:var(--g-ink); background:var(--g-card); font:inherit; resize:vertical; }
 .g-frow { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--g-line); }
 .g-frow label { flex: 1; display: flex; gap: 8px; align-items: center; min-width: 0; }
 /* 会话监控浮层预览：折叠分区、指标小块、页脚 */

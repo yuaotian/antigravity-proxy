@@ -60,6 +60,8 @@
   /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
   const TEXT = {
     zh: {
+      ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
+      delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
       overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
       sessionTokens: "本会话 Token", speed: "吐字速度", lastAvg: "上一轮 · 会话均值", turnsCount: "共 {n} 轮请求",
       composition: "Token 构成", cacheNotInInput: "缓存不计入输入", input: "输入", cacheRead: "缓存读取", output: "输出",
@@ -80,11 +82,14 @@
       lab_today: "今日", lab_todayCost: "今日约", lab_input: "输入", lab_output: "输出",
       thinkingOf: "输出中含思考 {v}", costPartial: "部分模型未设价目，仅供参考",
       placement: "显示位置", placeTitlebar: "标题栏", placeModel: "模型旁", placeComposer: "输入框", placeDock: "右侧固定",
-      noBridgeClient: "打开 Antigravity IDE（已装本插件）后显示会话数据",
+      noBridgeClient: "桌面监控插件未连接，本端设置与会话数据暂不可用", localMonitorHint: "完整监控：若 Plugins 中没有 Session Monitor，请到「自定义 → 已安装 → Antigravity Proxy Monitor → MCP」核对工具是否启用。", localPricesHint: "可在客户端完整监控的价目页编辑。",
+      activity: "当前会话活动", activityScope: "仅最近已观测事件，不含预算或声明", unknown: "未知", agents: "子智能体", skills: "技能", compression: "压缩", hostAppearance: "本端共用外观",
       range3: "3 天", range7: "7 天", range30: "30 天", usage3d: "近 3 天用量", usage7d: "近 7 天用量", usage30d: "近 30 天用量",
       loading: "加载中…", unknownTsNote: "另有 {n} 轮缺时间戳，未计入区间",
     },
     en: {
+      ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
+      delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
       overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
       sessionTokens: "Session tokens", speed: "Output speed", lastAvg: "Last turn · session avg", turnsCount: "{n} requests",
       composition: "Token mix", cacheNotInInput: "Cache not counted as input", input: "Input", cacheRead: "Cache read", output: "Output",
@@ -105,11 +110,14 @@
       lab_today: "Today", lab_todayCost: "Today ~", lab_input: "In", lab_output: "Out",
       thinkingOf: "Output includes {v} thinking", costPartial: "Some models have no price; estimate only",
       placement: "Position", placeTitlebar: "Title bar", placeModel: "Beside model", placeComposer: "Input box", placeDock: "Docked right",
-      noBridgeClient: "Open Antigravity IDE (with this extension) to see session data",
+      noBridgeClient: "Desktop monitor disconnected; local settings and session data are unavailable", localMonitorHint: "If Session Monitor is missing from Plugins, check which tools are enabled in Customizations → Installed → Antigravity Proxy Monitor → MCP.", localPricesHint: "Edit prices in the desktop monitor’s price page.",
+      activity: "Session activity", activityScope: "Recent observations only, not budgets or declarations", unknown: "Unknown", agents: "Subagents", skills: "Skills", compression: "Compression", hostAppearance: "Appearance shared on this host",
       range3: "3d", range7: "7d", range30: "30d", usage3d: "Usage, last 3 days", usage7d: "Usage, last 7 days", usage30d: "Usage, last 30 days",
       loading: "Loading…", unknownTsNote: "{n} more turns have no timestamp and are not counted",
     },
     ru: {
+      ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
+      delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
       overview: "Обзор сессии", usage: "Квоты и использование", running: "Выполняется", idle: "Простаивает", noData: "Данных пока нет", newChat: "Новый чат",
       sessionTokens: "Токены сессии", speed: "Скорость вывода", lastAvg: "Последний ход · среднее по сессии", turnsCount: "Запросов: {n}",
       composition: "Состав токенов", cacheNotInInput: "Кэш не входит во вход", input: "Вход", cacheRead: "Чтение кэша", output: "Выход",
@@ -130,7 +138,8 @@
       lab_today: "Сегодня", lab_todayCost: "Сегодня ~", lab_input: "Вх", lab_output: "Вых",
       thinkingOf: "В выводе рассуждения: {v}", costPartial: "Для некоторых моделей нет цен; только оценка",
       placement: "Расположение", placeTitlebar: "Строка заголовка", placeModel: "Рядом с моделью", placeComposer: "Поле ввода", placeDock: "Панель справа",
-      noBridgeClient: "Откройте Antigravity IDE (с этим расширением), чтобы увидеть данные сессии",
+      noBridgeClient: "Настольный монитор не подключён: настройки и данные сессии недоступны", localMonitorHint: "Если в разделе Plugins нет Session Monitor, проверьте, какие инструменты включены: Персонализация → Установлено → Antigravity Proxy Monitor → MCP.", localPricesHint: "Цены меняются на странице цен настольного монитора.",
+      activity: "Активность сессии", activityScope: "Только недавние события, не бюджеты или объявления", unknown: "Неизвестно", agents: "Субагенты", skills: "Навыки", compression: "Сжатие", hostAppearance: "Общий вид в этом приложении",
       range3: "3 дн.", range7: "7 дн.", range30: "30 дн.", usage3d: "Использование за 3 дня", usage7d: "Использование за 7 дней", usage30d: "Использование за 30 дней",
       loading: "Загрузка…", unknownTsNote: "Ещё {n} ходов без времени, не учтены",
     },
@@ -513,6 +522,18 @@
     }
   }
 
+  /** 只投影同宿主同会话的真实活动；Hook 窗口和短时直系子会话快照有不同的新鲜度。 */
+  function overviewActivity(host, id, activity, calls, now = Date.now()) {
+    const match = (v, ttl) => !!id && v?.hostSource === host && v.sessionId === id && Number.isFinite(v.sampledAt) && v.sampledAt <= now && now - v.sampledAt < ttl;
+    const day = 24 * 3600000;
+    const a = match(activity, day) && activity.status === "observed" ? activity : null;
+    const direct = host === "desktop" && match(calls, 35000) && calls.partial === true && Array.isArray(calls.rows) ? calls.rows.length : null;
+    const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : null;
+    const recent = Array.isArray(a?.events) ? a.events.filter((e) => Number.isFinite(e?.at) && e.at <= now && now - e.at < day).slice(0, 3) : [];
+    return { sampledAt: a?.sampledAt ?? null, mcp: count(a?.mcpCalls), delegates: count(a?.subagentInvocations), direct,
+      events: recent.map((e) => ({ tool: ["ag_proxy_report_progress", "ag_proxy_get_subagents", "invoke_subagent"].includes(e.tool) ? e.tool : "mcp", ok: typeof e.ok === "boolean" ? e.ok : null, at: e.at })) };
+  }
+
   return Object.freeze({
     STYLES,
     UNITS,
@@ -545,6 +566,7 @@
     normalizeQuota,
     groupIdForModel,
     directSubagentCalls,
+    overviewActivity,
     fieldValue,
   });
 });

@@ -148,16 +148,11 @@
     if (arrow) arrow.className = collapsed ? "codicon codicon-chevron-right" : "codicon codicon-chevron-down";
   }
 
-  /** 桌面环境检测到的状态 → [提示、主操作]，不把仅复制或冲突视作安装完成。
-   * @type {Record<string, [string, string]>} */
+  /** 只报告对方状态，不从 IDE 侧栏安装、修复或打开桌面插件。 @type {Record<string, string>} */
   const DESKTOP_CONTROLS = {
-    noClient: ["client.hubNoClient", "client.hubDetect"], checking: ["client.hubChecking", "client.hubDetect"],
-    missing: ["client.hubMissing", "client.hubInstall"], incomplete: ["client.hubIncomplete", "client.hubRepair"],
-    missingUnverified: ["client.hubListUnavailable", "client.hubInstall"],
-    partialUnverified: ["client.hubPartialUnverified", "client.hubRepair"],
-    disabled: ["client.hubDisabled", "client.hubInspect"], ready: ["client.hubReady", "client.hubOpen"],
-    copied: ["client.hubCopied", "client.hubInspect"], conflict: ["client.hubConflict", "client.hubFix"], noSource: ["client.hubNoSource", "client.hubInspect"],
-    unknown: ["client.hubUnknown", "client.hubInspect"],
+    noClient: "client.hubNoClient", checking: "client.hubChecking", missing: "client.hubMissing", incomplete: "client.hubIncomplete",
+    missingUnverified: "client.hubListUnavailable", partialUnverified: "client.hubPartialUnverified", disabled: "client.hubDisabled",
+    ready: "client.hubReady", copied: "client.hubCopied", conflict: "client.hubConflict", noSource: "client.hubNoSource", unknown: "client.hubUnknown",
   };
 
   /** 状态变化只更新本卡，不重建侧栏或打断搜索输入。 */
@@ -165,8 +160,10 @@
     const primary = /** @type {HTMLButtonElement} */ (refs["desktop-monitor-btn"]);
     if (!primary) return;
     const status = state.settings.desktopMonitorState || (state.settings.desktopClientInstalled ? "unknown" : "noClient");
-    const [hintKey, labelKey] = Object.prototype.hasOwnProperty.call(DESKTOP_CONTROLS, status) ? DESKTOP_CONTROLS[status] : DESKTOP_CONTROLS.unknown;
-    refs["desktop-monitor-hint"].textContent = T(hintKey);
+    const hintKey = Object.hasOwn(DESKTOP_CONTROLS, status) ? DESKTOP_CONTROLS[status] : DESKTOP_CONTROLS.unknown;
+    const labelKey = "client.hubDetect";
+    const facts = state.settings.desktopPluginFacts;
+    refs["desktop-monitor-hint"].textContent = [T(hintKey), facts?.version ? "v" + facts.version : "", facts ? T(facts.enabled === true ? "peer.on" : facts.enabled === false ? "peer.off" : "peer.unknown") : ""].filter(Boolean).join(" · ");
     refs["desktop-monitor-label"].textContent = T(labelKey);
     primary.title = T(labelKey);
     primary.disabled = status === "checking";
@@ -208,8 +205,7 @@
     const hubHint = h("div", { id: "desktop-monitor-hint", class: "meta", role: "status" });
     const hubLabel = h("span");
     const hubBtn = h("button", { class: "act desktop-monitor-btn", id: "desktop-monitor-btn",
-      // 回传本次点击看到的状态；旧按钮不能在异步刷新期间变成对另一操作的同意。
-      on: { click: () => post({ type: "action", action: "desktopMonitorAction", shown: state.settings.desktopMonitorState, targetRevision: state.settings.desktopMonitorRevision }) },
+      on: { click: () => post({ type: "action", action: "refreshDesktopMonitor" }) },
     }, icon("pulse"), hubLabel);
     // 原「翻译界面启动桌面客户端」已并入默认行为（客户端打开即按界面语言自动翻译），此处入口改为带临时代理的 agy 终端
     // agy 终端入口：主按钮 + 右侧下拉（插件内终端 / 外部终端）。下拉选择只记在本页状态里，点击时随动作回传，宿主按白名单取值

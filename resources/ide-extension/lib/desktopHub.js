@@ -25,16 +25,20 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   let detail = "";
   let busy = false;
   let lastPrompt = "";
-  const settings = () => ({ desktopMonitorState: state, desktopMonitorRevision: revision, desktopClientInstalled: Boolean(dir) });
+  let facts;
+  const settings = () => ({ desktopMonitorState: state, desktopMonitorRevision: revision, desktopClientInstalled: Boolean(dir), ...(facts ? { desktopPluginFacts: facts } : {}) });
   const setState = (/** @type {string} */ value) => { state = value; publish(settings()); };
 
-  async function detect() {
+  async function detect(statusOnly = false) {
     const candidate = preferredDir();
     if (dir !== candidate) { dir = candidate; revision++; }
     detail = "";
+    facts = undefined;
     if (!dir) { setState("noClient"); return; }
     setState("checking");
-    const result = await ops.detectDesktopPlugin({ srcDir });
+    // 安装包的一致性校验仅用于维护；正常互检允许两端各自更新版本。
+    const result = await ops.detectDesktopPlugin(statusOnly ? {} : { srcDir });
+    if (result.enabled !== undefined || result.version) facts = { enabled: result.enabled ?? null, version: result.version || "" };
     detail = result.error || "";
     switch (result.status) {
       case "installed": setState("ready"); break;
@@ -266,7 +270,7 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   }
 
   // clientDir / restart：配置面板「客户端」页签用。不改 settings() 的返回形状：现有测试对它做全等断言
-  return { settings, action, check, refresh: () => exclusive(detect), clientDir: preferredDir, restart };
+  return { settings, action, check, refresh: () => exclusive(() => detect(true)), clientDir: preferredDir, restart };
 }
 
 module.exports = { createDesktopHub };

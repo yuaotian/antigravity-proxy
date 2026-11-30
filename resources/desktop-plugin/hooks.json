@@ -1,0 +1,10 @@
+{
+  "ag-proxy-session-activity": {
+    "PostToolUse": [
+      {
+        "matcher": "^(call_mcp_tool|invoke_subagent|mcp_.*|ag_proxy_report_progress|ag_proxy_get_subagents)$",
+        "hooks": [{ "type": "command", "command": "node ./activity-hook.js", "timeout": 3 }]
+      }
+    ]
+  }
+}

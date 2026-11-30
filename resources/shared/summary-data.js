@@ -412,10 +412,12 @@ class SummaryData {
   }
 
   /** 由会话 ID 定位会话库（按 mtime 取最新的一份，兼容 IDE 与桌面共用/迁移目录） */
-  findDb(sessionId) {
+  findDb(sessionId, hostSource) {
     if (!SESSION_ID_RE.test(String(sessionId || ""))) return null;
     let best = null;
     for (const r of this.roots) {
+      // 会话面板携带明确宿主时只读该宿主；旧版调用与跨端用量聚合保持原口径。
+      if (hostSource !== undefined && r.hostSource !== hostSource) continue;
       const p = path.join(r.dir, "conversations", `${sessionId}.db`);
       const st = dbStamp(p);
       if (st && (!best || st.mtimeMs > best.mtimeMs)) best = { path: p, mtimeMs: st.mtimeMs };
@@ -440,8 +442,8 @@ class SummaryData {
   }
 
   /** 本会话摘要 */
-  session(sessionId, prices) {
-    const db = this.findDb(sessionId);
+  session(sessionId, prices, hostSource) {
+    const db = this.findDb(sessionId, hostSource);
     if (!db) return buildSessionSummary(sessionId, null, prices);
     return buildSessionSummary(sessionId, this.readTurns(db, sessionId), prices);
   }

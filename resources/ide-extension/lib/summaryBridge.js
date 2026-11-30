@@ -45,7 +45,10 @@ function isPidAlive(pid) {
 class SummaryBridge {
   /**
    * @param {{
-   *   data: { session: (id: string, prices: any) => any, today: (prices: any) => any },
+   *   host?: 'ide'|'desktop',
+   *   desktopOwnerPid?: number,
+   *   getActivity?: (id: string) => any,
+   *   data: { session: (id: string, prices: any, host?: string) => any, today: (prices: any) => any, periods: (prices: any) => any },
    *   getConfig: () => any,
    *   updateConfig: (patch: { enabled?: boolean, style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[], prices?: Record<string, any> }) => Promise<void>,
    *   getUsage?: () => any,
@@ -57,6 +60,8 @@ class SummaryBridge {
    */
   constructor(deps) {
     this.deps = deps;
+    // 归属由创建本桥的插件决定，不采信页面传入的宿主名。
+    this.host = deps.host || "ide";
     this.registryDir = deps.registryDir || defaultRegistryDir();
     this.hostObservations = new HostObservations();
     this.token = crypto.randomBytes(24).toString("hex");
@@ -100,6 +105,8 @@ class SummaryBridge {
       }
       const body = JSON.stringify({
         v: 1,
+        kind: this.host,
+        ...(this.host === "desktop" && this.deps.desktopOwnerPid ? { desktopOwnerPid: this.deps.desktopOwnerPid } : {}),
         pid: process.pid,
         port: this.port,
         token: this.token,
@@ -125,12 +132,17 @@ class SummaryBridge {
   /** 独立读取宿主采样，不触发用量数据库扫描。 @param {'ide'|'desktop'} host @param {string} [sessionId] */
   readHostMeta(host, sessionId = "") {
     const unavailable = { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null };
-    if (!this.server || this.deps.getConfig().enabled === false) return unavailable;
+    if (host !== this.host || !this.server || this.deps.getConfig().enabled === false) return unavailable;
     try {
       // 既有发现机制会列出所有 IDE 窗口的桥；多桥时没有当前账户归属证据，不选最近的窗口。
       const active = fs.readdirSync(this.registryDir).filter((name) => {
         const m = /^bridge-(\d+)\.json$/.exec(name);
-        return m && isPidAlive(Number(m[1]));
+        if (!m || !isPidAlive(Number(m[1]))) return false;
+        // 桌面端只消歧同一主进程拥有的桥；旧登记或其他宿主不会污染当前窗格。
+        if (this.host === "desktop" && this.deps.desktopOwnerPid) {
+          try { return JSON.parse(fs.readFileSync(path.join(this.registryDir, name), "utf8")).desktopOwnerPid === this.deps.desktopOwnerPid; } catch { return false; }
+        }
+        return true;
       });
       if (!active.includes(path.basename(this.registryFile))) return unavailable;
       return this.hostObservations.read(host, active.length > 1, sessionId);
@@ -150,7 +162,7 @@ class SummaryBridge {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     };
-    if (ORIGIN_RE.test(origin)) {
+    if (this.acceptsOrigin(origin)) {
       Object.assign(headers, {
         "access-control-allow-origin": origin,
         "access-control-allow-methods": "GET, POST, OPTIONS",
@@ -168,6 +180,11 @@ class SummaryBridge {
     const a = Buffer.from(String(value || ""));
     const b = Buffer.from(this.token);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  /** IDE 与桌面均使用回环地址，但两个页面来源不能互写配置。 @param {string} origin */
+  acceptsOrigin(origin) {
+    return ORIGIN_RE.test(origin) && origin.startsWith(this.host === "desktop" ? "https:" : "http:");
   }
 
   /** @param {http.IncomingMessage} req */
@@ -196,25 +213,33 @@ class SummaryBridge {
     // Host 必须是本桥地址，拒绝 DNS 重绑定
     if (String(req.headers.host || "") !== `127.0.0.1:${this.port}`) return this.send(res, req, 403, { error: "host" });
     const origin = String(req.headers.origin || "");
-    if (origin && !ORIGIN_RE.test(origin)) return this.send(res, req, 403, { error: "origin" });
+    if (origin && !this.acceptsOrigin(origin)) return this.send(res, req, 403, { error: "origin" });
     if (req.method === "OPTIONS") return this.send(res, req, 204, null);
     if (!this.tokenOk(req.headers["x-agp-token"])) return this.send(res, req, 401, { error: "token" });
 
     const url = new URL(req.url || "/", `http://127.0.0.1:${this.port}`);
+    // 互检只返回本宿主在线事实，不必读取对方任何设置。
+    if (req.method === "GET" && url.pathname === "/v1/status") return this.send(res, req, 200, { host: this.host, active: true });
     const cfg = this.deps.getConfig();
+    if (req.method === "GET" && url.pathname === "/v1/activity") {
+      const id = url.searchParams.get("id") || "";
+      if (url.searchParams.has("hostSource") && url.searchParams.get("hostSource") !== this.host) return this.send(res, req, 400, { error: "scope" });
+      if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+      return this.send(res, req, 200, { activity: this.deps.getActivity?.(id) || null });
+    }
     // 宿主额度单独按来源存取；沿用外层回环、Origin、令牌和请求体限制，不接受页面自报宿主类型。
     if (url.pathname === "/v1/host-meta") {
-      if (req.method === "GET" && !origin) {
+      // 浮窗仅能读取本桥宿主的采样；带 Origin 请求已由上层按宿主和令牌校验。
+      if (req.method === "GET") {
         const id = url.searchParams.get("id") || "";
         if (id && !SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
-        return this.send(res, req, 200, { hostMeta: this.readHostMeta("desktop", id) });
+        return this.send(res, req, 200, { hostMeta: this.readHostMeta(this.host, id) });
       }
       if (req.method !== "POST" || !origin) return this.send(res, req, 403, { error: "origin" });
       if (cfg.enabled === false || !this.server) return this.send(res, req, 503, { error: "inactive" });
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const observation = await this.readJson(req);
-      const host = origin.startsWith("https:") ? "desktop" : "ide";
-      const ok = this.hostObservations.observe(host, observation);
+      const ok = this.hostObservations.observe(this.host, observation);
       return this.send(res, req, ok ? 200 : 400, { ok });
     }
     if (req.method === "GET" && url.pathname === "/v1/config") {
@@ -223,7 +248,7 @@ class SummaryBridge {
     if (req.method === "GET" && url.pathname === "/v1/session") {
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
-      return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices), config: cfg });
+      return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices, this.host), config: cfg });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });
@@ -232,13 +257,16 @@ class SummaryBridge {
     if (req.method === "GET" && url.pathname === "/v1/periods") {
       return this.send(res, req, 200, { periods: this.deps.data.periods(cfg.prices) });
     }
-    // 监控页用量视图（桌面 MCP App 经此取数）：按天用量、区间汇总、内置与用户价目、摘要设置；读库失败时 available=false
+    // 当前宿主的用量视图，不承担跨端配置读取。
     if (req.method === "GET" && url.pathname === "/v1/usage") {
       return this.send(res, req, 200, { usage: this.deps.getUsage ? this.deps.getUsage() : { available: false } });
     }
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
+      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement"];
+      // 混入越界字段时拒绝整次提交，不能部分写入另一组或伪报保存成功。
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => ![...allowed, "enabled", "style", "unit", "prices"].includes(k))) return this.send(res, req, 400, { error: "scope" });
       /** @type {any} */
       const patch = {};
       if (typeof body.style === "string") patch.style = body.style;
@@ -256,15 +284,15 @@ class SummaryBridge {
       return this.send(res, req, 200, { config: this.deps.getConfig() });
     }
     if (req.method === "POST" && url.pathname === "/v1/action") {
+      if (this.host !== "ide") return this.send(res, req, 404, { error: "action" });
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
       const type = String(body.type || "");
       if (!["openMonitor", "openPrices", "openSettings"].includes(type)) return this.send(res, req, 400, { error: "action" });
       const id = typeof body.id === "string" && SESSION_ID_RE.test(body.id) ? body.id : undefined;
-      // client=true 表示请求来自桌面客户端主界面（此时没有 IDE 窗口获得焦点）；只在为 true 时才带上该字段，其余请求的参数保持不变
-      const action = /** @type {{ type: string, id?: string, client?: boolean }} */ ({ type, id });
-      if (body.client === true) action.client = true;
-      const r = await this.deps.onAction(action);
+      // 老客户端也不得借 IDE 打开页面。
+      if (body.client === true) return this.send(res, req, 403, { error: "scope" });
+      const r = await this.deps.onAction({ type, id });
       // handled=false 表示本窗口没有焦点、未执行（由获得焦点的窗口执行）
       return this.send(res, req, 200, { ok: true, handled: !(r && r.handled === false) });
     }

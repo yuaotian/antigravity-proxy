@@ -44,8 +44,7 @@ inline const char* HookScript() {
     return R"AGPJS(// 桌面客户端 · 主进程钩子（antigravity-proxy 的 version.dll 生成，勿手改）
 // 作用：客户端主界面（https://127.0.0.1:<端口>/）加载后注入
 //   1) 界面翻译：语言取 ~/.gemini/antigravity-proxy/i18n-pref.json（IDE 插件按界面语言写入；zh-cn / ru 注入词典，off 还原英文）；
-//   2) 会话摘要：插件的 summary-core.js + summary-page.js；会话数值走插件数据桥（IDE 未运行时只显示宿主自己的额度）。
-// 脚本路径来自插件写下的常驻登记 client-hook.json（只接受插件目录内的固定文件名）。
+//   2) 会话摘要：只从已安装桌面插件的固定资源加载，配置和指标仅来自桌面插件自己的桥。
 // 约束：只读文件，不联网；只注入主界面，不碰内置浏览器等 webview；任何异常都吞掉，绝不影响客户端启动。
 "use strict";
 (function () {
@@ -59,9 +58,13 @@ inline const char* HookScript() {
   const path = require("path");
   const os = require("os");
   const ROOT = path.join(os.homedir(), ".gemini", "antigravity-proxy");
-  const REG = path.join(ROOT, "client-hook.json");
+  const REG = path.join(ROOT, "client-i18n-hook.json");
+  const LEGACY_REG = path.join(ROOT, "client-hook.json");
+  const PLUGIN = path.join(os.homedir(), ".gemini", "config", "plugins", "antigravity-proxy-monitor");
+  const CORE_FILE = path.join(PLUGIN, "shared", "summary-core.js");
+  const PAGE_FILE = path.join(PLUGIN, "media", "summary-page.js");
   const PREF = path.join(ROOT, "i18n-pref.json");
-  const BRIDGE_DIR = path.join(ROOT, "summary-bridge");
+  const BRIDGE_DIR = path.join(ROOT, "desktop-summary-bridge");
   const LOG = path.join(BRIDGE_DIR, "client-hook.log");
   // 主界面由本机语言服务器经回环 HTTPS 提供；主机必须精确等于 127.0.0.1
   const PAGE_RE = /^https:\/\/127\.0\.0\.1:\d{2,5}\//;
@@ -135,7 +138,8 @@ inline const char* HookScript() {
     for (const n of names) {
       if (!/^bridge-\d+\.json$/.test(n)) continue;
       const j = readJson(path.join(BRIDGE_DIR, n));
-      if (!j || j.v !== 1 || !Number.isInteger(j.pid) || !alive(j.pid)) continue;
+      // 全局插件也会被 IDE 的 agy 启动；必须属于当前桌面实例，不能挑更新时间最近的进程。
+      if (!j || j.v !== 1 || j.kind !== "desktop" || j.desktopOwnerPid !== process.pid || !Number.isInteger(j.pid) || n !== `bridge-${j.pid}.json` || !alive(j.pid)) continue;
       if (!Number.isInteger(j.port) || j.port <= 0 || j.port >= 65536) continue;
       if (typeof j.token !== "string" || !/^[0-9a-f]{16,128}$/.test(j.token)) continue;
       out.push(j);
@@ -144,15 +148,12 @@ inline const char* HookScript() {
   }
 
   /** 会话摘要代码：core 必须先于 page；摘要关闭或脚本缺失时只清理旧界面 */
-  function summaryCode(reg) {
-    const s = reg && reg.summary;
-    if (!s || s.enabled === false || !Array.isArray(s.scripts)) return { code: DESTROY_SUMMARY, bridges: 0 };
-    const core = s.scripts.find((p) => trusted(p, ["summary-core.js"]));
-    const page = s.scripts.find((p) => trusted(p, ["summary-page.js"]));
-    if (!core || !page) return { code: DESTROY_SUMMARY, bridges: 0 };
-    const bridges = readBridges().map((b) => ({ port: b.port, token: b.token, pid: b.pid }));
-    const host = { kind: "client", config: s.config && typeof s.config === "object" ? s.config : {} };
-    const code = `window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(core)}\n;\n${readText(page)}\n;void 0;`;
+  function summaryCode() {
+    const bridges = readBridges().map((b) => ({ kind: "desktop", port: b.port, token: b.token, pid: b.pid }));
+    // 安装、启用与运行是不同状态；没有活跃的本端桥时不挂残留脚本，也不尝试 IDE 桥。
+    if (!bridges.length || !fs.existsSync(CORE_FILE) || !fs.existsSync(PAGE_FILE)) return { code: DESTROY_SUMMARY, bridges: 0 };
+    const host = { kind: "client" };
+    const code = `window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(CORE_FILE)}\n;\n${readText(PAGE_FILE)}\n;void 0;`;
     return { code, bridges: bridges.length };
   }
 
@@ -199,10 +200,10 @@ inline const char* HookScript() {
   }
 
   function payloads() {
-    const reg = readJson(REG);
+    const reg = readJson(REG) || readJson(LEGACY_REG); // 旧登记仅作翻译兼容，绝不作为桌面摘要配置。
     const out = [];
     try { out.push({ what: "翻译", ...i18nCode(reg) }); } catch (e) { log(`读取翻译脚本失败：${e && e.message}`); }
-    try { out.push({ what: "摘要", ...summaryCode(reg) }); } catch (e) { log(`读取摘要脚本失败：${e && e.message}`); }
+    try { out.push({ what: "摘要", ...summaryCode() }); } catch (e) { log(`读取摘要脚本失败：${e && e.message}`); }
     try { out.push({ what: "提示", code: toastCode() }); } catch (e) { log(`读取加载状态失败：${e && e.message}`); }
     return out.filter((p) => p.code);
   }
@@ -240,7 +241,7 @@ inline const char* HookScript() {
   /** 登记、语言偏好与数据桥的指纹（数据桥只看文件名、端口与进程存活，定时刷新登记不会重复下发） */
   function signature() {
     const parts = [];
-    for (const f of [REG, PREF]) {
+    for (const f of [REG, PREF, CORE_FILE, PAGE_FILE]) {
       try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
     }
     try {

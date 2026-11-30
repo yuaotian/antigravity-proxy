@@ -172,15 +172,14 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   assert.equal(view.find("#i18n-launch-btn"), null);
   assert.equal(agy.disabled, false);
   assert.equal(agy.textContent, "agy.openTemp");
-  for (const [state, key] of Object.entries({ checking: "Detect", missing: "Install", missingUnverified: "Install", incomplete: "Repair", partialUnverified: "Repair", disabled: "Inspect", ready: "Open", copied: "Inspect", conflict: "Fix", unknown: "Inspect" })) {
+  for (const state of ["checking", "missing", "missingUnverified", "incomplete", "partialUnverified", "disabled", "ready", "copied", "conflict", "unknown"]) {
     view.send({ type: "settings", settings: { desktopMonitorState: state, desktopClientInstalled: true, desktopMonitorRevision: 3 } });
     assert.equal(view.find("#desktop-monitor-btn"), main);
-    assert.equal(main.textContent, "client.hub" + key);
+    assert.equal(main.textContent, "client.hubDetect", "状态变化不再把只读按钮变为跨端写操作");
     assert.ok(require("../media/i18n").MESSAGES[view.find("#desktop-monitor-hint").textContent]);
     assert.equal(main.disabled, state === "checking");
   }
-  main.click(); assert.equal(view.messages.at(-1).action, "desktopMonitorAction");
-  assert.equal(view.messages.at(-1).shown, "unknown"); assert.equal(view.messages.at(-1).targetRevision, 3);
+  main.click(); assert.equal(view.messages.at(-1).action, "refreshDesktopMonitor");
   agy.click(); assert.equal(view.messages.at(-1).action, "openAgyTerminal");
   // PowerShell 7 安装入口：不依赖桌面客户端，始终可点，点击只回传动作名
   const pwsh = view.find("#pwsh-install-btn");

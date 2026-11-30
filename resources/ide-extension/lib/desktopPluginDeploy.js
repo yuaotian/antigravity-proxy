@@ -12,7 +12,7 @@ const PLUGIN_NAME = "antigravity-proxy-monitor";
 const ESSENTIAL = ["plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-bridge.js", "assets/logo.svg", "shared/monitor-core.js", "media/monitor.js"];
 /** @typedef {{root:string, files:Map<string,string>, version:string}} Inventory */
 /** @typedef {{home?:string, env?:NodeJS.ProcessEnv, agyPath?:string, runAgy?:typeof defaultRunAgy, srcDir?:string, platform?:string}} Options */
-/** @typedef {{installed:boolean, via:"dir"|"agy"|"", status:"installed"|"missing"|"partial"|"disabled"|"unconfirmed"|"conflict"|"listUnknownMissing"|"listUnknownPartial", error?:string}} State */
+/** @typedef {{installed:boolean, via:"dir"|"agy"|"", status:"installed"|"missing"|"partial"|"disabled"|"unconfirmed"|"conflict"|"noSource"|"listUnknownMissing"|"listUnknownPartial", error?:string, enabled?:boolean|null, version?:string}} State */
 /** @typedef {"already"|"agy"|"copy"} Method */
 /** @typedef {{ok:true,method:Method,copied:string[]}|{ok:false,reason:string,error?:string,copied?:string[]}} InstallResult */
 const pluginsDir = (home = os.homedir()) => path.join(home, ".gemini", "config", "plugins");
@@ -146,7 +146,7 @@ function listed(r) {
   const status = String(row.status ?? row.state ?? "").toLowerCase();
   if (row.enabled === false || row.isEnabled === false || row.disabled === true || status === "disabled") return "disabled";
   if (!["", "enabled", "active", "installed"].includes(status) || [row.enabled, row.isEnabled, row.disabled].some((x) => x !== undefined && typeof x !== "boolean")) return "recordUnknown";
-  return "present";
+  return row.enabled === true || row.isEnabled === true || status === "enabled" || status === "active" ? "enabled" : "present";
 }
 
 /** @param {Options} opts @param {Inventory} [src] @returns {Promise<State>} */
@@ -174,9 +174,11 @@ async function detect(opts, src) {
     try { r = await (opts.runAgy || defaultRunAgy)(agy, ["plugin", "list", "--json"]); }
     catch (e) { r = { ok: false, output: e.message || String(e) }; }
   }
-  const entry = r ? listed(r) : "absent";
-  if (entry === "disabled") return { installed: false, via: "agy", status: "disabled" };
-  if (entry === "present" && disk === "complete") return { installed: true, via: "agy", status: "installed" };
+  const record = r ? listed(r) : "absent";
+  const entry = record === "enabled" ? "present" : record;
+  // CLI 中只有名字时证实已登记，不能因此推断开关；版本取本地同名清单。
+  if (entry === "disabled") return { installed: false, via: "agy", status: "disabled", enabled: false };
+  if (entry === "present" && disk === "complete") return { installed: true, via: "agy", status: "installed", enabled: record === "enabled" ? true : null, version: manifest(destDir(home)).version };
   if (disk === "partial" && ["absent", "present"].includes(entry)) return { installed: false, via: "dir", status: "partial" };
   if (disk === "missing" && entry === "absent") return { installed: false, via: "", status: "missing" };
   // 已确认内容无冲突而文件尚未齐全时，列表查询失败仍保留手动安装入口；同名记录状态不明时不动。

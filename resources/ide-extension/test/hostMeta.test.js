@@ -8,7 +8,6 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { HostObservations } = require("../lib/hostObservations");
 const { SummaryBridge } = require("../lib/summaryBridge");
-const { createUsageClient } = require("../../desktop-plugin/usage-client");
 const Core = require("../../shared/summary-core");
 const source = "00000000-0000-4000-8000-000000000001";
 const groups = [{ id: "gemini", name: "omit me", five: { frac: 0, resetMs: null }, week: { frac: null, disabled: true } }];
@@ -80,7 +79,6 @@ test("回环快照使用既有鉴权、按 Origin 隔离，桌面客户端只读
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-host-meta-"));
   const dir = path.join(home, ".gemini", "antigravity-proxy", "summary-bridge");
   const bridge = new SummaryBridge({ registryDir: dir, scripts: [], getConfig: () => ({ enabled: true }), log() {} });
-  const desktop = createUsageClient({ home });
   try {
     const port = await bridge.start();
     const call = (origin, token, seq, value) => fetch("http://127.0.0.1:" + port + "/v1/host-meta", {
@@ -90,11 +88,11 @@ test("回环快照使用既有鉴权、按 Origin 隔离，桌面客户端只读
     assert.equal((await call("https://example.invalid", bridge.token, 1, groups)).status, 403);
     assert.equal((await call("http://127.0.0.1:31000", bridge.token, 1, groups)).status, 200);
     assert.equal(bridge.readHostMeta("ide").quota.status, "live");
-    assert.equal((await desktop.getHostMeta()).quota.status, "unavailable");
-    assert.equal((await call("https://127.0.0.1:31001", bridge.token, 2, groups)).status, 200);
-    assert.equal((await desktop.getHostMeta()).quota.groups[0].five.frac, 0);
+    // 桌面也用回环地址，但即使持有 IDE 令牌也不能向这里投递自己的快照。
+    assert.equal(bridge.readHostMeta("desktop").quota.status, "unavailable");
+    assert.equal((await call("https://127.0.0.1:31001", bridge.token, 2, groups)).status, 403);
     bridge.dispose();
     assert.equal(bridge.readHostMeta("ide").quota.status, "unavailable");
-    assert.equal((await desktop.getHostMeta()).quota.status, "unavailable");
+    assert.equal(bridge.readHostMeta("desktop").quota.status, "unavailable");
   } finally { bridge.dispose(); fs.rmSync(home, { recursive: true, force: true }); }
 });

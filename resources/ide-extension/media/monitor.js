@@ -62,12 +62,16 @@
     /** 当前页按图标轨切换；宿主额度与本地用量的可用性分别判断。 */
     page: "ov",
     hostMeta: /** @type {any} */ (null),
+    activity: null,
+    selfCheck: null,
+    checkBusy: false,
+    checkError: false,
+    checkDelivery: null,
+    canStartChat: false,
     selectedChildId: "",
     /** @type {any} */
     desktopProxyInfo: null,
     desktopLink: null,
-    desktopLinkPref: null,
-    desktopLinkAction: null,
     annCollapsed: false,
     /** 仅 IDE 将手动选择关联到一条公告；桌面仍沿用宿主原有的折叠偏好。 */
     annPreference: /** @type {{key:string,collapsed:boolean}|null} */ (null),
@@ -882,53 +886,17 @@
   // ============================================================
   // 桌面端只读代理与日志概览子视图（不重写第二套配置表单）
   // ============================================================
-  /** 桌面联动卡：客户端补丁补齐、IDE 配套插件安装、自动补齐开关（默认关闭；所有写入均由用户点击触发） */
+  /** 与对端只交换状态；CLI 安装清单没有启用证据时保留未知。 */
   function buildDesktopLinkCard() {
-    const link = state.desktopLink;
-    const act = state.desktopLinkAction;
-    const pref = state.desktopLinkPref || { autoRestoreDll: false };
-    const client = link ? link.client : null;
-    const ide = link ? link.ide : null;
-    const restoreBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkRestoreDll" }) } }, T("mon.linkRestoreBtn"));
-    restoreBtn.disabled = !(client && client.found && client.needsPatch);
-    const installBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkInstallIde" }) } }, T("mon.linkInstallBtn"));
-    installBtn.disabled = !(ide && ide.found && ide.vsixFound && ide.installed !== true);
-    // 没有本地 VSIX 时的兜底：经 URL 协议在 IDE 里打开插件详情页，仍由用户在页面里点「安装」
-    const openPageBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkOpenIdePage" }) } }, T("mon.linkOpenPageBtn"));
-    openPageBtn.disabled = !(ide && ide.found && !ide.vsixFound && ide.installed !== true);
-    const autoBtn = h("button", {
-      type: "button", class: "btn sm", "aria-pressed": pref.autoRestoreDll ? "true" : "false",
-      on: { click: () => post({ type: "linkSetPref", autoRestoreDll: !pref.autoRestoreDll }) },
-    }, pref.autoRestoreDll ? T("mon.linkAutoOn") : T("mon.linkAutoOff"));
-    let clientText = T("mon.loading");
-    let ideText = T("mon.loading");
-    if (link) {
-      clientText = !client || !client.found
-        ? T("mon.linkClientNone")
-        : (client.needsPatch ? T("mon.linkClientMissing", { files: client.missing.join(", ") }) : T("mon.linkClientOk"));
-      if (!ide || !ide.found) ideText = T("mon.linkIdeNotFound");
-      else if (ide.installed === true) ideText = T("mon.linkIdeInstalled", { version: ide.version || "—" });
-      else if (ide.installed === false) ideText = ide.vsixFound ? T("mon.linkIdeMissing") : T("mon.linkNoVsix");
-      else ideText = T("mon.linkIdeUnknown");
-    }
-    let actText = "";
-    if (act) {
-      if (!act.ok) actText = T("mon.linkResultFailed", { reason: act.reason || "error" });
-      else if (act.kind === "installIde") actText = T("mon.linkResultInstalled");
-      else if (act.kind === "openIdePage") actText = T("mon.linkResultOpened");
-      else if (act.kind === "setPref") actText = T("mon.linkResultPrefSaved");
-      else actText = T("mon.linkResultRestored", { files: (act.restored || []).join(", ") || "—" });
-    }
+    const ide = state.desktopLink?.ide;
+    const status = ide?.installed === true ? T("mon.linkIdeInstalled", { version: ide.version || "—" }) : ide?.installed === false ? T("mon.g.peerMissing") : T("mon.linkIdeUnknown");
     return h("section", { class: "card" },
       h("div", { class: "card-hd" },
-        h("h2", { text: T("mon.linkTitle") }),
-        h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getLinkStatus", auto: false }) } }, T("mon.refresh")),
+        h("h2", { text: T("mon.g.peerTitle") }),
+        h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getLinkStatus" }) } }, T("mon.refresh")),
       ),
       h("div", { class: "card-bd" },
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: clientText }), restoreBtn),
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: ideText }), installBtn, openPageBtn),
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: T("mon.linkAutoHint") }), autoBtn),
-        actText ? h("div", { class: "card-sub", "aria-live": "polite", text: actText }) : null,
+        h("div", { text: status }), h("div", { class: "card-sub", text: T(ide?.active === true ? "mon.g.peerActive" : "mon.g.peerUnknown") }),
       ),
     );
   }
@@ -1048,6 +1016,7 @@
   // 点击不等于已跳转：仅在宿主确认相同键且取得其快照后切页。
   let pendingDetail = "";
   let lastMetaRead = 0;
+  let lastActivityRead = 0;
   // 展开才取一个子会话的指标；列表变动、换绑和离开页面都不能复用旧明细。
   function selectSubagent(childId) {
     if (HOST_TYPE !== "desktop" || state.page !== "sa") return;
@@ -1071,7 +1040,7 @@
     if (!mon) return;
     const changed = (state.monitor?.bound?.key || "") !== (mon.bound?.key || "");
     state.monitor = mon;
-    if (changed) { state.hostMeta = null; state.selectedChildId = ""; }
+    if (changed || mon.bindState !== "bound") { state.hostMeta = null; state.activity = null; state.selectedChildId = ""; }
     // IDE 窄栏可以打开一个全新面板，也可以复用已经存在的面板。
     if (targetKey) pendingDetail = targetKey;
     if (pendingDetail && mon.bound?.key === pendingDetail) {
@@ -1081,6 +1050,16 @@
       else showToast("info", T("mon.g.sdChanged"));
     }
     requestMeta(changed);
+    requestActivity(changed);
+  }
+
+  // 仅在展示本次采样的页上读取，并始终回传明确绑定的来源和会话。
+  function requestActivity(force) {
+    const b = state.monitor?.bound;
+    if (!b || state.monitor.bindState !== "bound" || !["ov", "mo"].includes(state.page) || document.visibilityState === "hidden") return;
+    if (!force && Date.now() - lastActivityRead < 10000) return;
+    lastActivityRead = Date.now();
+    post({ type: "getSessionActivity", hostSource: b.hostSource, sessionId: b.sessionId });
   }
 
   /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
@@ -1091,6 +1070,8 @@
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
     requestMeta(true);
+    requestActivity(true);
+    if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
     render();
     window.scrollTo(0, 0);
     const a = document.querySelector(`.g-rail a[data-v="${state.page}"]`);
@@ -1250,6 +1231,23 @@
         scheduleBackgroundRender();
         break;
       }
+      case "activityUpdate": {
+        const b = state.monitor?.bound;
+        if (!b || state.monitor.bindState !== "bound" || msg.hostSource !== b.hostSource || msg.sessionId !== b.sessionId) break;
+        const a = msg.activity;
+        state.activity = a?.hostSource === b.hostSource && a?.sessionId === b.sessionId ? a : null;
+        scheduleBackgroundRender();
+        break;
+      }
+      case "selfCheckUpdate":
+        if (state.selfCheck?.checkId !== msg.check?.checkId) state.checkDelivery = null;
+        state.selfCheck = msg.check || null;
+        state.canStartChat = msg.canStartChat === true;
+        state.checkBusy = msg.busy === true;
+        state.checkError = msg.error === true;
+        render();
+        break;
+      case "selfCheckDelivery": state.checkDelivery = msg.ok === true; render(); break;
       case "announcementUpdate":
         state.announcement = msg.announcement || null;
         if (msg.celebration) {
@@ -1264,14 +1262,11 @@
         break;
       case "desktopProxyInfo":
         state.desktopProxyInfo = msg.info || null;
-        // 首次进入代理与日志视图时拉取联动状态（auto=true：仅在用户已开启自动补齐偏好时才会补齐）
-        if (!state.desktopLink) post({ type: "getLinkStatus", auto: true });
+        if (!state.desktopLink) post({ type: "getLinkStatus" });
         render();
         break;
       case "desktopLink":
         state.desktopLink = msg.link || null;
-        state.desktopLinkPref = msg.linkPref || state.desktopLinkPref || null;
-        state.desktopLinkAction = msg.linkAction || null;
         render();
         break;
       case "lang":
@@ -1282,11 +1277,11 @@
         }
         break;
       case "saveResult":
-        // 桌面端设置 / 价目写入的结果（写入由 IDE 数据桥完成，IDE 没在运行时会失败）
+        // 本端写入失败就重新读取，撤销乐观更新。
         if (msg.ok) {
           showToast("info", T("mon.g.saved"));
         } else {
-          showToast("error", msg.reason === "noBridge" ? T("mon.g.saveNoIde") : T("mon.g.saveFailed"));
+          showToast("error", T("mon.g.saveFailed"));
           // 页面上的乐观改动没写进去：重新取一次，让界面回到真实状态
           post({ type: "getUsage" });
         }

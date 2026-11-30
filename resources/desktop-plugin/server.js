@@ -16,7 +16,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { buildDesktopAppHtml } = require("./ui-builder");
-const { createUsageClient } = require("./usage-client");
+const { detectIdeActivity } = require("./usage-client");
+const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
+const { createAssistantTools } = require("./activity-tools");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -36,7 +38,6 @@ const HttpClient = loadShared("shared/httpClient.js", "../ide-extension/lib/http
 const I18n = loadShared("media/i18n.js", "../ide-extension/media/i18n.js");
 const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
 const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-link-core.js");
-const LinkPref = loadShared("shared/link-pref.js", "../shared/link-pref.js");
 
 const APP_RESOURCE_URI = "ui://antigravity-proxy-monitor/app.html";
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
@@ -94,6 +95,9 @@ function readDesktopProxyReadOnly(opts = {}) {
  * 创建可测试的桌面 MCP App 服务端实例。
  * @param {{
  *   stateDir?: string,
+ *   dataDir?: string,
+ *   usageClient?: any,
+ *   inspectOwner?: () => Promise<number|null>,
  *   sessionReader?: any,
  *   fetcher?: (url: string, opts: any) => Promise<any>,
  *   proxyInfoProvider?: () => any,
@@ -105,7 +109,8 @@ function readDesktopProxyReadOnly(opts = {}) {
  * }} [opts]
  */
 function createDesktopMcpServer(opts = {}) {
-  const version = String(opts.version || "2.6.7");
+  // 自检和资源展示统一报告实际打包清单版本，而不是源码模板的旧版本号。
+  const version = String(opts.version || require("./plugin.json").version);
   const now = opts.now || Date.now;
   const fetcher = opts.fetcher || HttpClient.request;
   const reader = opts.sessionReader || new SessionReaderMod.SessionReader({ metadataOnly: true });
@@ -115,17 +120,15 @@ function createDesktopMcpServer(opts = {}) {
     now,
   });
   const getProxyInfo = opts.proxyInfoProvider || (() => readDesktopProxyReadOnly());
-  /** 监控页用量读取与设置写回：转发给 IDE 的摘要数据桥（设置存在 IDE 的用户设置里，桌面进程写不了）；可注入以便单测 */
-  const usageClient = opts.usageClient || createUsageClient({ home: opts.home });
-  /** 联动上下文（桌面客户端目录、IDE 目录、本地 VSIX）；可注入以便单测，默认只做目录探测，不联网 */
+  // 公告继续按设备共享，桌面设置、指标和自检只归本插件；实例创建不启动监听。
+  const home = opts.home || os.homedir();
+  const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner });
+  const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id) });
+  /** 只列出本机两个宿主的安装状态，不下载文件、不安装或修复对端。 */
   const getLinkContext = opts.linkContextProvider || (() => ({
     clientDir: ClientPatch.findClientDirs()[0] || "",
     ideDir: LinkCore.findIdeDir(),
-    vsixPath: LinkCore.findVsix([
-      path.join(__dirname, "..", "ide"),
-      path.join(__dirname, ".."),
-      path.join(os.homedir(), ".gemini", "antigravity-proxy"),
-    ]),
   }));
 
   // P1-1：按面板隔离绑定（Map<panelId, BindingController>）
@@ -264,6 +267,7 @@ function createDesktopMcpServer(opts = {}) {
   }
 
   const tools = [
+    ...assistant.tools,
     {
       name: "open_session_monitor",
       title: "Session Monitor",
@@ -355,43 +359,10 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "monitor_link_status",
       title: "Get Link Status (Read-Only)",
-      description: "App-only tool returning desktop client patch status, IDE extension install status and the link preference. With auto=true it also restores the missing client patch when the user has enabled auto-restore.",
+      description: "App-only read of companion installation and observed activity. An unavailable signal does not prove the extension is disabled.",
       inputSchema: {
         type: "object",
-        properties: { auto: { type: "boolean" } },
-        additionalProperties: false,
-      },
-      _meta: { ui: { visibility: ["app"] } },
-    },
-    {
-      name: "monitor_link_restore_dll",
-      title: "Restore Missing Client Patch Files",
-      description: "App-only tool that copies only the missing version.dll / config.json into the desktop client folder (never overwrites existing files).",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      _meta: { ui: { visibility: ["app"] } },
-    },
-    {
-      name: "monitor_link_install_ide",
-      title: "Install IDE Companion Extension",
-      description: "App-only tool that installs the Antigravity Proxy IDE extension from a local VSIX through the IDE command line. It never downloads anything.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      _meta: { ui: { visibility: ["app"] } },
-    },
-    {
-      name: "monitor_link_open_ide_page",
-      title: "Open IDE Extension Page",
-      description: "App-only tool that opens the Antigravity Proxy extension page inside the IDE through its URL protocol (a fixed address). It does not install or download anything; the user still clicks Install in the IDE.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      _meta: { ui: { visibility: ["app"] } },
-    },
-    {
-      name: "monitor_link_set_pref",
-      title: "Save Link Preference",
-      description: "App-only tool that saves the opt-in auto-restore switch (off by default).",
-      inputSchema: {
-        type: "object",
-        properties: { autoRestoreDll: { type: "boolean" } },
-        required: ["autoRestoreDll"],
+        properties: {},
         additionalProperties: false,
       },
       _meta: { ui: { visibility: ["app"] } },
@@ -406,22 +377,21 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "monitor_get_usage",
       title: "Get Usage View (Read-Only)",
-      description: "App-only read tool returning per-day usage, period summaries, built-in and user prices and the summary settings. It reads through the IDE summary data bridge, so the IDE must be running; otherwise it returns available=false.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      description: "App-only read of local usage, prices and desktop-owned summary settings.",
+      inputSchema: { type: "object", properties: { lang: { enum: ["zh-cn", "en", "ru"] } }, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "monitor_save_config",
       title: "Save Summary Settings and Prices",
-      description: "App-only tool that forwards summary settings and user prices to the IDE data bridge, which validates them and stores them in the IDE user settings. The IDE must be running.",
+      description: "App-only tool saving desktop summary settings and user prices in this plugin's own data directory.",
       inputSchema: {
         type: "object",
         properties: {
+          lang: { enum: ["zh-cn", "en", "ru"] },
           enabled: { type: "boolean" },
           style: { type: "string" },
           unit: { type: "string" },
-          titleFields: { type: "array" },
-          usageFields: { type: "array" },
           clientPlacement: { type: "string" },
           clientTitleFields: { type: "array" },
           clientUsageFields: { type: "array" },
@@ -547,8 +517,11 @@ function createDesktopMcpServer(opts = {}) {
       const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
 
       if (name === "open_session_monitor") {
-        // 手动打开传入 {} 时严格保持未关联态，仅在显式提供 sessionId 时绑定
-        const binding = getOrCreatePanelBinding(args.panelId || "default");
+        // 模型可见的打开工具不接受面板 ID，避免未知参数劫持已打开的 App 面板。
+        if (Array.isArray(args) || Object.keys(args).some((k) => !["sessionId", "hostSource", "lang"].includes(k))) {
+          return { jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid monitor launch parameters" } };
+        }
+        const binding = getOrCreatePanelBinding("default");
         if (args.sessionId) {
           binding.applyLaunchParams(args, "desktop");
         } else {
@@ -677,23 +650,24 @@ function createDesktopMcpServer(opts = {}) {
       }
 
       if (name === "monitor_get_usage") {
-        // 只读：经 IDE 数据桥取用量视图；IDE 没在运行时 available=false，页面显示「暂时读不到」，不填假数据
-        const usage = await usageClient.getUsage();
+        // 直接读取桌面自己的聚合器与设置，IDE 关闭不影响配置读写。
+        const usage = await usageClient.getUsage(args.lang);
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: usage && usage.available ? "Usage view ready" : "Usage unavailable (the IDE data bridge is not running)" }],
+            content: [{ type: "text", text: usage && usage.available ? "Usage view ready" : "Desktop usage unavailable" }],
             structuredContent: { usage },
           },
         };
       }
 
       if (name === "monitor_save_config") {
-        // 写入由 IDE 数据桥校验后落盘；成功后顺带返回最新用量视图，页面立即显示写入后的真实状态
-        const saved = await usageClient.saveConfig(args);
+        // 只允许当前宿主的键；保存后回读使前端呈现实际落盘状态。
+        const { lang, ...patch } = args;
+        const saved = await usageClient.saveConfig(patch);
         const ok = Boolean(saved && saved.ok);
-        const usage = ok ? await usageClient.getUsage() : undefined;
+        const usage = ok ? await usageClient.getUsage(lang) : undefined;
         return {
           jsonrpc: "2.0",
           id,
@@ -704,41 +678,33 @@ function createDesktopMcpServer(opts = {}) {
         };
       }
 
-      if (["monitor_link_status", "monitor_link_restore_dll", "monitor_link_install_ide", "monitor_link_open_ide_page", "monitor_link_set_pref"].includes(name)) {
-        const ctx = getLinkContext();
-        /** @type {any} */
-        let action = null;
-        if (name === "monitor_link_restore_dll") {
-          const r = ctx.clientDir
-            ? LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir })
-            : { ok: false, reason: "noClient" };
-          action = { kind: "restoreDll", ...r };
-        } else if (name === "monitor_link_install_ide") {
-          const r = await LinkCore.installIdeExtension({ ideDir: ctx.ideDir, vsixPath: ctx.vsixPath, run: ctx.run });
-          action = { kind: "installIde", ...r };
-        } else if (name === "monitor_link_open_ide_page") {
-          // 兜底：只打开插件详情页（固定地址，经系统协议处理器），不安装；安装仍由用户在 IDE 页面里点击
-          const r = await LinkCore.openIdeExtensionPage({ ideDir: ctx.ideDir, run: ctx.run });
-          action = { kind: "openIdePage", ...r };
-        } else if (name === "monitor_link_set_pref") {
-          const w = LinkPref.writeLinkPref({ autoRestoreDll: args.autoRestoreDll }, opts.home);
-          action = { kind: "setPref", ok: w.ok };
-        } else if (args.auto === true && ctx.clientDir && LinkPref.readLinkPref(opts.home).autoRestoreDll && ClientPatch.checkClientPatch(ctx.clientDir).needsPatch) {
-          // 自动模式：仅在用户显式开启偏好且客户端确实缺文件时补齐（只补缺、不覆盖）
-          const r = LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir });
-          action = { kind: "autoRestoreDll", ...r };
-        }
-        const link = await LinkCore.linkStatus(ctx);
+      if (name === "monitor_link_status") {
+        // 旧面板即使仍发送 auto 标志，也只读；安装与活跃是两个独立证据。
+        const [link, active] = await Promise.all([LinkCore.linkStatus(getLinkContext()), detectIdeActivity(home)]);
+        link.ide.active = active;
         const ideText = link.ide.installed === null ? "unknown" : (link.ide.installed ? "installed" : "missing");
         return {
           jsonrpc: "2.0",
           id,
           result: {
             content: [{ type: "text", text: `Link: client patch ${link.client.needsPatch ? "missing " + link.client.missing.join(",") : "ok"}; IDE extension ${ideText}` }],
-            structuredContent: { link, linkPref: LinkPref.readLinkPref(opts.home), linkAction: action },
+            structuredContent: { link },
           },
         };
       }
+
+      if (name === "monitor_get_session_activity") {
+        // MCP App 的入参并非绑定凭据。只有本面板刚刚确认的桌面会话可查询。
+        const owner = typeof args.panelId === "string" && args.panelId !== "default" && panelBindings.get(args.panelId);
+        const view = owner && Date.now() - owner.lastUsedAt <= PANEL_TTL_MS ? owner.binding.getState() : null;
+        // bind() 会先记下请求的 ID；没有实际匹配候选及快照时 reconcile() 将其标为 stale，不能视为已证实绑定。
+        if (!view || view.bindState !== "bound" || !view.snapshot || args.hostSource !== "desktop" || view.bound?.hostSource !== "desktop" ||
+            view.bound.sessionId !== args.sessionId || view.snapshot.hostSource !== "desktop" || view.snapshot.sessionId !== args.sessionId) {
+          return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { activity: null } } };
+        }
+      }
+      const extra = await assistant.call(name, args);
+      if (extra) return { jsonrpc: "2.0", id, result: extra };
 
       return {
         jsonrpc: "2.0",
@@ -756,6 +722,8 @@ function createDesktopMcpServer(opts = {}) {
 
   return {
     handleMessage,
+    start: () => usageClient.start?.(),
+    dispose: () => usageClient.dispose?.(),
     getClientState: () => ({ ...clientState }),
     announcements,
     binding: getOrCreatePanelBinding("default"),
@@ -768,12 +736,19 @@ function createDesktopMcpServer(opts = {}) {
 function startStdioServer() {
   const args = process.argv.slice(2);
   let stateDir;
+  let dataDir;
   for (const arg of args) {
     if (arg.startsWith("--state-dir=")) {
       stateDir = arg.slice("--state-dir=".length).trim() || undefined;
     }
+    if (arg.startsWith("--data-dir=")) dataDir = arg.slice("--data-dir=".length).trim();
   }
-  const server = createDesktopMcpServer({ stateDir });
+  const server = createDesktopMcpServer({ stateDir, dataDir });
+  // 摘要传输失败不影响 MCP 本身；仅写 stderr，不污染 JSON-RPC stdout。
+  Promise.resolve(server.start()).catch(() => process.stderr.write("桌面摘要数据桥启动失败。\n"));
+  process.once("exit", () => server.dispose());
+  process.once("SIGTERM", () => process.exit(0));
+  process.once("SIGINT", () => process.exit(0));
   let framingMode = "line";
   let rawBuffer = Buffer.alloc(0);
 

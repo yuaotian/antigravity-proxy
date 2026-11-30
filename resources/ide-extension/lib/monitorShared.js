@@ -23,6 +23,7 @@ const SessionReaderMod = loadModule("./shared/session-reader.js", "../../shared/
 // 会话摘要位：数据层（只读数值）与纯逻辑核心（页面注入脚本也使用同一份 summary-core.js）
 const SummaryDataMod = loadModule("./shared/summary-data.js", "../../shared/summary-data.js");
 const SummaryCore = loadModule("../media/summary-core.js", "../../shared/summary-core.js");
+const SessionActivity = loadModule("./shared/session-activity.js", "../../shared/session-activity.js");
 
 module.exports = {
   MonitorCore,
@@ -30,4 +31,5 @@ module.exports = {
   SessionReaderMod,
   SummaryDataMod,
   SummaryCore,
+  SessionActivity,
 };

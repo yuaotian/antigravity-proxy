@@ -33,6 +33,11 @@ class MonitorPanel {
    * @property {(key: string, params?: Record<string, any>) => string} t
    * @property {() => string} lang
    * @property {() => any} [getHostMeta]
+   * @property {(id: string) => any} [getActivity]
+   * @property {any} [summaryData]
+   * @property {() => any} [getSummaryConfig]
+   * @property {(patch: Record<string, any>) => Promise<void>} [updateSummaryConfig]
+   * @property {() => any} [getUserPrices]
    * @property {string} version
    */
 
@@ -210,7 +215,7 @@ class MonitorPanel {
    * 读库失败不抛出，只返回 available=false，由前端显示「暂无数据」，绝不填假数据。
    */
   buildUsage() {
-    // 取数与口径统一放在 lib/usageView.js：IDE 面板与摘要数据桥（桌面端经它取数）共用同一份，不会漂移
+    // 桌面和 IDE 各自在本端运行同一个视图构建器。
     const { summaryData, getSummaryConfig, getUserPrices } = this.deps;
     return buildUsageView({ summaryData, getSummaryConfig, getUserPrices });
   }
@@ -299,15 +304,27 @@ class MonitorPanel {
         // 数据桥未启用时与无采样具有同一只读空态。
         this.post({ type: "hostMetaUpdate", hostSource: String(msg.hostSource || ""), sessionId: String(msg.sessionId || ""), childId: String(msg.childId || ""), hostMeta: this.deps.getHostMeta?.() || null });
         break;
+      case "getSessionActivity": {
+        // 不信任页面传入的会话 ID，只查询当前绑定且属于 IDE 的活动。
+        const { bound, bindState, snapshot } = this.binding.getState();
+        const { hostSource, sessionId } = msg;
+        const matches = bindState === "bound" && hostSource === "ide" && bound?.hostSource === hostSource && bound.sessionId === sessionId && snapshot?.hostSource === hostSource && snapshot.sessionId === sessionId;
+        this.post({ type: "activityUpdate", hostSource, sessionId, activity: matches ? this.deps.getActivity?.(sessionId) || null : null });
+        break;
+      }
       case "savePrices":
         // 价目只写用户自定义项；校验由宿主 updateSummaryConfig 统一完成
         await this.saveConfig({ prices: msg.prices });
         break;
       case "saveSetting": {
         // 设置键白名单：只接受摘要的样式、单位、放置位置与字段清单，其余键一律丢弃
-        const ALLOWED = ["enabled", "style", "unit", "titleFields", "usageFields", "clientPlacement", "clientTitleFields", "clientUsageFields"]; // enabled 为摘要位总开关
+        const ALLOWED = ["enabled", "style", "unit", "titleFields", "usageFields"]; // IDE 面板不代写桌面配置。
         const patch = {};
         const src = msg.patch && typeof msg.patch === "object" ? msg.patch : {};
+        if (Object.keys(src).some(k => !ALLOWED.includes(k))) {
+          this.post({ type: "toast", kind: "warn", text: t("mon.g.saveFailed") });
+          break;
+        }
         for (const k of ALLOWED) if (src[k] !== undefined) patch[k] = src[k];
         await this.saveConfig(patch);
         break;

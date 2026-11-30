@@ -22,6 +22,7 @@
   let hostCapabilities = {};
   /** @type {Record<string, any>} */
   let hostContext = {};
+  let uiLang = "zh-cn";
   let activeSelection = { hostSource: "", sessionId: "", paused: false, panelId: "" };
   let inFlightCalls = 0;
   let pollTimer = 0;
@@ -31,6 +32,12 @@
   let usageWanted = false;
   // 握手前只保留最后一个绑定请求；返回原请求标识，晚到的旧会话响应由前端丢弃。
   let hostMetaWanted = null;
+  // 页面只保存本轮检测凭据；不接收前端自拟提示词，也不自动发送会话消息。
+  let checkWanted = false;
+  let activeCheck = null;
+  let checkBusy = false;
+  let sendAttempted = false;
+  let activitySeq = 0;
 
   /** 为当前面板实例生成唯一的 panelId（P1-1 隔离用） */
   function generatePanelId() {
@@ -67,7 +74,10 @@
     }
     if (ctx.locale && window.AGPI18n) {
       const lang = window.AGPI18n.resolveLang("auto", ctx.locale);
+      const changed = lang !== uiLang;
+      uiLang = lang;
       emitToApp({ type: "lang", lang });
+      if (changed && connected && usageWanted) void fetchUsage();
     }
   }
 
@@ -122,7 +132,7 @@
       emitToApp({
         type: "init",
         host: "desktop",
-        lang: sc.lang || undefined,
+        lang: hostContext.locale ? uiLang : sc.lang || undefined,
         monitor: sc.monitor,
         announcement: sc.announcement,
         proxyHealth: sc.proxyHealth,
@@ -141,7 +151,7 @@
       });
     }
     if (sc.link !== undefined) {
-      emitToApp({ type: "desktopLink", link: sc.link, linkPref: sc.linkPref || null, linkAction: sc.linkAction || null });
+      emitToApp({ type: "desktopLink", link: sc.link });
     }
     if (sc.proxyInfo !== undefined) {
       emitToApp({ type: "desktopProxyInfo", info: sc.proxyInfo });
@@ -175,7 +185,7 @@
 
   window.addEventListener("message", (event) => {
     const msg = event.data;
-    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+    if (event.source !== window.parent || !msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
 
     if (msg.id !== undefined && pending.has(msg.id)) {
       const waiter = pending.get(msg.id);
@@ -208,7 +218,7 @@
     try {
       const initRes = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
-        appInfo: { name: "antigravity-proxy-monitor", version: "2.6.7" },
+        appInfo: { name: "antigravity-proxy-monitor", version: document.getElementById?.("app")?.dataset?.version || "unknown" },
         appCapabilities: {},
       });
       if (initRes && typeof initRes === "object") {
@@ -222,6 +232,7 @@
       connected = true;
       if (usageWanted) void fetchUsage();
       if (hostMetaWanted) void fetchHostMeta(hostMetaWanted);
+      if (checkWanted) void inspectCheck("inspect");
     } catch {
       // 独立预览或宿主未响应握手时保持安全未关联态
     }
@@ -229,9 +240,10 @@
 
   /** 读取监控页用量视图：失败时给页面一个 available=false，让它显示「暂时读不到」而不是一直转圈 */
   async function fetchUsage() {
+    const lang = uiLang;
     try {
-      const sc = await callServerTool("monitor_get_usage", {});
-      if (sc) dispatchStructuredResult(sc, false);
+      const sc = await callServerTool("monitor_get_usage", { lang });
+      if (sc && lang === uiLang) dispatchStructuredResult(sc, false);
     } catch {
       emitToApp({ type: "usageUpdate", usage: { available: false } });
     }
@@ -244,15 +256,59 @@
     if (hostMetaWanted === selection) emitToApp({ type: "hostMetaUpdate", ...selection, hostMeta });
   }
 
-  /** 把设置 / 价目写入转发给宿主工具（再由 IDE 数据桥校验落盘）；结果以 saveResult 告知页面 */
+  /** 写入本端设置；结果以 saveResult 告知页面。 */
   async function saveConfigViaHost(patch) {
     try {
-      const sc = await callServerTool("monitor_save_config", patch);
+      // 语言仅用于本次回包的字段名，不写入本端设置，也不修改宿主语言。
+      const lang = uiLang;
+      const sc = await callServerTool("monitor_save_config", { ...patch, lang });
+      if (sc && lang !== uiLang) { delete sc.usage; void fetchUsage(); }
       if (sc) dispatchStructuredResult(sc, false);
       else emitToApp({ type: "saveResult", ok: false, reason: "busy" });
     } catch {
       emitToApp({ type: "saveResult", ok: false, reason: "rpc" });
     }
+  }
+
+  // global 不声明 message；若仅支持图片等非文本模态，也只能让用户手动复制提示词。
+  const canStartChat = () => Boolean(connected && hostCapabilities.message?.text);
+  function emitCheck(error = false) {
+    emitToApp({ type: "selfCheckUpdate", check: activeCheck, canStartChat: canStartChat() && !sendAttempted, busy: checkBusy, error });
+  }
+  async function inspectCheck(action) {
+    if (!connected) { if (action === "inspect") checkWanted = true; return; }
+    if (checkBusy || (action === "status" && !activeCheck?.checkId)) return;
+    checkBusy = true;
+    emitCheck();
+    let error = false;
+    try {
+      const args = action === "status" ? { action, checkId: activeCheck.checkId } : { action };
+      const check = (await callServerTool("monitor_self_check", args))?.selfCheck;
+      if (!check || (action === "status" && check.checkId !== args.checkId)) throw new Error("missing check");
+      if (action !== "status") { activeCheck = check; sendAttempted = false; }
+      else activeCheck = { ...activeCheck, ...check };
+    } catch { error = true; if (action !== "status") activeCheck = null; }
+    finally { checkBusy = false; emitCheck(error); }
+  }
+  async function startCheckChat() {
+    if (!canStartChat() || checkBusy || sendAttempted || !activeCheck?.prompt || !activeCheck.checkId || activeCheck.status === "expired") return;
+    // 宿主超时也不重发，避免创建两个新对话；提示词仍可由用户复制。
+    sendAttempted = true;
+    emitCheck();
+    try {
+      const res = await rpcRequest("ui/message", { role: "user", content: [{ type: "text", text: activeCheck.prompt }], _meta: { "com.google.antigravity/message": { target: "new" } } });
+      emitToApp({ type: "selfCheckDelivery", ok: Boolean(res && !res.isError) });
+    } catch { emitToApp({ type: "selfCheckDelivery", ok: false }); }
+  }
+
+  async function fetchActivity(hostSource, sessionId) {
+    const seq = ++activitySeq;
+    let activity = null;
+    if (connected && hostSource === "desktop" && sessionId) {
+      try { activity = (await callServerTool("monitor_get_session_activity", { hostSource, sessionId, panelId: activeSelection.panelId }))?.activity || null; }
+      catch { /* 本端能力缺失或调用失败只表示未知。 */ }
+    }
+    if (seq === activitySeq) emitToApp({ type: "activityUpdate", hostSource, sessionId, activity });
   }
 
   /** @type {any} */ (window).AGPMonitorHost = {
@@ -303,20 +359,13 @@
           }
           break;
         case "getLinkStatus":
-          void callServerTool("monitor_link_status", { auto: msg.auto === true }).then((sc) => sc && dispatchStructuredResult(sc, false));
+          void callServerTool("monitor_link_status", {}).then((sc) => sc && dispatchStructuredResult(sc, false)).catch(() => emitToApp({ type: "desktopLink", link: null }));
           break;
-        case "linkRestoreDll":
-          void callServerTool("monitor_link_restore_dll", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
-        case "linkInstallIde":
-          void callServerTool("monitor_link_install_ide", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
-        case "linkOpenIdePage":
-          void callServerTool("monitor_link_open_ide_page", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
-        case "linkSetPref":
-          void callServerTool("monitor_link_set_pref", { autoRestoreDll: msg.autoRestoreDll === true }).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
+        case "inspectCheck": void inspectCheck("inspect"); break;
+        case "beginCheck": void inspectCheck("begin"); break;
+        case "refreshCheck": void inspectCheck("status"); break;
+        case "startCheckChat": void startCheckChat(); break;
+        case "getSessionActivity": void fetchActivity(msg.hostSource, msg.sessionId); break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

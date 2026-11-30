@@ -416,63 +416,6 @@
           ],
           "description": "%config.summaryUsageFields%"
         },
-        "antigravityProxy.summary.clientPlacement": {
-          "type": "string",
-          "default": "titlebar",
-          "enum": [
-            "titlebar",
-            "model",
-            "composer",
-            "dock"
-          ],
-          "enumDescriptions": [
-            "%config.summaryClientPlacement.titlebar%",
-            "%config.summaryClientPlacement.model%",
-            "%config.summaryClientPlacement.composer%",
-            "%config.summaryClientPlacement.dock%"
-          ],
-          "description": "%config.summaryClientPlacement%"
-        },
-        "antigravityProxy.summary.clientTitleFields": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "io",
-              "ctx",
-              "tps",
-              "hit",
-              "total",
-              "ttft",
-              "cost"
-            ]
-          },
-          "uniqueItems": true,
-          "default": [
-            "ctx"
-          ],
-          "description": "%config.summaryClientTitleFields%"
-        },
-        "antigravityProxy.summary.clientUsageFields": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "q5",
-              "qw",
-              "tps",
-              "today",
-              "todayCost",
-              "qOther"
-            ]
-          },
-          "uniqueItems": true,
-          "default": [
-            "q5",
-            "today"
-          ],
-          "description": "%config.summaryClientUsageFields%"
-        },
         "antigravityProxy.summary.prices": {
           "type": "object",
           "default": {},

@@ -512,7 +512,7 @@ test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户
     assert.deepEqual(p.json.periods, { periods: {}, unknownTs: 0 });
 
     assert.equal((await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "text/plain" }, body: "{}" })).status, 415);
-    const c = await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ style: "b", titleFields: ["io", 3, "ctx"], evil: true }) });
+    const c = await request(port, { method: "POST", path: "/v1/config", headers: { ...ok, "content-type": "application/json" }, body: JSON.stringify({ style: "b", titleFields: ["io", 3, "ctx"] }) });
     assert.equal(c.status, 200);
     assert.deepEqual(patches[0], { style: "b", titleFields: ["io", "ctx"] });
 
@@ -631,26 +631,27 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "4", setHost: () => {}, setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "5", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
 
-test("页面注入脚本：已有同版本实例时，客户端钩子下发的设置快照经 setHost 更新，令牌不留在全局", () => {
+test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快照，令牌不留在全局", () => {
   const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   let host = null;
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "4", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "5", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
   vm.runInNewContext(code, { window: win });
-  assert.deepEqual(host, hostInfo);
+  assert.equal(host, null);
   assert.deepEqual(bridges, []);
   // 宿主信息读完即从全局删除
   assert.equal("__AGP_SUMMARY_HOST" in win, false);
+  assert.equal("__AGP_SUMMARY_BRIDGES" in win, false);
 });
 
 test("主进程钩子：设置页下发界面翻译（聊天页不翻译）；语言 off 时还原；登记不可信或词典缺失时不下发；相似路径与外部站点不碰", () => {

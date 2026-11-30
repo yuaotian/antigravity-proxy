@@ -17,15 +17,16 @@
   // 版本 3：用量面板新增 3/7/30 天区间，打开面板时按会话状态自动选择区间（版本号变化才会替换页面里已注入的旧实例）
   // 版本 2：新增桌面客户端模式（放置位置、独立字段、右侧固定面板）
   // 版本 4：已有宿主采样可以向监控面板发布不含正文的快照。
-  const VERSION = "4";
+  // 更新旧实例，避免已打开的桌面窗格继续向 IDE 数据桥发送配置。
+  const VERSION = "5";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
-  // 桌面客户端的主进程钩子会附带 { kind: "client", config }（config 为插件最近一次写下的摘要设置快照，IDE 未运行时也能沿用）
+  // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
   const rawHost = window.__AGP_SUMMARY_HOST;
   const hostFromLoader = rawHost && typeof rawHost === "object" ? rawHost : null;
   try { delete window.__AGP_SUMMARY_HOST; } catch { window.__AGP_SUMMARY_HOST = undefined; }
+  try { delete window.__AGP_SUMMARY_BRIDGES; } catch { window.__AGP_SUMMARY_BRIDGES = undefined; }
   if (prev && prev.version === VERSION) {
-    if (typeof prev.setHost === "function") prev.setHost(hostFromLoader);
     prev.setBridges(bridgesFromLoader);
     return;
   }
@@ -87,6 +88,8 @@
     bridges: [],
     bridgeIdx: 0,
     bridgeDown: bridgesFromLoader.length === 0,
+    bridgeAmbiguous: false,
+    configLoaded: false,
     /** 设置写回进行中：期间忽略轮询带回的旧设置 */
     pendingSave: false,
     /** 面板底部的一次性提示（例如插件未连接） */
@@ -123,14 +126,9 @@
   /** 客户端摘要的放置位置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
   const placement = () => (state.client ? state.config.clientPlacement : "");
   const isDock = () => placement() === "dock";
-  /** 数据桥不可用时的提示：客户端里多半是 IDE 没开 */
-  const bridgeDownText = () => L(state.client ? "noBridgeClient" : "bridgeDown");
-
-  // 客户端：先用钩子带来的设置快照（含界面语言），连上数据桥后以数据桥为准
-  if (hostFromLoader && hostFromLoader.config && typeof hostFromLoader.config === "object") {
-    state.config = Core.sanitizeConfig(hostFromLoader.config);
-    if (typeof hostFromLoader.config.lang === "string") state.lang = Core.resolveLang(hostFromLoader.config.lang);
-  }
+  /** 只提示本端插件状态，不要求启动对端。 */
+  const bridgeDownText = () => L(state.bridgeAmbiguous ? "ambiguousClient" : state.client ? "noBridgeClient" : "bridgeDown");
+  let confirmedConfig = Core.sanitizeConfig({});
 
   // ============================================================
   // DOM 工具（不使用 innerHTML）
@@ -278,6 +276,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-grow{flex:1 1 auto}
 .agp-aux{font-size:11px;font-weight:400;color:var(--agp-fg3);white-space:nowrap}
 .agp-note{margin:0;font-size:11px;color:var(--agp-fg3)}
+.agp-activity{display:flex;gap:4px 8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.agp-fold-btn{display:flex;align-items:center;gap:6px;min-height:30px;width:100%;border:0;padding:0;background:none;color:var(--agp-fg);font-weight:600;cursor:pointer;text-align:start}
+.agp-event-list{margin:0;padding-inline-start:18px;color:var(--agp-fg2);overflow-wrap:anywhere}
+.agp-fields{border-top:1px solid var(--agp-line);padding-top:10px}
+.agp-pop-f .agp-manual{white-space:normal}
 .agp-stack{display:flex;gap:2px;height:8px;overflow:hidden;border-radius:4px;background:var(--agp-track)}
 .agp-stack>i{display:block;height:100%;min-width:2px}
 .agp-stack>i:first-child{border-radius:4px 0 0 4px}
@@ -549,12 +552,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         });
         if (!res.ok) continue;
         const json = await res.json();
+        if (state.bridges !== list || state.destroyed) return null;
         state.bridgeIdx = idx;
         state.bridgeDown = false;
         return json;
       } catch { /* 换下一个数据桥 */ }
     }
-    if (!soft) state.bridgeDown = true;
+    if (!soft && state.bridges === list) state.bridgeDown = true;
     return null;
   }
 
@@ -563,6 +567,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const next = Core.sanitizeConfig(cfg);
     // 正在编辑字段时以本地为准，避免轮询结果把刚勾选的项覆盖回去
     if (state.pendingSave) return;
+    confirmedConfig = Core.sanitizeConfig(cfg);
+    state.configLoaded = true;
     state.config = next;
     if (typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
   }
@@ -579,7 +585,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         if (state.sessions.size > 32) state.sessions.delete(state.sessions.keys().next().value);
         applyConfig(json.config);
       }
-    })().finally(() => inflight.delete(id));
+    })().finally(() => { if (inflight.get(id) === p) inflight.delete(id); });
     inflight.set(id, p);
     return p;
   }
@@ -608,8 +614,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    */
   let saveTimer = 0;
   const dirtyKeys = new Set();
+  let saveQueue = Promise.resolve();
+  let saveRevision = 0;
   function saveConfig(...keys) {
+    if (state.client && (!state.configLoaded || state.bridges.length !== 1)) {
+      state.config = Core.sanitizeConfig(confirmedConfig); state.note = bridgeDownText(); return;
+    }
     keys.forEach((k) => dirtyKeys.add(k));
+    const rev = ++saveRevision;
     state.pendingSave = true;
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(async () => {
@@ -627,23 +639,30 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const patch = {};
       for (const k of dirtyKeys) patch[k] = all[k];
       dirtyKeys.clear();
-      const json = await bridgeFetch("/v1/config", patch);
+      // 连续保存按用户顺序提交，旧响应不得覆盖新一轮勾选或排序。
+      const bridges = state.bridges;
+      const result = saveQueue.then(() => !state.destroyed && bridges === state.bridges ? bridgeFetch("/v1/config", patch) : null);
+      saveQueue = result.then(() => {}, () => {});
+      const json = await result;
+      if (rev !== saveRevision || state.destroyed) return;
       state.pendingSave = false;
       if (json && json.config) applyConfig(json.config);
-      else state.note = bridgeDownText();
+      else {
+        // 不把一次失败的乐观编辑留成看似保存成功的配置。
+        state.config = Core.sanitizeConfig(confirmedConfig);
+        state.note = bridgeDownText();
+        await loadConfig();
+      }
       renderAll();
     }, 400);
   }
 
-  /**
-   * 操作发给全部数据桥（每个 IDE 窗口一个），由获得焦点的窗口执行；任一窗口执行即视为成功。
-   * 桌面客户端里点击时没有 IDE 窗口获得焦点：只发给最近活跃的一个数据桥，并标记 client 让它直接执行。
-   */
+  /** 只有 IDE 可以使用 IDE 窗口动作；桌面没有已验证的导航工具时不发跨端请求。 */
   async function sendAction(type, id) {
+    if (state.client) return null;
     const payload = id ? { type, id } : { type };
-    if (state.client) payload.client = true;
     const body = JSON.stringify(payload);
-    const targets = state.client ? state.bridges.slice(0, 1) : state.bridges;
+    const targets = state.bridges;
     const results = await Promise.all(targets.map(async (b) => {
       try {
         const res = await fetch(`http://127.0.0.1:${b.port}/v1/action`, {
@@ -752,7 +771,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const ctx = valueCtx(pane);
     const style = state.config.style;
     const list = fieldList(kind);
-    // 客户端没有可用数据桥（IDE 未运行）时，只显示宿主自己能给出的额度字段，不显示一排“—”
+    // 桌面数据桥缺失或归属不明时只显示页面自己测得的额度。
     const noBridge = state.client && state.bridges.length === 0;
     const segs = [];
     const arias = [];
@@ -1103,6 +1122,33 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 会话概览（标题行展开）
   // ============================================================
 
+  // 只在展开的当前概览取活动；切会话、关窗或替换数据桥后丢弃晚到结果。
+  let activitySeq = 0;
+  async function loadActivity() {
+    const o = state.open;
+    if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
+    const id = o.pane.id;
+    const source = state.client ? "desktop" : "ide";
+    // 快速反复收展或刚好撞上 10 秒轮询，仅保留一次双端点读取。
+    if (o.activityReadKey === id && Date.now() - o.activityReadAt < 8000) return;
+    o.activityReadKey = id; o.activityReadAt = Date.now();
+    const seq = ++activitySeq;
+    const unique = state.bridges.length === 1;
+    const [json, meta] = await Promise.all([
+      unique ? bridgeFetch('/v1/activity?hostSource=' + source + '&id=' + encodeURIComponent(id), undefined, true) : null,
+      unique && state.client ? bridgeFetch('/v1/host-meta?id=' + encodeURIComponent(id), undefined, true) : null,
+    ]);
+    if (seq !== activitySeq || state.open !== o || o.pane.id !== id || state.destroyed) return;
+    const a = json?.activity;
+    o.activity = a?.hostSource === source && a.sessionId === id && a.status === "observed" ? a : null;
+    o.direct = meta?.hostMeta?.subagentCalls || null;
+    renderPop();
+  }
+
+  function activityView(o) {
+    return Core.overviewActivity(state.client ? "desktop" : "ide", o.pane.id, o.activity, o.direct);
+  }
+
   function topBody(pane) {
     const cached = pane.id ? state.sessions.get(pane.id) : null;
     const s = cached ? cached.data : null;
@@ -1145,10 +1191,18 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       tile({ ic: "history", cls: "agp-k-mut", label: L("reqs"), value: s && isNum(s.reqs) ? String(s.reqs) : "—", sub: L("failed", { n: s ? s.errors || 0 : 0 }), sm: true }),
       tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: costOk ? Core.formatUsd(s.cost) : "—", sub: costOk ? L(s.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true })));
 
+    const sample = activityView(state.open);
+    const expanded = Boolean(pane.activityExpanded);
+    // 原生 button 可用 Enter/Space；折叠时不轮询，重绘后仍维持展开和控制焦点。
+    const activity = h("section", { class: "agp-sec" }, h("button", { type: "button", class: "agp-fold-btn", "data-act": "activity", "data-fkey": "activity", "aria-expanded": String(expanded) },
+      icon("history", 14), L("activity"), h("span", { class: "agp-grow" }), icon(expanded ? "chevUp" : "chevDown", 14)), expanded ? [
+      h("div", { class: "agp-activity" }, [["MCP", sample.mcp], [L("delegations"), sample.delegates], ...(state.client ? [[L("directChildren"), sample.direct]] : []), [L("skills"), null], ["Rules", null], [L("compression"), null]].map(([label, v]) => h("span", { text: label + " · " + (v ?? L("unknown")) }))),
+      sample.events.length ? h("ul", { class: "agp-event-list" }, sample.events.map((e) => h("li", { text: [e.tool === "mcp" ? L("otherMcp") : e.tool, L(e.ok === true ? "eventOk" : e.ok === false ? "eventFailed" : "unknown"), Core.formatClock(e.at)].join(" · ") }))) : null,
+      h("p", { class: "agp-note", text: L("activityScope") })] : null);
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: s && s.sampledAt ? Core.formatClock(s.sampledAt) : "—" }) }),
-      h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
-    return { body: h("div", { class: "agp-pop-b" }, hero, comp, turns, ctx, live), foot };
+      state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
+    return { body: h("div", { class: "agp-pop-b" }, hero, activity, comp, turns, ctx, live), foot };
   }
 
   // ============================================================
@@ -1207,7 +1261,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || (period !== "session" && state.periods && state.periods.unknownTs > 0 ? L("unknownTsNote", { n: state.periods.unknownTs }) : L("costHint")) }),
-      h("button", { type: "button", class: "agp-btn", "data-act": "prices", "data-fkey": "prices" }, icon("tune", 14), L("editPrices")));
+      state.client ? h("span", { class: "agp-manual", text: L("localPricesHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "prices", "data-fkey": "prices" }, icon("tune", 14), L("editPrices")));
     return { body: h("div", { class: "agp-pop-b" }, quota, usage, models, speed), foot };
   }
 
@@ -1221,6 +1275,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const seg = (act, items, cur) => h("span", { class: "agp-segbtns", role: "group" },
       items.map(([id, text]) => h("button", { type: "button", "data-act": act, "data-id": id, "data-fkey": `${act}:${id}`, "aria-pressed": cur === id ? "true" : "false" }, text)));
     const look = h("div", { class: "agp-sec" },
+      secH("tune", L("hostAppearance")),
       h("div", { class: "agp-opt" }, h("span", { text: L("style") }), seg("style", [["a", `A ${L("styleA")}`], ["b", `B ${L("styleB")}`], ["c", `C ${L("styleC")}`], ["d", `D ${L("styleD")}`]], c.style)),
       h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
       // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
@@ -1236,7 +1291,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         h("button", { type: "button", class: "agp-ib", "data-act": "up", "data-id": x.id, "data-fkey": `up:${x.id}`, "aria-label": `${L("moveUp")} ${name}`, disabled: i === 0 }, icon("chevUp", 16)),
         h("button", { type: "button", class: "agp-ib", "data-act": "down", "data-id": x.id, "data-fkey": `down:${x.id}`, "aria-label": `${L("moveDown")} ${name}`, disabled: i === list.length - 1 }, icon("chevDown", 16)));
     });
-    const fields = h("div", { class: "agp-sec" }, secH("tune", L("fields"), L("selected", { n: ord })),
+    const fields = h("div", { class: "agp-sec agp-fields" }, secH("tune", L(kind === "title" ? "overview" : "usage") + " · " + L("fields"), L("selected", { n: ord })),
       h("p", { class: "agp-note", text: L("fieldsHint") }),
       h("ol", { class: "agp-fl" }, items),
       h("div", { class: "agp-fl-act" },
@@ -1262,6 +1317,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (popEl) { popEl.remove(); popEl = null; }
     // period 为空表示自动：新会话看今天，已有对话记录的会话看本会话；点过区间按钮后按所选
     state.open = { kind, pane, editing: false, period: "", key: "" };
+    if (kind === "title") void loadActivity();
     state.note = "";
     state.dockClosed = false;
     if (kind === "usage") {
@@ -1316,7 +1372,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const t = state.today;
     const c = state.config;
     return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
-      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane),
+      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null,
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null]);
   }
 
@@ -1423,7 +1479,15 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     state.note = "";
     switch (act) {
       case "close": closePop(true); return;
-      case "edit": o.editing = !o.editing; break;
+      case "activity":
+        o.pane.activityExpanded = !o.pane.activityExpanded;
+        // 仍是同一会话时可复用新鲜采样；归属改变由 scan/setBridges 清除。
+        if (o.pane.activityExpanded) void loadActivity();
+        break;
+      case "edit":
+        if (!o.editing && state.client && !state.configLoaded) state.note = bridgeDownText();
+        else o.editing = !o.editing;
+        break;
       case "done": o.editing = false; break;
       case "reset": c[listKey] = Core.sanitizeFields(o.kind, null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
       case "place":
@@ -1623,6 +1687,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       if (id !== pane.id) {
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
+        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; void loadActivity(); }
         pane.needFit = true;
         if (id) loadSession(id).then(renderAll);
       }
@@ -1672,6 +1737,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     ticks += 1;
     const sec = ticks * (SCAN_MS / 1000);
     if (sec % 15 === 0) publishDirectCalls();
+    if (sec % 10 === 0) void loadActivity();
     if (sec % (SESSION_POLL_MS / 1000) === 0) {
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
@@ -1696,22 +1762,44 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   const onResize = () => { for (const p of state.panes.values()) p.needFit = true; queueScan(); };
 
   function setBridges(list) {
-    const clean = (Array.isArray(list) ? list : [])
+    const candidates = (Array.isArray(list) ? list : [])
+      .filter((b) => state.client ? b?.kind === "desktop" : b?.kind !== "desktop")
       .filter((b) => b && Number.isInteger(b.port) && b.port > 0 && b.port < 65536 && typeof b.token === "string" && /^[0-9a-f]{16,128}$/.test(b.token))
       .map((b) => ({ port: b.port, token: b.token, pid: Number(b.pid) || 0 }));
-    const before = state.bridges.map((b) => `${b.port}`).join(",");
+    // 多个桌面服务无法归属到这个窗口；配置、取数、写入、活动发布一起关闭，不选第一个。
+    const ambiguous = state.client && candidates.length > 1;
+    const clean = ambiguous ? [] : candidates;
+    const sameScope = state.bridgeAmbiguous === ambiguous;
+    state.bridgeAmbiguous = ambiguous;
+    if (sameScope && clean.length === state.bridges.length && clean.every((b, i) => b.port === state.bridges[i].port && b.token === state.bridges[i].token)) {
+      if (!clean.length) state.bridgeDown = true;
+      return;
+    }
+    state.bridgeDown = clean.length === 0;
+    if (state.open) { state.open.activity = null; state.open.direct = null; state.open.activityReadKey = ""; }
+    activitySeq++;
+    if (state.client) {
+      // 解绑作废待写、过期响应和按旧价格计算的缓存。页面本身读取的账户额度不属于桥，保留。
+      clearTimeout(saveTimer); saveRevision++; dirtyKeys.clear(); state.pendingSave = false;
+      state.configLoaded = false; state.config = Core.sanitizeConfig({}); confirmedConfig = Core.sanitizeConfig({});
+      state.sessions.clear(); inflight.clear(); state.today = null; state.todayAt = 0;
+      state.periods = null; state.periodsAt = 0; state.periodsFailed = false;
+      state.note = clean.length ? "" : bridgeDownText();
+      if (state.open) state.open.editing = false;
+    }
     state.bridges = clean;
     state.bridgeIdx = 0;
-    if (before !== clean.map((b) => `${b.port}`).join(",")) {
-      loadConfig().then(renderAll);
-      loadToday().then(renderAll);
-      if (state.open) loadPeriods().then(renderAll);
-      for (const p of state.panes.values()) if (p.id) loadSession(p.id).then(renderAll);
-    }
+    if (!clean.length) { renderAll(); return; }
+    loadConfig().then(renderAll);
+    loadToday().then(renderAll);
+    if (state.open) loadPeriods().then(renderAll);
+    void loadActivity();
+    for (const p of state.panes.values()) if (p.id) loadSession(p.id).then(renderAll);
   }
 
   function destroy() {
     state.destroyed = true;
+    clearTimeout(saveTimer);
     mutObs.disconnect();
     resizeObs.disconnect();
     state.timers.forEach((id) => clearTimeout(id));
@@ -1727,20 +1815,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (st) st.remove();
   }
 
-  // 令牌只通过参数传入，读完即从全局删除，避免长期挂在 window 上
-  try { delete window.__AGP_SUMMARY_BRIDGES; } catch { window.__AGP_SUMMARY_BRIDGES = undefined; }
-
-  /** 主进程钩子重新下发时更新客户端设置快照（数据桥在线时以数据桥为准，快照不覆盖） */
-  function setHost(host) {
-    if (!state.client || !host || typeof host !== "object" || !host.config || state.bridges.length > 0) return;
-    applyConfig(host.config);
-    queueScan();
-  }
-
   window.__agpSummary = Object.freeze({
     version: VERSION,
     setBridges,
-    setHost,
     destroy,
     /** 验收与排障用：只返回窗格状态和适配结果，不含令牌 */
     debug: () => ({
@@ -1750,7 +1827,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         usage: { hidden: p.usageSlot.hidden, fit: p.usageSlot.dataset.fit || "", width: Math.round(widthOf(p.usageSlot)), text: p.usageSlot.textContent },
         hasData: Boolean(p.id && state.sessions.has(p.id)),
       })),
-      bridges: state.bridges.length, bridgeDown: state.bridgeDown, quotaGroups: state.quota.map((g) => g.id),
+      bridges: state.bridges.length, bridgeDown: state.bridgeDown, bridgeAmbiguous: state.bridgeAmbiguous, quotaGroups: state.quota.map((g) => g.id),
       today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit },
       client: state.client, placement: placement(), dockClosed: state.dockClosed,
       open: state.open ? { kind: state.open.kind, editing: state.open.editing } : null,

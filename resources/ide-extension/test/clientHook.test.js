@@ -42,6 +42,13 @@ function setup({ lang = "zh-cn", summary = true, scripts, bridges = [] } = {}) {
   const shared = path.join(ext, "lib", "shared");
   const media = path.join(ext, "media");
   fs.mkdirSync(path.join(root, "summary-bridge"), { recursive: true });
+  // IDE 遗留登记保留作负对照，只有桌面自带资源与桌面桥能驱动当前浮窗。
+  const desktop = path.join(home, ".gemini", "config", "plugins", "antigravity-proxy-monitor");
+  fs.mkdirSync(path.join(root, "desktop-summary-bridge"), { recursive: true });
+  fs.mkdirSync(path.join(desktop, "shared"), { recursive: true });
+  fs.mkdirSync(path.join(desktop, "media"), { recursive: true });
+  fs.writeFileSync(path.join(desktop, "shared", "summary-core.js"), "window.DESKTOP_CORE_LOADED=1;");
+  fs.writeFileSync(path.join(desktop, "media", "summary-page.js"), "window.DESKTOP_PAGE_LOADED=1;");
   fs.mkdirSync(path.join(shared, "i18n-dict"), { recursive: true });
   fs.mkdirSync(media, { recursive: true });
   fs.writeFileSync(path.join(shared, "i18n-engine-core.js"), "/*CORE*/");
@@ -57,6 +64,7 @@ function setup({ lang = "zh-cn", summary = true, scripts, bridges = [] } = {}) {
   fs.writeFileSync(path.join(root, "client-hook.json"), JSON.stringify(reg));
   if (lang) fs.writeFileSync(path.join(root, "i18n-pref.json"), JSON.stringify({ lang }));
   for (const b of bridges) {
+    fs.writeFileSync(path.join(root, "desktop-summary-bridge", `bridge-${b.pid}.json`), JSON.stringify({ v: 1, kind: "desktop", desktopOwnerPid: process.pid, token: "ac".repeat(24), updatedAt: Date.now(), ...b }));
     fs.writeFileSync(path.join(root, "summary-bridge", `bridge-${b.pid}.json`), JSON.stringify({ v: 1, token: "ab".repeat(24), updatedAt: Date.now(), ...b }));
   }
   return home;
@@ -126,12 +134,13 @@ test("客户端钩子：主界面下发翻译与摘要；webview、非回环地�
     assert.ok(i18n.includes("设置") && i18n.includes("/*CORE*/"));
     assert.ok(i18n.includes('"key":"zh-cn:n:1:0"'));
     assert.match(summary, /__AGP_SUMMARY_HOST=\{"kind":"client"/);
-    assert.ok(summary.includes('"clientPlacement":"dock"'));
-    assert.ok(summary.indexOf("CORE_LOADED") < summary.indexOf("PAGE_LOADED"), "core 必须先于 page");
+    assert.doesNotMatch(summary, /clientPlacement|window.CORE_LOADED|window.PAGE_LOADED/);
+    assert.ok(summary.includes("DESKTOP_CORE_LOADED") && summary.indexOf("DESKTOP_CORE_LOADED") < summary.indexOf("DESKTOP_PAGE_LOADED"), "桌面包 core 必须先于 page");
+    assert.ok(!summary.includes("ab".repeat(24)), "不把 IDE 登记的令牌交给桌面");
     assert.ok(summary.includes('"port":51234'));
     // 登记里进程已退出的数据桥不下发
     assert.doesNotMatch(summary, /"port":1[,}]/);
-    const log = fs.readFileSync(path.join(home, ".gemini", "antigravity-proxy", "summary-bridge", "client-hook.log"), "utf8");
+    const log = fs.readFileSync(path.join(home, ".gemini", "antigravity-proxy", "desktop-summary-bridge", "client-hook.log"), "utf8");
     assert.match(log, /主界面加载完成/);
   } finally {
     hook.stop();
@@ -147,7 +156,13 @@ test("客户端钩子：语言偏好为 off 或缺失时只下发还原脚本，
   }
 });
 
-test("客户端钩子：摘要关闭或脚本不在插件目录内时只清理旧界面，不注入任何脚本", () => {
+test("客户端钩子：登记的服务进程存活但不属于当前桌面主进程时，不下发其令牌", () => {
+  const list = loadHub({ lang: "off", bridges: [{ pid: process.pid, port: 51234, desktopOwnerPid: 1 }] });
+  assert.match(list.at(-1), /__agpSummary.destroy/);
+  assert.doesNotMatch(list.at(-1), /51234|DESKTOP_PAGE_LOADED/);
+});
+
+test("客户端钩子：没有活跃桌面桥时只清理旧界面，不接受旧 IDE 登记的配置或脚本路径", () => {
   for (const opts of [{ summary: false }, { scripts: ["C:/evil/summary-core.js", "C:/evil/summary-page.js"] }]) {
     const codes = loadHub({ lang: "off", ...opts });
     const summary = codes[codes.length - 1];

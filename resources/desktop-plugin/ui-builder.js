@@ -44,7 +44,7 @@ function buildDesktopAppHtml(opts = {}) {
   const baseDir = opts.baseDir || __dirname;
   const lang = opts.lang || "zh-cn";
   const htmlLang = { "zh-cn": "zh-CN", en: "en", ru: "ru" }[lang] || "en";
-  const version = String(opts.version || "2.6.7");
+  const version = String(opts.version || require("./plugin.json").version);
 
   const monitorCss = readAsset([
     path.join(baseDir, "media", "monitor.css"),
