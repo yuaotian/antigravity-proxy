@@ -41,6 +41,10 @@ const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-li
 
 const APP_RESOURCE_URI = "ui://antigravity-proxy-monitor/app.html";
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
+// 子智能体直系清单的有效期（毫秒）；hostObservations.js、summary-core.js、activity-tools.js 各有同名常量，改动时须一起改
+const SUBAGENT_CALLS_TTL_MS = 35000;
+// 会话 ID 的合法形态，与摘要桥、摘要数据层口径一致
+const SESSION_ID_PATTERN = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 
 /** 读取桌面客户端同级 config.json 的只读代理摘要与近期日志行（不写盘、不改安装目录） */
@@ -623,16 +627,16 @@ function createDesktopMcpServer(opts = {}) {
 
       if (name === "monitor_get_host_meta") {
         // 额度属于桌面账户；子调用只对明确绑定的桌面会话返回。
-        const sessionId = args.hostSource === "desktop" && typeof args.sessionId === "string" && /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(args.sessionId) ? args.sessionId : "";
+        const sessionId = args.hostSource === "desktop" && typeof args.sessionId === "string" && SESSION_ID_PATTERN.test(args.sessionId) ? args.sessionId : "";
         let hostMeta = usageClient.getHostMeta ? await usageClient.getHostMeta(sessionId) : null;
-        const childId = typeof args.childId === "string" && /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(args.childId) ? args.childId : "";
+        const childId = typeof args.childId === "string" && SESSION_ID_PATTERN.test(args.childId) ? args.childId : "";
         const calls = hostMeta?.subagentCalls;
         if (calls) {
           // 读取子库前同时核对本面板实际绑定、宿主来源及本次有效父子清单；任意 ID、过期响应均不读库。
           const owner = typeof args.panelId === "string" ? panelBindings.get(args.panelId) : null;
           const bound = owner && Date.now() - owner.lastUsedAt <= PANEL_TTL_MS ? owner.binding.getState().bound : null;
           const age = Number.isFinite(calls.sampledAt) ? Date.now() - calls.sampledAt : Infinity;
-          const valid = !!sessionId && calls.hostSource === "desktop" && calls.sessionId === sessionId && bound?.hostSource === "desktop" && bound.sessionId === sessionId && age >= 0 && age < 35000 && Array.isArray(calls.rows);
+          const valid = !!sessionId && calls.hostSource === "desktop" && calls.sessionId === sessionId && bound?.hostSource === "desktop" && bound.sessionId === sessionId && age >= 0 && age < SUBAGENT_CALLS_TTL_MS && Array.isArray(calls.rows);
           let metrics = null;
           if (valid && reader.metadataOnly === true && childId && childId !== sessionId && calls.rows.some((row) => row?.id === childId)) {
             try {

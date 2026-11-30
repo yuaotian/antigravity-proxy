@@ -454,6 +454,29 @@ test("内置默认价目：未配置时 Gemini 模型有折算费用，用户同
   assert.equal(Core.DEFAULT_PRICES["gemini-4-hydrogen"].input, 1.5);
 });
 
+test("价目匹配 priceFor / costOf：括号档位与大小写归一化、档位后缀沿用基础型号、最长前缀优先、无价目为空、缺字段按零计", () => {
+  const { priceFor, costOf } = require("../../shared/summary-data.js");
+  const p = (input, cacheRead, output) => ({ input, cacheRead, output });
+  const prices = { "gemini-4": p(1, 1, 1), "gemini-4-neon": p(3, 0.15, 15), "Claude Opus 5.5": p(4, 0.2, 20) };
+  assert.deepEqual(priceFor(prices, "GEMINI-4-NEON"), p(3, 0.15, 15));
+  assert.deepEqual(priceFor(prices, "Claude Opus 5.5 (High)"), p(4, 0.2, 20));
+  assert.deepEqual(priceFor(prices, "gemini-4-neon-xhigh"), p(3, 0.15, 15));
+  assert.deepEqual(priceFor(prices, "gemini-4-carbon"), p(1, 1, 1));
+  assert.equal(priceFor(prices, "other-model"), null);
+  assert.equal(priceFor(prices, ""), null);
+  assert.equal(priceFor(null, "gemini-4-neon"), null);
+  // normPriceKey 与 priceFor 的归一化口径一致（两处各有一份实现，此处兜底）
+  for (const name of ["Gemini 4 Neon (XHigh)", "gemini-4-neon", "GEMINI 4 NEON"]) {
+    assert.equal(Core.normPriceKey(name), "gemini-4-neon");
+    assert.deepEqual(priceFor({ [name]: p(1, 2, 3) }, "gemini-4-neon"), p(1, 2, 3));
+  }
+  // costOf：全缺价目为 null；部分缺价目标记 partial；缺失的 Token 字段按 0 计
+  const row = (model, input, cache, output) => ({ model, input, cache, output });
+  assert.equal(costOf([row("x", 1e6, 0, 0)], prices), null);
+  assert.deepEqual(costOf([row("gemini-4-neon", 1e6, 1e6, 1e6), row("x", 1e6, 0, 0)], prices), { usd: 18.15, partial: true });
+  assert.deepEqual(costOf([row("gemini-4-neon", null, null, 1e6)], prices), { usd: 15, partial: false });
+});
+
 // ============================================================
 // 数据桥
 // ============================================================

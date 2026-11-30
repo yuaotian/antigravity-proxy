@@ -6,8 +6,12 @@ const path = require("path");
 const crypto = require("crypto");
 const packed = path.join(__dirname, "shared", "session-activity.js");
 const activity = require(fs.existsSync(packed) ? packed : "../shared/session-activity");
+// 子智能体直系清单的有效期（毫秒）；与 server.js、hostObservations.js、summary-core.js 的同名常量保持一致
+const SUBAGENT_CALLS_TTL_MS = 35000;
 
 // 指纹只描述随包受管文件。文件已部署不等于宿主加载、规则已注入或 Hook 已执行。
+// 再生成方法：读取文件文本，CRLF 换成 LF 并去掉末尾空白后取 SHA-256（见下方 fileState）；
+// 改动 rules/AGENTS.md、hooks.json、activity-hook.js 任意一个后，都要同步更新这里的哈希，sessionActivity.test.js 的指纹用例会校验。
 const FILES = {
   rule: ["rules/AGENTS.md", "87dfbeb743c713975056274bab39e74a2b7a217db421fc504a29503df0f6411d"],
   hook: ["hooks.json", "95fa753a3d60e2e446ffeedb1c1e3636d08a83c8a899de119c1b71957b184721"],
@@ -98,7 +102,7 @@ function createAssistantTools(opts = {}) {
     if (sid && typeof opts.getHostMeta === "function") {
       try {
         const calls = (await opts.getHostMeta(sid))?.subagentCalls, age = (opts.now || Date.now)() - calls?.sampledAt;
-        if (calls?.hostSource === "desktop" && calls.sessionId === sid && calls.partial === true && age >= 0 && age < 35000 && Array.isArray(calls.rows)) {
+        if (calls?.hostSource === "desktop" && calls.sessionId === sid && calls.partial === true && age >= 0 && age < SUBAGENT_CALLS_TTL_MS && Array.isArray(calls.rows)) {
           data.observed = true; data.count = calls.rows.length;
         }
       } catch { /* 监控来源断开不代表没有子智能体。 */ }

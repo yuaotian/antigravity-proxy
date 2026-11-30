@@ -22,6 +22,8 @@ const { decodeGenMetadataBlob, getDatabaseSync, defaultProductRoots } = require(
 const MAX_CHART_TURNS = 24;
 const MAX_SCAN_FILES = 200;
 const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
+// steps.status 状态码：2 表示执行中（沿用 5adb0c6 的判定，未见宿主文档，随宿主升级需复核）
+const STEP_STATUS_RUNNING = 2;
 
 // ============================================================
 // 轻量 Protobuf 读取（仅用于 steps.metadata 的时间戳与生成序号）
@@ -132,7 +134,7 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
       if (!Number.isSafeInteger(index) || index < 0) continue;
       const m = decodeStepMetadata(step.metadata);
       if (m.isGeneration && foreignGenerations.has(m.genIndex)) continue;
-      rows.push({ index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === 2 && m.completedMs === null });
+      rows.push({ index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === STEP_STATUS_RUNNING && m.completedMs === null });
     }
     return { rows, truncated: raw.length > limit, sampledAt: Date.now() };
   } catch { return null; }

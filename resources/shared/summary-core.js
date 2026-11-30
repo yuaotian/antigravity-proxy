@@ -56,6 +56,11 @@
 
   // 桌面客户端摘要的放置位置：顶部标题栏最右侧（默认）/ 聊天输入框里模型选择的右边 / 聊天输入框最右侧 / 右侧固定面板
   const PLACEMENTS = ["titlebar", "model", "composer", "dock"];
+  // 子智能体直系清单的有效期（毫秒）；与 server.js、hostObservations.js、activity-tools.js 的同名常量保持一致
+  const SUBAGENT_CALLS_TTL_MS = 35000;
+  // 宿主 trajectory 状态码：2 与 4 判为运行中，3 判为停止中，其余为未知（取值沿用 5adb0c6 的判定，未见宿主文档，需随宿主升级复核）
+  const TRAJECTORY_RUNNING = [2, 4];
+  const TRAJECTORY_STOPPING = 3;
 
   /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
   const TEXT = {
@@ -461,7 +466,7 @@
       if (!Object.prototype.hasOwnProperty.call(spec, "typeName") && !Object.prototype.hasOwnProperty.call(spec, "role")) continue;
       const seconds = Number((meta.createdAt || entry.createdTime)?.seconds);
       const createdMs = Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 8640000000000 ? seconds * 1000 : null;
-      const status = entry.killed ? "stopped" : (entry.status === 2 || entry.status === 4) ? "running" : entry.status === 3 ? "stopping" : "unknown";
+      const status = entry.killed ? "stopped" : TRAJECTORY_RUNNING.includes(entry.status) ? "running" : entry.status === TRAJECTORY_STOPPING ? "stopping" : "unknown";
       rows.push({ id, status, createdMs, completedMs: null, stepCount: Number.isSafeInteger(entry.stepCount) && entry.stepCount >= 0 ? entry.stepCount : null });
     }
     return { rows, partial: true };
@@ -530,7 +535,7 @@
     const match = (v, ttl) => !!id && v?.hostSource === host && v.sessionId === id && Number.isFinite(v.sampledAt) && v.sampledAt <= now && now - v.sampledAt < ttl;
     const day = 24 * 3600000;
     const a = match(activity, day) && activity.status === "observed" ? activity : null;
-    const direct = host === "desktop" && match(calls, 35000) && calls.partial === true && Array.isArray(calls.rows) ? calls.rows.length : null;
+    const direct = host === "desktop" && match(calls, SUBAGENT_CALLS_TTL_MS) && calls.partial === true && Array.isArray(calls.rows) ? calls.rows.length : null;
     const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : null;
     const recent = Array.isArray(a?.events) ? a.events.filter((e) => Number.isFinite(e?.at) && e.at <= now && now - e.at < day).slice(0, 3) : [];
     return { sampledAt: a?.sampledAt ?? null, mcp: count(a?.mcpCalls), delegates: count(a?.subagentInvocations), direct,

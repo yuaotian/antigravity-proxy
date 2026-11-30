@@ -5,6 +5,8 @@
 const FRESH_MS = 2 * 60 * 1000;
 const EXPIRE_MS = 10 * 60 * 1000;
 const MAX_SOURCES = 16;
+// 子智能体直系清单的有效期（毫秒）；与 server.js、activity-tools.js、summary-core.js 的同名常量保持一致
+const SUBAGENT_CALLS_TTL_MS = 35000;
 const SESSION_ID = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const CALL_STATUS = new Set(["running", "stopping", "stopped", "done", "unknown"]);
 
@@ -95,7 +97,7 @@ class HostObservations {
     const value = sources.values().next().value;
     const quota = !value?.groups.length || this.now() - value.quotaAt >= EXPIRE_MS ? { ...empty, status: "unavailable" }
       : { groups: value.groups, sampledAt: value.quotaAt, status: this.now() - value.quotaAt < FRESH_MS ? "live" : "stale" };
-    const calls = host === "desktop" && value?.calls && value.calls.sessionId === sessionId && this.now() - value.callsAt < 35000
+    const calls = host === "desktop" && value?.calls && value.calls.sessionId === sessionId && this.now() - value.callsAt < SUBAGENT_CALLS_TTL_MS
       ? { ...value.calls, sampledAt: value.callsAt } : null;
     return { quota, subagentCalls: calls };
   }
