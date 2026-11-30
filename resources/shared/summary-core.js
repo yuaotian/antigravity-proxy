@@ -226,6 +226,8 @@
     // 监控里常见的无 preview 后缀写法，价目与上一行相同
     "gemini-3.1-pro": GEMINI_31_PRO,
     "gemini-2.5-flash-lite": price(0.1, 0.01, 0.4),
+    // Claude Opus 5.5：来源 https://platform.claude.com/docs/en/about-claude/pricing（2026-11-30 核对）；缓存读取按官网缓存命中价（输入价的 0.05 倍），键名归一化后与监控里的 Claude Opus 5.5 (High) 一致
+    "Claude Opus 5.5": price(4, 0.2, 20),
   });
 
   /**

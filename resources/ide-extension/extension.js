@@ -37,7 +37,7 @@ const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch, compareClientDll, updateClientDll } = require("./lib/clientPatch");
-const { prepareAgyLaunch, openAgyTerminal, detectShell } = require("./lib/agyTerminal");
+const { prepareAgyLaunch, openAgyTerminal, openAgyExternal, resolveAgyCwd, detectShell } = require("./lib/agyTerminal");
 const { installPwsh } = require("./lib/pwshInstaller");
 const { readLoadStatus, decideNotice } = require("./lib/loadStatus");
 const { candidateLogDirs } = require("./lib/logTail");
@@ -753,6 +753,13 @@ function activate(context) {
   let pwshInstalling = false;
   let pwshOffered = false;
 
+  /** PowerShell 7 探测（只读，沿用 agy 终端的 shell 探测顺序）：侧栏据此把「安装 PowerShell 7」显示成「✅已安装」并禁用 */
+  const pwshSettings = () => {
+    const found = detectShell();
+    const ok = Boolean(found && found.kind === "pwsh");
+    return { pwshInstalled: ok, pwshPath: ok && found ? found.path : "" };
+  };
+
   /** 下载镜像：与插件更新共用 update.mirrors，未设置时回退默认镜像 */
   const pwshMirrors = () => {
     const m = vscode.workspace.getConfiguration(CONFIG_SECTION).get("update.mirrors");
@@ -801,6 +808,8 @@ function activate(context) {
       void vscode.window.showErrorMessage(tr("pwsh.err.failed", { error: msg }));
     } finally {
       pwshInstalling = false;
+      // 安装结束（无论成败）都重新探测一次并推给侧栏，按钮状态以磁盘上的实际结果为准
+      sidebar?.post({ type: "settings", settings: pwshSettings() });
     }
   };
 
@@ -817,17 +826,34 @@ function activate(context) {
   };
 
   // ---- 带代理的 agy 终端：代理只通过终端级环境变量生效，不写 $PROFILE、不改系统环境 ----
-  const openAgy = () => {
+  /** @param {string} [mode] "external" = 系统独立终端窗口；其它 = 插件内（IDE 集成）终端 */
+  const openAgy = (mode) => {
     const launch = prepareAgyLaunch({ proxy: getProxy() });
     if (!launch.ok) {
       void vscode.window.showWarningMessage(launch.reason === "noProxy" ? tr("agy.noProxy") : tr("agy.noAgy"));
       return;
     }
-    openAgyTerminal(vscode, launch);
+    // 起始目录：有项目时以项目为准（先当前编辑器所在的工作区文件夹，再第一个工作区文件夹）；没有项目才回退用户主目录并提示
+    const activeEditor = vscode.window.activeTextEditor;
+    const activeFolder = activeEditor ? vscode.workspace.getWorkspaceFolder(activeEditor.document.uri) : undefined;
+    const cwd = resolveAgyCwd({
+      active: activeFolder && activeFolder.uri.scheme === "file" ? activeFolder.uri.fsPath : "",
+      folders: (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === "file").map((f) => f.uri.fsPath),
+      home: require("os").homedir(),
+    });
+    if (cwd.dir) Object.assign(launch, { cwd: cwd.dir });
+    log("info", "agy 终端起始目录：" + (cwd.dir || "（沿用默认）") + "（来源：" + cwd.source + "）");
+    if (cwd.source === "home") void vscode.window.showWarningMessage(tr("agy.cwdHome", { dir: cwd.dir }));
+    if (mode === "external") {
+      // 外部终端：新开系统窗口，临时代理只注入这个窗口；失败只提示，不偷偷改用内置终端
+      void openAgyExternal(launch).then((r) => { if (!r.ok) void vscode.window.showWarningMessage(tr("agy.externalFailed", { error: r.error || "" })); });
+    } else {
+      openAgyTerminal(vscode, launch);
+    }
     // shell 为空（一个都没探测到）时终端直接运行 agy.exe
     const shellName = launch.shell ? path.basename(launch.shell.path) : "agy.exe";
     log("info", `已打开 agy 终端（${shellName}）：${launch.agyPath}（临时代理 ${launch.proxyUrl}）`);
-    void vscode.window.showInformationMessage(tr("agy.opened", { shell: shellName, proxy: launch.proxyUrl }));
+    void vscode.window.showInformationMessage(tr(mode === "external" ? "agy.openedExternal" : "agy.opened", { shell: shellName, proxy: launch.proxyUrl }));
     // 终端不是 PowerShell 7 时提示一次安装：不阻塞终端打开，选“安装”才会下载并弹出提权窗口
     if (!launch.shell || launch.shell.kind !== "pwsh") void offerPwsh(shellName).catch(() => {});
   };
@@ -838,7 +864,7 @@ function activate(context) {
     desktopMonitorAction: (/** @type {string} */ shown, /** @type {number} */ targetRevision) => desktopHub.action(shown, targetRevision),
     refreshDesktopMonitor: () => desktopHub.refresh(),
     // 侧栏“打开 agy 终端临时代理”按钮（原“翻译界面启动桌面客户端”已并入客户端默认行为）
-    openAgyTerminal: openAgy,
+    openAgyTerminal: (/** @type {string} */ mode) => openAgy(mode),
     installPwsh: runInstallPwsh,
     enableDesktopShortcuts,
     openSettings,
@@ -870,6 +896,7 @@ function activate(context) {
       statusProbeSeconds: Number(cfg.get("statusBar.probeIntervalSeconds", 60)),
       monitorPollSeconds: Number(cfg.get("monitor.pollIntervalSeconds", 5)),
       ...desktopHub.settings(),
+      ...pwshSettings(),
       announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
       languagePref: cfg.get("language", "auto"),

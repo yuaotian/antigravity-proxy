@@ -11,19 +11,21 @@ function click(hub) {
 
 function fixture(options = {}) {
   const global = new Map();
-  const calls = { installs: 0, opens: [], prompts: [], states: [] };
+  const calls = { installs: 0, repairs: 0, opens: [], closes: [], order: [], prompts: [], states: [] };
   let status = options.status || "missing";
   const ops = {
     findClientDirs: () => options.noDefault ? [] : ["DESKTOP"],
     isDesktopClientDir: p => ["DESKTOP", "CUSTOM"].includes(p),
     detectDesktopPlugin: async () => ({ status, via: status === "unconfirmed" ? "dir" : "", error: "" }),
     installDesktopPlugin: async () => {
-      calls.installs++;
+      calls.installs++; calls.order.push("install");
       status = options.after || "installed";
       return options.result || { ok: true, method: "agy", copied: [] };
     },
+    repairDesktopPlugin: async () => { calls.repairs++; calls.order.push("repair"); status = "installed"; return options.repair || { ok: true, backupDir: "BAK", replaced: ["server.js"], created: [] }; },
     inspectDesktop: async () => options.process || { state: "running", instanceKey: "window-id" },
-    reopenDesktop: async (dir, opts) => { calls.opens.push({ dir, ...opts }); return { ok: true, action: "opened" }; },
+    closeDesktop: async (dir, opts) => { calls.closes.push({ dir, ...opts }); calls.order.push("close"); return { ok: true, state: "stopped", action: "closed" }; },
+    reopenDesktop: async (dir, opts) => { calls.opens.push({ dir, ...opts }); calls.order.push("open"); return { ok: true, action: "opened" }; },
   };
   const message = async (key, ...args) => { calls.prompts.push(key); return options.respond?.(key, args); };
   const hub = createDesktopHub({
@@ -36,24 +38,27 @@ function fixture(options = {}) {
   return { hub, calls, change: value => { status = value; } };
 }
 
-test("侧栏缺插件只安装一次；确认只重启先前识别的桌面窗口", async () => {
-  const { hub, calls } = fixture({ respond: k => k === "client.hubConfirmRestart" ? "client.hubRestart" : undefined });
+test("侧栏缺插件只安装一次；客户端在运行时先确认并关闭先前识别的窗口，装完再重开", async () => {
+  const { hub, calls } = fixture({ respond: k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined });
   await hub.refresh();
   await Promise.all([click(hub), click(hub)]);
   assert.equal(calls.installs, 1);
   assert.equal(hub.settings().desktopMonitorState, "ready");
-  assert.deepEqual(calls.opens, [{ dir: "DESKTOP", allowClose: true, instanceKey: "window-id" }]);
+  assert.deepEqual(calls.closes, [{ dir: "DESKTOP", instanceKey: "window-id" }]);
+  assert.deepEqual(calls.order, ["close", "install", "open"]);
+  assert.deepEqual(calls.opens, [{ dir: "DESKTOP", allowClose: false }]);
   await click(hub);
   assert.equal(calls.opens.length, 1);
   assert.equal(calls.installs, 1);
 });
 
-test("安装后取消保持桌面运行；原先未运行则按打开处理", async () => {
+test("关闭前取消则保持桌面运行、什么都不装；原先未运行则不用关闭，装完直接打开", async () => {
   const cancel = fixture();
   await cancel.hub.refresh(); await click(cancel.hub);
-  assert.deepEqual(cancel.calls.opens, []);
-  const stopped = fixture({ process: { state: "stopped" }, respond: k => k === "client.hubConfirmOpen" ? "client.hubOpen" : undefined });
+  assert.equal(cancel.calls.installs, 0); assert.deepEqual(cancel.calls.closes, []); assert.deepEqual(cancel.calls.opens, []);
+  const stopped = fixture({ process: { state: "stopped" } });
   await stopped.hub.refresh(); await click(stopped.hub);
+  assert.equal(stopped.calls.installs, 1); assert.deepEqual(stopped.calls.closes, []);
   assert.equal(stopped.calls.opens[0].allowClose, false);
 });
 
@@ -65,17 +70,18 @@ test("点击检测只选择已有桌面目录，不安装或启用翻译", async
   assert.equal(calls.installs, 0);
 });
 
-test("安装提示和侧栏共用安装器；失败后可再检测，未确认不自动重开", async () => {
-  const { hub, calls } = fixture({ respond: k => k === "client.pluginMissing" ? "client.installPlugin" : undefined,
+test("安装提示和侧栏共用安装器；失败后可再检测，未确认不复检，只恢复先前的运行状态", async () => {
+  const { hub, calls } = fixture({ respond: k => k === "client.pluginMissing" ? "client.installPlugin" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined,
     result: { ok:false, reason:"unconfirmed", error:"PATH" }, after: "unconfirmed" });
   await hub.check(false);
   assert.equal(hub.settings().desktopMonitorState, "copied");
-  assert.equal(calls.installs, 1); assert.deepEqual(calls.opens, []);
+  assert.equal(calls.installs, 1); assert.equal(calls.closes.length, 1);
+  assert.deepEqual(calls.opens, [{ dir: "DESKTOP", allowClose: false }]); assert.ok(!calls.prompts.includes("client.hubVerified"));
   assert.ok(calls.prompts.includes("client.hubCopied\nPATH"));
 });
 
 test("CLI 未确认且目录缺失时不自动提示；按明确的安装按钮才尝试官方安装", async () => {
-  const { hub, calls } = fixture({ status:"listUnknownMissing" });
+  const { hub, calls } = fixture({ status:"listUnknownMissing", respond: k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined });
   await hub.check();
   assert.equal(hub.settings().desktopMonitorState, "missingUnverified");
   assert.equal(calls.prompts.length, 0);
@@ -93,10 +99,41 @@ test("按钮呈现后环境改变，不将打开误作安装；无窗口身份�
 });
 
 test("后台已更新而页面尚未重绘，旧状态和错目标代次均只刷新不安装", async () => {
-  const { hub, calls, change } = fixture({ status:"installed" });
+  const { hub, calls, change } = fixture({ status:"installed", respond: k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined });
   await hub.refresh(); const old = hub.settings(); change("missing"); await hub.refresh();
   await hub.action(old.desktopMonitorState, old.desktopMonitorRevision);
   await hub.action("missing", old.desktopMonitorRevision + 1);
   await hub.action(); assert.equal(calls.installs, 0);
   await click(hub); assert.equal(calls.installs, 1);
+});
+
+test("安装并重开后自动复检：插件已启用且客户端进程在运行才报告已确认，否则给出具体状态", async () => {
+  const ok = fixture({ respond: k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined });
+  await ok.hub.refresh(); await click(ok.hub);
+  assert.ok(ok.calls.prompts.includes("client.hubVerified"));
+  const bad = fixture({ process: { state: "stopped" } });
+  await bad.hub.refresh(); await click(bad.hub);
+  assert.ok(bad.calls.prompts.includes("client.hubVerifyFailed"));
+  assert.ok(!bad.calls.prompts.includes("client.hubVerified"));
+});
+
+test("冲突自动修复：客户端在运行先确认并关闭，修复后重开并复检；取消则什么都不动", async () => {
+  const yes = k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined;
+  const ok = fixture({ status: "conflict", respond: yes });
+  await ok.hub.refresh();
+  assert.equal(ok.hub.settings().desktopMonitorState, "conflict");
+  await click(ok.hub);
+  assert.deepEqual(ok.calls.order, ["close", "repair", "open"]);
+  assert.ok(ok.calls.prompts.includes("client.hubConflictFixed")); assert.ok(ok.calls.prompts.includes("client.hubVerified"));
+  const no = fixture({ status: "conflict" });
+  await no.hub.refresh(); await click(no.hub);
+  assert.equal(no.calls.repairs, 0); assert.deepEqual(no.calls.closes, []); assert.deepEqual(no.calls.opens, []);
+});
+
+test("冲突修复失败：给出日志，先前在运行的客户端被恢复运行，不做复检", async () => {
+  const bad = fixture({ status: "conflict", repair: { ok: false, reason: "io", error: "LOG-BODY" }, respond: k => k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined });
+  await bad.hub.refresh(); await click(bad.hub);
+  assert.ok(bad.calls.prompts.some(p => p.startsWith("client.hubConflictFailed")));
+  assert.deepEqual(bad.calls.opens, [{ dir: "DESKTOP", allowClose: false }]);
+  assert.ok(!bad.calls.prompts.includes("client.hubVerified"));
 });

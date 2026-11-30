@@ -153,7 +153,7 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   assert.equal(view.find("#i18n-launch-btn"), null);
   assert.equal(agy.disabled, false);
   assert.equal(agy.textContent, "agy.openTemp");
-  for (const [state, key] of Object.entries({ checking: "Detect", missing: "Install", missingUnverified: "Install", incomplete: "Repair", partialUnverified: "Repair", disabled: "Inspect", ready: "Open", copied: "Inspect", conflict: "Inspect", unknown: "Inspect" })) {
+  for (const [state, key] of Object.entries({ checking: "Detect", missing: "Install", missingUnverified: "Install", incomplete: "Repair", partialUnverified: "Repair", disabled: "Inspect", ready: "Open", copied: "Inspect", conflict: "Fix", unknown: "Inspect" })) {
     view.send({ type: "settings", settings: { desktopMonitorState: state, desktopClientInstalled: true, desktopMonitorRevision: 3 } });
     assert.equal(view.find("#desktop-monitor-btn"), main);
     assert.equal(main.textContent, "client.hub" + key);
@@ -168,4 +168,11 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   assert.equal(pwsh.disabled, false);
   assert.equal(pwsh.textContent, "pwsh.install");
   pwsh.click(); assert.equal(view.messages.at(-1).action, "installPwsh");
+  // 宿主探测到 PowerShell 7 已安装：按钮显示「✅已安装」并禁用，再点击也不会发出安装动作
+  view.send({ type: "settings", settings: { pwshInstalled: true, pwshPath: "C:/pwsh.exe" } });
+  assert.equal(pwsh.textContent, "pwsh.installedBtn"); assert.equal(pwsh.disabled, true);
+  const sent = view.messages.length; pwsh.click(); assert.equal(view.messages.length, sent);
+  // 终端方式下拉：默认插件内终端，点击时随动作回传方式
+  assert.ok(view.find("#agy-mode-sel"));
+  agy.click(); assert.equal(view.messages.at(-1).action, "openAgyTerminal"); assert.equal(view.messages.at(-1).mode, "internal");
 });

@@ -117,6 +117,7 @@ function buildProxyEnv(proxy, baseEnv = process.env) {
  * @property {Record<string, string>} env
  * @property {string} proxyUrl   已隐藏凭据的代理地址，仅用于展示
  * @property {{ kind: "pwsh" | "powershell" | "cmd", path: string } | null} [shell]  终端 shell；为 null 时直接以 agy.exe 作为终端进程
+ * @property {string} [cwd]  终端起始目录（项目目录优先，由 resolveAgyCwd 解析）
  */
 
 /**
@@ -180,6 +181,8 @@ function openAgyTerminal(vscode, launch) {
   const spec = buildTerminalSpec(launch.shell, launch.agyPath);
   /** @type {any} */
   const options = { name: TERMINAL_NAME, shellPath: spec.shellPath, env: launch.env };
+  // 起始目录由调用方按项目目录解析后放进 launch.cwd；没传就沿用 VS Code 默认行为
+  if (launch.cwd) options.cwd = launch.cwd;
   if (spec.shellArgs) options.shellArgs = spec.shellArgs;
   const terminal = vscode.window.createTerminal(options);
   terminal.show();
@@ -187,4 +190,64 @@ function openAgyTerminal(vscode, launch) {
   return terminal;
 }
 
-module.exports = { TERMINAL_NAME, buildProxyUrl, redactProxyUrl, buildProxyEnv, detectShell, buildPathEnv, buildTerminalSpec, prepareAgyLaunch, openAgyTerminal };
+/**
+ * 外部终端：在系统独立窗口里打开 agy（与「插件内终端」并列的另一种入口）。纯函数，便于单测。
+ * - pwsh / powershell：-NoExit + -EncodedCommand（命令按 UTF-16LE 转 Base64），路径里的空格、引号都不用转义，agy 退出后窗口保留；
+ * - cmd 或没探测到 shell：直接让 start 运行 agy.exe，agy 退出后窗口随之关闭（cmd 的嵌套引号不可靠，不做包装）。
+ * 返回的是 `cmd /d /c start` 之后的参数；start 的第一个带引号参数是窗口标题。
+ * @param {{ kind: string, path: string } | null | undefined} shell
+ * @param {string} agyPath
+ * @returns {string[]}
+ */
+function buildExternalArgs(shell, agyPath, cwd) {
+  // start 的 /D 指定新窗口的起始目录，必须紧跟在窗口标题之后
+  const dirArgs = cwd ? ["/D", cwd] : [];
+  if (shell && (shell.kind === "pwsh" || shell.kind === "powershell")) {
+    const encoded = Buffer.from(`& ${psQuote(agyPath)}`, "utf16le").toString("base64");
+    return [TERMINAL_NAME, ...dirArgs, shell.path, "-NoLogo", "-NoExit", "-EncodedCommand", encoded];
+  }
+  return [TERMINAL_NAME, ...dirArgs, agyPath];
+}
+
+/**
+ * 在外部终端窗口启动 agy：环境 = 当前进程环境 + launch.env（临时代理、agy 所在 PATH），只作用于新开的窗口，不改当前进程与系统环境。
+ * start 把真正的终端交给系统后立刻返回，所以这里等的是 start 自身的退出码。
+ * @param {AgyLaunch} launch
+ * @param {{ spawnImpl?: Function, env?: NodeJS.ProcessEnv }} [deps]
+ * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
+ */
+function openAgyExternal(launch, deps = {}) {
+  const spawn = deps.spawnImpl || require("child_process").spawn;
+  const base = deps.env || process.env;
+  const comspec = envGet(base, "ComSpec") || "cmd.exe";
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(comspec, ["/d", "/c", "start", ...buildExternalArgs(launch.shell, launch.agyPath, launch.cwd)], { env: { ...base, ...launch.env }, windowsHide: true, stdio: "ignore" });
+    } catch (e) {
+      resolve({ ok: false, error: String((e && e.message) || e) });
+      return;
+    }
+    child.once("error", (e) => resolve({ ok: false, error: String((e && e.message) || e) }));
+    child.once("exit", (code) => resolve(code === 0 ? { ok: true } : { ok: false, error: `start exit code ${code}` }));
+  });
+}
+
+/**
+ * 解析 agy 终端的起始目录（纯函数，目录是否存在可注入以便单测）。
+ * 优先级：当前编辑器所在的工作区文件夹 -> 第一个工作区文件夹 -> 用户主目录。
+ * source 供调用方决定是否提示：回退到主目录时 agy 的信任提示会针对整个主目录，要让用户知道。
+ * @param {{ active?: string, folders?: string[], home?: string, isDir?: (p: string) => boolean }} [opts]
+ * @returns {{ dir: string, source: "active" | "first" | "home" | "none" }}
+ */
+function resolveAgyCwd(opts = {}) {
+  const isDir = opts.isDir || ((/** @type {string} */ p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+  const ok = (/** @type {any} */ p) => typeof p === "string" && p !== "" && isDir(p);
+  if (opts.active && ok(opts.active)) return { dir: opts.active, source: "active" };
+  const first = (opts.folders || []).find(ok);
+  if (first) return { dir: first, source: "first" };
+  if (opts.home && ok(opts.home)) return { dir: opts.home, source: "home" };
+  return { dir: "", source: "none" };
+}
+
+module.exports = { TERMINAL_NAME, resolveAgyCwd, buildProxyUrl, redactProxyUrl, buildProxyEnv, detectShell, buildPathEnv, buildTerminalSpec, prepareAgyLaunch, openAgyTerminal, buildExternalArgs, openAgyExternal };

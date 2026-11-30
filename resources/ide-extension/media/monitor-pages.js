@@ -21,6 +21,22 @@
     const { h, svgEl, state, post, Core, rerender } = ctx;
     const t = ctx.t;
 
+    // 模型配色：颜色只写在 monitor.css 的 .g-mc-* 类里（不用内联 style），这里只把模型名归到类名。
+    // 规则按顺序命中：Gemini 4 系按元素语义配色（氢=天蓝、氖=霓虹红、氩=辉光紫、碳=石墨灰），其余按型号族；
+    // 新增模型没命中时走 def 默认色，要给它专属颜色就在这里加一行并在 CSS 加一个类。
+    const MODEL_RULES = [
+      [/carbon/i, "carbon"], [/argon/i, "argon"], [/neon/i, "neon"], [/hydrogen/i, "hydrogen"],
+      [/claude/i, "claude"], [/flash[\s-]*lite/i, "flashlite"], [/flash/i, "flash"], [/\bpro\b/i, "pro"],
+    ];
+    /** 把「Gemini 4 Neon (XHigh)」拆成型号、思考等级与颜色类；没有括号档位时 level 为空 */
+    function modelStyle(name) {
+      const raw = String(name || "");
+      const m = raw.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+      const base = m ? m[1] : raw;
+      const hit = MODEL_RULES.find(([re]) => re.test(base));
+      return { base: base || "—", level: m ? m[2].trim() : "", cls: `g-mc-${hit ? hit[1] : "def"}` };
+    }
+
     // ---- 图标：24x24 描边图标，逐个用 svgEl 创建（不用 <use> 引用，避免不同 Webview 下的差异） ----
     const P = (d, extra) => ["path", Object.assign({ d }, extra)];
     const Ci = (cx, cy, r, extra) => ["circle", Object.assign({ cx, cy, r }, extra)];
@@ -233,15 +249,34 @@
 
       // 模型表：只列有真实来源的列（请求 / Token / 占比 / 缓存命中 / 折算费用）；区间汇总没有速度数据，不画速度列
       const body = rows.length
-        ? rows.map((r) => h("tr", {},
-            h("td", { class: "g-mono", text: r.model }),
-            h("td", { text: Core.formatCount(r.reqs) }),
-            h("td", { text: fmtTok(r.total) }),
-            h("td", { text: all > 0 ? pct((r.total / all) * 100) : "—" }),
-            h("td", { text: pct(hitRate(r.cache, r.input)) }),
-            h("td", { text: usd(r.costUsd) })))
+        ? rows.map((r) => {
+            // 型号前加固定色点，思考等级单独成小徽标：同一型号的不同等级色点相同、徽标不同，一眼可定位
+            const m = modelStyle(r.model);
+            return h("tr", {},
+              h("td", { class: "g-mono" }, h("span", { class: "g-mdl" },
+                h("span", { class: `g-mdot ${m.cls}` }), m.base,
+                m.level ? h("span", { class: "g-lv", "data-l": m.level.toLowerCase(), text: m.level }) : null)),
+              h("td", { text: Core.formatCount(r.reqs) }),
+              h("td", { text: fmtTok(r.total) }),
+              h("td", { text: all > 0 ? pct((r.total / all) * 100) : "—" }),
+              h("td", { text: pct(hitRate(r.cache, r.input)) }),
+              h("td", { text: usd(r.costUsd) }));
+          })
         : [h("tr", {}, h("td", { class: "g-empty", colspan: 6, text: t("mon.noData") }))];
+      // 占比条与图例按型号合并（同一型号的各思考等级合成一段），颜色与表格色点同源
+      const groups = new Map();
+      rows.forEach((r) => {
+        const m = modelStyle(r.model);
+        const g = groups.get(m.base) || { cls: m.cls, total: 0 };
+        g.total += r.total || 0;
+        groups.set(m.base, g);
+      });
+      const gList = Array.from(groups.entries());
+      const mixBar = gList.length ? h("div", {},
+        stackBar(gList.map(([, g]) => ({ cls: g.cls, v: g.total })), t("mon.g.modelTable")),
+        h("div", { class: "g-legend" }, gList.map(([name, g]) => h("span", {}, h("b", { class: g.cls }), `${name} ${all > 0 ? pct((g.total / all) * 100) : "—"}`)))) : null;
       const table = card("", "layers", t("mon.g.modelTable"), "",
+        mixBar,
         h("div", { class: "g-tw" }, h("table", { class: "g-t" },
           h("thead", {}, h("tr", {},
             h("th", { text: t("mon.g.thModel") }), h("th", { text: t("mon.g.thReqs") }), h("th", { text: t("mon.g.thTokens") }),
@@ -263,29 +298,97 @@
         }));
       });
       const sel = s.day !== null && days[s.day] ? `${days[s.day].date}: ${fmtMetric(s.mt, dayVal(days[s.day], s.mt))}` : t("mon.g.heatHint");
+      // 选中日详情：热力图右侧的面板，没点选时默认显示今天，不再留空；数值全部来自按天汇总，缺失显示「—」
+      const di = s.day !== null && days[s.day] ? s.day : days.length - 1;
+      const dd = days[di];
+      const dayKids = [];
+      if (dd) {
+        dayKids.push(h("div", { class: "g-day-hd", text: t("mon.g.dayTitle", { date: dd.date }) }));
+        if (!dd.has) {
+          dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayEmpty") }));
+        } else {
+          // 模型分布：同一型号的各思考等级合成一段，颜色与模型表同源
+          const dg = new Map();
+          (Array.isArray(dd.byModel) ? dd.byModel : []).forEach((r) => {
+            const m = modelStyle(r.model);
+            const g = dg.get(m.base) || { cls: m.cls, total: 0 };
+            g.total += r.total || 0;
+            dg.set(m.base, g);
+          });
+          const dl = Array.from(dg.entries());
+          const row = (label, val) => h("div", { class: "g-row" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
+          dayKids.push(
+            h("div", { class: "g-s", text: t("mon.g.dayReqs", { n: Core.formatCount(dd.reqs), e: Core.formatCount(dd.errors || 0) }) }),
+            h("div", { class: "g-v", text: fmtTok(dd.total) }),
+            stackBar([{ cls: "g-fill-in", v: dd.input }, { cls: "g-fill-cache", v: dd.cache }, { cls: "g-fill-out", v: dd.output }], t("mon.g.compTitle")),
+            row(t("mon.g.dayHit"), pct(hitRate(dd.cache, dd.input))),
+            row(t("mon.g.dayCost"), usd(dd.cost)),
+            row(t("mon.g.dayPeakCtx"), pct(dd.peakCtx)),
+            row(t("mon.g.dayTtft"), dd.avgTtft === null || dd.avgTtft === undefined ? "—" : Core.formatMs(dd.avgTtft)));
+          if (dl.length) {
+            dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayModels") }),
+              stackBar(dl.map(([, g]) => ({ cls: g.cls, v: g.total })), t("mon.g.dayModels")),
+              h("div", { class: "g-legend" }, dl.map(([name, g]) => h("span", {}, h("b", { class: g.cls }), name))));
+          }
+          if (Array.isArray(dd.hourly)) {
+            // 24 小时请求分布：每小时一根柱，高度按当天最大值归一，全用 SVG 属性
+            const hm = Math.max(1, ...dd.hourly);
+            dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayHours") }),
+              svgEl("svg", { class: "g-hr", viewBox: "0 0 96 28", role: "img", "aria-label": t("mon.g.dayHoursAria") },
+                svgEl("line", { class: "g-axis", x1: 0, y1: 27.5, x2: 96, y2: 27.5 }),
+                dd.hourly.map((c, i) => svgEl("rect", { class: "g-hr-bar", x: i * 4 + 0.5, y: (27 - (c / hm) * 25).toFixed(1), width: 3, height: ((c / hm) * 25).toFixed(1), rx: 1 }))));
+          }
+        }
+      }
       const heat = card("c8", "grid", t("mon.g.heatTitle"), t("mon.g.heatSub", { weeks: 20 }),
         seg(t("mon.g.metricAria"), MT, s.mt, (id) => act(() => { s.mt = id; s.day = null; }, `m:${id}`), "m"),
-        h("div", { class: "g-heat", role: "group", "aria-label": t("mon.g.heatAria", { weeks: 20 }) }, cells),
-        h("div", { class: "g-s", "aria-live": "polite", text: sel }));
+        h("div", { class: "g-heat-split" },
+          h("div", { class: "g-heat-main" },
+            h("div", { class: "g-heat", role: "group", "aria-label": t("mon.g.heatAria", { weeks: 20 }) }, cells),
+            h("div", { class: "g-s", "aria-live": "polite", text: sel })),
+          dayKids.length ? h("aside", { class: "g-day" }, dayKids) : null));
 
       // 近 30 天趋势：折线用 SVG path 属性；有记录但没有价目的日子（费用为 null）断开，不画成 0
+      // 新增：悬停时显示日期与数值的 tooltip
       const last = days.slice(-30);
       const tv = last.map((d) => dayVal(d, s.mt));
       const tmax = Math.max(0, ...tv.map((v) => (v === null ? 0 : v)));
       let dstr = "";
       let pen = false;
+      const trendPoints = []; // 保存点坐标供 tooltip 交互
       tv.forEach((v, i) => {
         if (v === null) { pen = false; return; }
         const x = ((i * 300) / Math.max(1, last.length - 1)).toFixed(1);
         const y = (76 - (tmax > 0 ? (v / tmax) * 66 : 0)).toFixed(1);
         dstr += `${pen ? "L" : "M"}${x} ${y} `;
+        trendPoints.push({ x: parseFloat(x), y: parseFloat(y), date: last[i].date, value: v, dayIdx: i });
         pen = true;
       });
       const mName = (MT.find((x) => x[0] === s.mt) || ["", ""])[1];
+      // 悬停提示：每个有值的日子一组 <g class="g-tp">（透明命中带 + 竖线 + 圆点 + 提示框），显示由 monitor.css 的 :hover / :focus 控制；
+      // 不用内联 style、不挂全局监听，重绘时随 DOM 重建；提示框画在 SVG 内，点在右半边时翻到点的左侧，避免被裁切
+      const step = last.length > 1 ? 300 / (last.length - 1) : 300;
+      const tips = trendPoints.map((pt) => {
+        const val = fmtMetric(s.mt, pt.value);
+        const text = `${pt.date}  ${val}`;
+        const tw = Math.round(text.length * 5.4 + 12);
+        const tx = pt.x > 150 ? pt.x - tw - 6 : pt.x + 6;
+        const ty = pt.y < 30 ? pt.y + 6 : pt.y - 22;
+        const x0 = Math.max(0, pt.x - step / 2);
+        const x1 = Math.min(300, pt.x + step / 2);
+        return svgEl("g", { class: "g-tp", tabindex: "0", role: "img", "aria-label": `${pt.date}: ${val}` },
+          svgEl("rect", { class: "g-tp-hit", x: x0.toFixed(1), y: 0, width: (x1 - x0).toFixed(1), height: 80 }),
+          svgEl("line", { class: "g-tp-guide", x1: pt.x, y1: 0, x2: pt.x, y2: 78 }),
+          svgEl("circle", { class: "g-tp-dot", cx: pt.x, cy: pt.y, r: 3 }),
+          svgEl("g", { class: "g-tp-tip" },
+            svgEl("rect", { x: tx.toFixed(1), y: ty.toFixed(1), width: tw, height: 16, rx: 4 }),
+            svgEl("text", { x: (tx + 6).toFixed(1), y: (ty + 11.5).toFixed(1) }, text)));
+      });
       const trend = card("c4", "timer", t("mon.g.trendTitle"), mName,
-        svgEl("svg", { class: "g-svg-block", viewBox: "0 0 300 80", role: "img", "aria-label": t("mon.g.trendAria", { metric: mName }) },
+        svgEl("svg", { class: "g-svg-block", viewBox: "0 0 300 80", role: "group", "aria-label": t("mon.g.trendAria", { metric: mName }) },
           svgEl("line", { class: "g-axis", x1: 0, y1: 78, x2: 300, y2: 78 }),
-          dstr ? svgEl("path", { class: "g-line-path", d: dstr.trim() }) : null));
+          dstr ? svgEl("path", { class: "g-line-path", d: dstr.trim() }) : null,
+          tips));
 
       return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, comp, priceCard, table, heat, trend));
     }

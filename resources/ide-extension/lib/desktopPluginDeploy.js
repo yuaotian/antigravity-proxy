@@ -156,7 +156,15 @@ async function detect(opts, src) {
   try {
     // 缺目录时先返回磁盘事实，无需为每次界面状态检测读取整个 VSIX 载荷。
     const dest = destDir(home);
-    disk = checked(dest, true) ? inspect(dest, src || (opts.srcDir ? inventory(opts.srcDir) : undefined)) : "missing";
+    let want = src;
+    // 目标目录已存在却读不到安装包源目录（payload/desktop-plugin 缺失）：单独成 noSource 状态，不再笼统归为「未确认」
+    if (!want && opts.srcDir && checked(dest, true)) {
+      try { want = inventory(opts.srcDir); } catch (err) {
+        if (/** @type {any} */ (err).code === "CONFLICT") throw err;
+        return { installed: false, via: "", status: fs.existsSync(opts.srcDir) ? "unconfirmed" : "noSource", error: /** @type {Error} */ (err).message };
+      }
+    }
+    disk = checked(dest, true) ? inspect(dest, want) : "missing";
   } catch (e) {
     return { installed: false, via: "", status: e.code === "CONFLICT" ? "conflict" : "unconfirmed", error: e.message };
   }
@@ -243,4 +251,94 @@ async function installDesktopPlugin(opts) {
   } catch (e) { return fail(e.code === "CONFLICT" ? "conflict" : "io", e.message); }
 }
 
-module.exports = { PLUGIN_NAME, pluginsDir, stageDir, findAgy, detectDesktopPlugin, installDesktopPlugin };
+/** 冲突自动修复的备份根目录：放在 ~/.gemini/antigravity-proxy/plugin-backup 下而不是插件目录里，避免官方 CLI 把备份当成插件扫描 */
+const backupRoot = (home = os.homedir()) => path.join(home, ".gemini", "antigravity-proxy", "plugin-backup");
+
+/** 目录树里不允许出现符号链接 / 目录联接：遇到就停，沿用 checked 的原则，不跟随链接写到别处。 @param {string} root */
+function assertNoLinks(root) {
+  for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+    const file = path.join(root, e.name);
+    if (e.isSymbolicLink()) throw conflict(file);
+    if (e.isDirectory()) assertNoLinks(file);
+  }
+}
+
+/**
+ * 冲突自动修复（只在用户点击「自动修复」后调用；installDesktopPlugin 遇冲突仍一律不动用户文件）：
+ * 1) 先把整个目标目录完整备份到 plugin-backup/<时间戳>，备份失败立刻停止，不改任何文件；
+ * 2) 用安装包内容补写缺失或不一致的文件（同目录临时文件 + rename，plugin.json 最后写）；用户额外放进去的文件不删；
+ * 3) 复核内容与清单一致后才算成功。
+ * 失败时返回可直接贴进 GitHub Issue 的日志（家目录已替换成 ~）。
+ * @param {{home?:string, srcDir:string}} opts
+ * @returns {Promise<{ok:true, backupDir:string, replaced:string[], created:string[]}|{ok:false, reason:string, error:string, backupDir:string, replaced:string[]}>}
+ */
+async function repairDesktopPlugin(opts) {
+  const home = opts.home || os.homedir();
+  const dest = destDir(home);
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + "-" + crypto.randomBytes(2).toString("hex");
+  const backupDir = path.join(backupRoot(home), stamp);
+  /** @type {string[]} */
+  const replaced = [];
+  /** @type {string[]} */
+  const created = [];
+  let src;
+  let step = "读取安装包";
+  /** @param {string} reason @param {any} e */
+  const fail = (reason, e) => ({
+    ok: /** @type {false} */ (false), reason, backupDir, replaced,
+    error: [
+      "[antigravity-proxy] desktop plugin conflict repair failed",
+      `step: ${step}`, `reason: ${reason}`,
+      `error: ${e && e.code ? e.code + " " : ""}${String((e && e.message) || e)}`,
+      `dest: ${dest}`, `backup: ${backupDir}`,
+      `package version: ${src ? src.version : "?"}`,
+      `replaced before failure: ${replaced.join(", ") || "-"}`,
+      `node: ${process.version} ${process.platform} ${process.arch}`,
+    ].join("\n").split(home).join("~"),
+  });
+  try { src = inventory(opts.srcDir); } catch (e) { return fail("noSource", e); }
+  try {
+    step = "检查父目录";
+    checked(path.dirname(dest), true, true);
+    step = "检查目标";
+    let st = null;
+    try { st = fs.lstatSync(dest); } catch (e) { if (/** @type {any} */ (e).code !== "ENOENT") throw e; }
+    if (st && st.isSymbolicLink()) throw conflict(dest);
+    if (st && st.isDirectory()) assertNoLinks(dest);
+    step = "备份";
+    fs.mkdirSync(backupDir, { recursive: true });
+    if (st) fs.cpSync(dest, path.join(backupDir, PLUGIN_NAME), { recursive: true, errorOnExist: true, force: false });
+    step = "准备目录";
+    if (st && !st.isDirectory()) fs.rmSync(dest, { force: true });
+    fs.mkdirSync(dest, { recursive: true });
+    const rels = [...src.files.keys()].filter((r) => r !== "plugin.json").concat("plugin.json");
+    for (const rel of rels) {
+      const to = path.join(dest, rel);
+      const want = src.files.get(rel);
+      step = "写入 " + rel;
+      let cur = null;
+      try { cur = fs.lstatSync(to); } catch (e) { if (/** @type {any} */ (e).code !== "ENOENT") throw e; }
+      if (cur && cur.isFile() && digest(to) === want) continue;
+      // 路径上同名的目录挡路时，内容已在备份里，直接清掉
+      if (cur && !cur.isFile()) fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      const tmp = path.join(path.dirname(to), ".agp-" + crypto.randomBytes(8).toString("hex") + ".tmp");
+      fs.copyFileSync(path.join(src.root, rel), tmp, fs.constants.COPYFILE_EXCL);
+      try {
+        if (digest(tmp) !== want) throw conflict(tmp);
+        fs.renameSync(tmp, to);
+      } catch (e) {
+        try { fs.unlinkSync(tmp); } catch { /* 临时文件已不存在 */ }
+        throw e;
+      }
+      (cur ? replaced : created).push(rel);
+    }
+    step = "复核";
+    if (inspect(dest, src) !== "complete") throw conflict(dest);
+    return { ok: true, backupDir, replaced, created };
+  } catch (e) {
+    return fail(/** @type {any} */ (e) && /** @type {any} */ (e).code === "CONFLICT" ? "conflict" : "io", e);
+  }
+}
+
+module.exports = { PLUGIN_NAME, pluginsDir, stageDir, findAgy, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin };

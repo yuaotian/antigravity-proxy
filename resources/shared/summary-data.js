@@ -541,12 +541,30 @@ class SummaryData {
       const rows = groupByModel(b.turns, prices);
       const sum = rows.reduce((s, r) => ({ input: add(s.input, r.input), cache: add(s.cache, r.cache), output: add(s.output, r.output) }), { input: null, cache: null, output: null });
       const cost = costOf(rows, prices);
+      // 选中日详情所需（只用已读取的数值，不碰正文）：24 小时请求分布、上下文峰值占比、平均首字等待
+      const hourly = new Array(24).fill(0);
+      let peakCtx = null;
+      let ttftSum = 0;
+      let ttftN = 0;
+      for (const t of b.turns) {
+        if (t.tsMs !== null) hourly[new Date(t.tsMs).getHours()] += 1;
+        if (Number.isFinite(t.contextTokens) && t.contextLimit > 0) {
+          const p = (t.contextTokens / t.contextLimit) * 100;
+          if (peakCtx === null || p > peakCtx) peakCtx = p;
+        }
+        if (t.ttftMs !== null && t.ttftMs !== undefined) { ttftSum += t.ttftMs; ttftN += 1; }
+      }
       return {
         date: b.date,
         tsMs: b.tsMs,
         has: true,
         reqs: b.turns.length,
         errors: b.turns.filter((t) => t.error).length,
+        // 当天按模型的分布（与区间汇总同口径，含各模型折算费用）；空白日没有这些字段，前端按「没有记录」处理
+        byModel: rows.map((r) => ({ model: r.model, reqs: r.reqs, input: r.input, cache: r.cache, output: r.output, total: r.total, costUsd: r.costUsd })),
+        hourly,
+        peakCtx: peakCtx === null ? null : Math.round(peakCtx * 10) / 10,
+        avgTtft: ttftN > 0 ? Math.round(ttftSum / ttftN) : null,
         input: sum.input,
         cache: sum.cache,
         output: sum.output,

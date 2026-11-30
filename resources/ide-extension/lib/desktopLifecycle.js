@@ -173,7 +173,25 @@ function createDesktopLifecycle(/** @type {Runner} */ run) {
     if (open.action !== "opened" || open.state !== "running") return failure(open.state, open.reason || "startFailed");
     return { ok: true, state: "running", action: restarting ? "reopened" : "opened" };
   }
-  return { inspectDesktop, reopenDesktop, startDesktop: (/** @type {string} */ dir) => reopenDesktop(dir) };
+  /**
+   * 只关闭、不重开：安装 / 修复插件文件前用。没在运行时直接成功；运行中必须有窗口身份且与调用方确认时一致，
+   * 只请求正常关闭主窗口（最多等 10 秒），不强杀进程。
+   * @param {string} dir @param {{instanceKey?:string}} [opts] @returns {Promise<{ok:boolean,state:State,action:string,reason?:string}>}
+   */
+  async function closeDesktop(dir, opts = {}) {
+    const failure = (/** @type {State} */ state, /** @type {string} */ reason) => ({ ok: false, state, action: "failed", reason });
+    const exe = desktopExecutable(dir);
+    if (!exe) return failure("unknown", "invalidClient");
+    const probe = await run(exe, "inspect");
+    if (probe.state === "unknown" || probe.action !== "inspected") return failure("unknown", probe.reason || "probeFailed");
+    if (probe.state === "stopped") return { ok: true, state: /** @type {State} */ ("stopped"), action: "alreadyStopped" };
+    if (!probe.instanceKey) return failure("running", "noWindow");
+    if (opts.instanceKey !== undefined && opts.instanceKey !== probe.instanceKey) return failure("running", "instanceChanged");
+    const close = await run(exe, "close", probe.instanceKey);
+    if (close.state !== "stopped" || close.action !== "closed") return failure(close.state, close.reason || "closeRejected");
+    return { ok: true, state: /** @type {State} */ ("stopped"), action: "closed" };
+  }
+  return { inspectDesktop, reopenDesktop, closeDesktop, startDesktop: (/** @type {string} */ dir) => reopenDesktop(dir) };
 }
 
 module.exports = { ...createDesktopLifecycle(windowsAction), isDesktopClientDir, createDesktopLifecycle };

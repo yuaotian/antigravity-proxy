@@ -245,6 +245,30 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-meter-svg[data-t='crit'] .fill { fill: var(--g-crit); }
 .g-line-path { fill: none; stroke: var(--g-accent); stroke-width: 2.5; }
 .g-axis { stroke: var(--g-line); }
+/* 趋势折线悬停：每个有值的日子一组 .g-tp（透明命中带 + 竖线 + 圆点 + 提示框），显示完全由 :hover / :focus 控制，不依赖脚本，也没有内联样式 */
+.g-tp { outline: none; }
+.g-tp-hit { fill: transparent; pointer-events: all; }
+.g-tp-guide { stroke: var(--g-ink3); stroke-width: 1; stroke-dasharray: 2 2; }
+.g-tp-dot { fill: var(--g-card); stroke: var(--g-accent); stroke-width: 2; }
+.g-tp-tip rect { fill: var(--g-ink); }
+.g-tp-tip text { fill: var(--g-card); font: 9px var(--font-mono); }
+.g-tp-guide, .g-tp-dot, .g-tp-tip { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
+.g-tp:is(:hover, :focus) :is(.g-tp-guide, .g-tp-dot, .g-tp-tip) { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .g-tp-guide, .g-tp-dot, .g-tp-tip { transition: none; } }
+/* 模型配色：同一份色表同时给表格色点（background）、占比条与图例（fill）使用；新增模型未命中规则时走 def 默认色 */
+.g-mc-carbon { background: #8b97a8; fill: #8b97a8; }
+.g-mc-argon { background: #a78bfa; fill: #a78bfa; }
+.g-mc-neon { background: #ff5d73; fill: #ff5d73; }
+.g-mc-hydrogen { background: #38bdf8; fill: #38bdf8; }
+.g-mc-flash { background: #34d399; fill: #34d399; }
+.g-mc-flashlite { background: #a3e635; fill: #a3e635; }
+.g-mc-pro { background: #fbbf24; fill: #fbbf24; }
+.g-mc-claude { background: #d99058; fill: #d99058; }
+.g-mc-def { background: var(--g-ink3); fill: var(--g-ink3); }
+.g-mdl { display: inline-flex; align-items: center; gap: 8px; }
+.g-mdot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.g-lv { font: 10px/1 var(--font-mono); padding: 3px 7px; border-radius: 999px; border: 1px solid var(--g-line); color: var(--g-ink2); }
+.g-lv[data-l='xhigh'], .g-lv[data-l='high'] { color: var(--g-ink); border-color: var(--g-ink3); }
 .g-ring-trk { fill: none; stroke: var(--g-line); stroke-width: 6; }
 .g-ring-val { fill: none; stroke: var(--g-accent); stroke-width: 6; stroke-linecap: round; }
 .g-set { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 20px; padding: 14px 0; border-bottom: 1px solid var(--g-line); }
@@ -270,6 +294,15 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-heat-pad { width: 14px; height: 14px; }
 .g-heat-cell { background: transparent; cursor: pointer; }
 .g-heat-cell[aria-pressed="true"] { outline: 2px solid var(--g-ink); outline-offset: 1px; }
+/* 热力图右侧的选中日详情：左右分栏，窄屏时面板换到格子下方 */
+.g-heat-split { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.g-heat-main { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.g-day { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding-left: 16px; border-left: 1px solid var(--g-line); }
+.g-day-hd { font-weight: 600; color: var(--g-ink); }
+.g-day .g-v { font-size: 22px; }
+.g-hr { display: block; width: 100%; height: 36px; }
+.g-hr-bar { fill: var(--g-accent); }
+@media (max-width: 980px) { .g-day { flex-basis: 100%; padding-left: 0; border-left: 0; border-top: 1px solid var(--g-line); padding-top: 12px; } }
 .g-ring { flex: none; }
 .g-ring-txt { fill: var(--g-ink); font-size: 14px; font-weight: 700; }
 .g-rail { bottom: 12px; overflow: auto; z-index: 20; }

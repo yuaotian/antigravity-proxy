@@ -188,6 +188,8 @@ class ProxySidebarProvider {
         // 仅监控卡传递显示状态和目标代次，不接受 Webview 提供的客户端路径或命令参数。
         if (name === "desktopMonitorAction") await fn(typeof msg.shown === "string" ? msg.shown : undefined,
           Number.isSafeInteger(msg.targetRevision) ? msg.targetRevision : undefined);
+        // 打开 agy 终端：方式只认 external / internal 两个值，不接受 Webview 传入的其它参数
+        else if (name === "openAgyTerminal") await fn(msg.mode === "external" ? "external" : "internal");
         else await fn();
       } catch (e) {
         this.toast("error", /** @type {Error} */ (e).message || String(e));

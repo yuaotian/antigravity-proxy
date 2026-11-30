@@ -156,7 +156,7 @@
     missingUnverified: ["client.hubListUnavailable", "client.hubInstall"],
     partialUnverified: ["client.hubPartialUnverified", "client.hubRepair"],
     disabled: ["client.hubDisabled", "client.hubInspect"], ready: ["client.hubReady", "client.hubOpen"],
-    copied: ["client.hubCopied", "client.hubInspect"], conflict: ["client.hubConflict", "client.hubInspect"],
+    copied: ["client.hubCopied", "client.hubInspect"], conflict: ["client.hubConflict", "client.hubFix"], noSource: ["client.hubNoSource", "client.hubInspect"],
     unknown: ["client.hubUnknown", "client.hubInspect"],
   };
 
@@ -170,6 +170,14 @@
     refs["desktop-monitor-label"].textContent = T(labelKey);
     primary.title = T(labelKey);
     primary.disabled = status === "checking";
+    // PowerShell 7：宿主探测到已安装时显示「✅已安装」并禁用安装动作；探测结果随设置推送，语言切换重建骨架后也会重新应用
+    const pwshBtn = /** @type {HTMLButtonElement} */ (refs["pwsh-install-btn"]);
+    if (pwshBtn && refs["pwsh-label"]) {
+      const done = Boolean(state.settings.pwshInstalled);
+      refs["pwsh-label"].textContent = T(done ? "pwsh.installedBtn" : "pwsh.install");
+      pwshBtn.disabled = done;
+      pwshBtn.title = done ? T("pwsh.present", { path: state.settings.pwshPath || "" }) : T("pwsh.install");
+    }
   }
 
   function buildSkeleton() {
@@ -203,20 +211,32 @@
       // 回传本次点击看到的状态；旧按钮不能在异步刷新期间变成对另一操作的同意。
       on: { click: () => post({ type: "action", action: "desktopMonitorAction", shown: state.settings.desktopMonitorState, targetRevision: state.settings.desktopMonitorRevision }) },
     }, icon("pulse"), hubLabel);
-    // 原“翻译界面启动桌面客户端”已并入默认行为（客户端打开即按界面语言自动翻译），此处入口改为带临时代理的 agy 终端
+    // 原「翻译界面启动桌面客户端」已并入默认行为（客户端打开即按界面语言自动翻译），此处入口改为带临时代理的 agy 终端
+    // agy 终端入口：主按钮 + 右侧下拉（插件内终端 / 外部终端）。下拉选择只记在本页状态里，点击时随动作回传，宿主按白名单取值
+    const agyMode = () => (state.settings.agyTerminalMode === "external" ? "external" : "internal");
     const agyTermBtn = h("button", {
       class: "act desktop-translation-btn", id: "agy-term-btn", title: T("agy.openTemp"),
-      on: { click: () => post({ type: "action", action: "openAgyTerminal" }) },
+      on: { click: () => post({ type: "action", action: "openAgyTerminal", mode: agyMode() }) },
     }, icon("terminal"), h("span", { text: T("agy.openTemp") }));
-    // PowerShell 7 安装入口：agy 终端优先使用 pwsh，缺失时可在此主动安装；点击只回传动作名，下载与提权都在宿主侧执行
+    const agyModeSel = /** @type {HTMLSelectElement} */ (h("select", {
+      class: "agy-mode-sel", id: "agy-mode-sel", title: T("agy.modeTitle"), "aria-label": T("agy.modeTitle"),
+      on: { change: (e) => { state.settings.agyTerminalMode = e.target.value === "external" ? "external" : "internal"; } },
+    }, ...["internal", "external"].map((m) => h("option", { value: m, text: T(m === "external" ? "agy.modeExternal" : "agy.modeInternal") }))));
+    agyModeSel.value = agyMode();
+    // PowerShell 7 安装入口：agy 终端优先使用 pwsh，缺失时可在此主动安装；点击只回传动作名，下载与提权都在宿主侧执行。
+    // 已安装时的「✅已安装」状态由 applyDesktopSettings 按宿主推送的 pwshInstalled 刷新
+    const pwshLabel = h("span", { text: T("pwsh.install") });
     const pwshBtn = h("button", {
       class: "act desktop-translation-btn", id: "pwsh-install-btn", title: T("pwsh.install"),
-      on: { click: () => post({ type: "action", action: "installPwsh" }) },
-    }, icon("cloud-download"), h("span", { text: T("pwsh.install") }));
-    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn, agyTermBtn, pwshBtn);
+      on: { click: () => { if (!state.settings.pwshInstalled) post({ type: "action", action: "installPwsh" }); } },
+    }, icon("cloud-download"), pwshLabel);
+    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn,
+      h("div", { class: "agy-term-row" }, agyTermBtn, agyModeSel), pwshBtn);
     refs["desktop-monitor-hint"] = hubHint;
     refs["desktop-monitor-label"] = hubLabel;
     refs["desktop-monitor-btn"] = hubBtn;
+    refs["pwsh-label"] = pwshLabel;
+    refs["pwsh-install-btn"] = pwshBtn;
     applyDesktopSettings();
 
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----

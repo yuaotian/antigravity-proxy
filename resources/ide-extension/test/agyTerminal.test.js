@@ -173,3 +173,56 @@ test("openAgyTerminal：有 shell 时在该 shell 里启动并发送 agy 命令�
   assert.deepEqual(calls, [{ name: TERMINAL_NAME, shellPath: "C:/w/powershell.exe", shellArgs: ["-NoLogo"], env: launch.env }]);
   assert.deepEqual(sent, [["& 'C:/x/agy.exe'", true]]);
 });
+
+test("buildExternalArgs：pwsh / powershell 走 -NoExit -EncodedCommand（UTF-16LE Base64），cmd 与没有 shell 时直接 start agy.exe", () => {
+  const A = require("../lib/agyTerminal");
+  const agy = "C:/Users/a b/agy.exe";
+  const pw = A.buildExternalArgs({ kind: "pwsh", path: "C:/PS7/pwsh.exe" }, agy);
+  assert.deepEqual(pw.slice(0, 5), [A.TERMINAL_NAME, "C:/PS7/pwsh.exe", "-NoLogo", "-NoExit", "-EncodedCommand"]);
+  assert.equal(Buffer.from(pw[5], "base64").toString("utf16le"), "& 'C:/Users/a b/agy.exe'");
+  assert.deepEqual(A.buildExternalArgs({ kind: "cmd", path: "C:/cmd.exe" }, agy), [A.TERMINAL_NAME, agy]);
+  assert.deepEqual(A.buildExternalArgs(null, agy), [A.TERMINAL_NAME, agy]);
+});
+
+test("openAgyExternal：start 退出码为 0 才算成功；环境 = 当前环境 + 终端环境变量；spawn 抛错与非 0 退出码都返回原因", async () => {
+  const A = require("../lib/agyTerminal");
+  const { EventEmitter } = require("node:events");
+  const calls = [];
+  const fake = (code) => (cmd, args, opts) => { calls.push({ cmd, args, opts }); const c = new EventEmitter(); setImmediate(() => c.emit("exit", code)); return c; };
+  const launch = { ok: true, agyPath: "C:/agy.exe", env: { HTTPS_PROXY: "socks5h://p:1" }, proxyUrl: "socks5h://p:1", shell: null };
+  const ok = await A.openAgyExternal(launch, { spawnImpl: fake(0), env: { ComSpec: "C:/Windows/System32/cmd.exe", FOO: "1" } });
+  assert.deepEqual(ok, { ok: true });
+  assert.equal(calls[0].cmd, "C:/Windows/System32/cmd.exe");
+  assert.deepEqual(calls[0].args.slice(0, 4), ["/d", "/c", "start", A.TERMINAL_NAME]);
+  assert.equal(calls[0].opts.env.HTTPS_PROXY, "socks5h://p:1"); assert.equal(calls[0].opts.env.FOO, "1");
+  assert.equal((await A.openAgyExternal(launch, { spawnImpl: fake(1), env: {} })).ok, false);
+  const thrower = () => { throw new Error("boom"); };
+  assert.deepEqual(await A.openAgyExternal(launch, { spawnImpl: thrower, env: {} }), { ok: false, error: "boom" });
+});
+
+test("resolveAgyCwd：当前编辑器所在文件夹优先，其次第一个工作区文件夹，再回退主目录；不存在的目录跳过，全都没有返回空", () => {
+  const A = require("../lib/agyTerminal");
+  const only = (/** @type {string[]} */ ...dirs) => (/** @type {string} */ p) => dirs.includes(p);
+  assert.deepEqual(A.resolveAgyCwd({ active: "D:/a", folders: ["D:/b"], home: "C:/h", isDir: only("D:/a", "D:/b", "C:/h") }), { dir: "D:/a", source: "active" });
+  assert.deepEqual(A.resolveAgyCwd({ active: "D:/gone", folders: ["D:/gone2", "D:/b"], home: "C:/h", isDir: only("D:/b", "C:/h") }), { dir: "D:/b", source: "first" });
+  assert.deepEqual(A.resolveAgyCwd({ folders: [], home: "C:/h", isDir: only("C:/h") }), { dir: "C:/h", source: "home" });
+  assert.deepEqual(A.resolveAgyCwd({ folders: [], home: "", isDir: only() }), { dir: "", source: "none" });
+});
+
+test("起始目录：插件内终端把 cwd 交给 createTerminal，外部终端用 start /D；没传 cwd 时保持原样", async () => {
+  const A = require("../lib/agyTerminal");
+  const { EventEmitter } = require("node:events");
+  const made = [];
+  const vscode = /** @type {any} */ ({ window: { createTerminal: (/** @type {any} */ o) => { made.push(o); return { show() {}, sendText() {} }; } } });
+  const base = { ok: true, agyPath: "C:/agy.exe", env: {}, proxyUrl: "p", shell: null };
+  A.openAgyTerminal(vscode, /** @type {any} */ ({ ...base, cwd: "D:/proj" }));
+  A.openAgyTerminal(vscode, /** @type {any} */ (base));
+  assert.equal(made[0].cwd, "D:/proj");
+  assert.equal("cwd" in made[1], false);
+  assert.deepEqual(A.buildExternalArgs(null, "C:/agy.exe", "D:/p q"), [A.TERMINAL_NAME, "/D", "D:/p q", "C:/agy.exe"]);
+  assert.deepEqual(A.buildExternalArgs({ kind: "pwsh", path: "C:/pwsh.exe" }, "C:/agy.exe", "D:/p").slice(0, 4), [A.TERMINAL_NAME, "/D", "D:/p", "C:/pwsh.exe"]);
+  const calls = [];
+  const fake = (/** @type {string} */ cmd, /** @type {string[]} */ args) => { calls.push(args); const c = new EventEmitter(); setImmediate(() => c.emit("exit", 0)); return c; };
+  await A.openAgyExternal(/** @type {any} */ ({ ...base, cwd: "D:/proj" }), { spawnImpl: fake, env: { ComSpec: "cmd.exe" } });
+  assert.deepEqual(calls[0].slice(0, 6), ["/d", "/c", "start", A.TERMINAL_NAME, "/D", "D:/proj"]);
+});

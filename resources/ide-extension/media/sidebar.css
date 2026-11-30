@@ -515,6 +515,13 @@ mark {
 /* 保留翻译操作，但弱于桌面监控主按钮。 */
 .act.desktop-translation-btn { width: 100%; margin-top: 4px; justify-content: center; }
 
+/* agy 终端入口：主按钮占满剩余宽度，右侧下拉（插件内终端 / 外部终端）贴边；极窄侧栏下换成上下两行 */
+.agy-term-row { display: flex; gap: 4px; margin-top: 4px; align-items: stretch; }
+.agy-term-row .act.desktop-translation-btn { flex: 1 1 auto; width: auto; min-width: 0; margin-top: 0; }
+.agy-mode-sel { flex: 0 1 auto; max-width: 46%; min-width: 0; padding: 0 4px; font: inherit; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--border)); border-radius: 4px; }
+.agy-mode-sel:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+@media (max-width: 240px) { .agy-term-row { flex-direction: column; } .agy-mode-sel { max-width: none; padding: 4px; } }
+
 .act.desktop-monitor-btn:disabled,
 .act.desktop-monitor-btn:disabled:hover,
 .act.desktop-translation-btn:disabled,

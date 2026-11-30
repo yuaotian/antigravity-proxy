@@ -276,6 +276,9 @@ test("按自然日用量：固定天数且含空白日，按本地日分桶，�
   assert.deepEqual(r.days.map((d) => d.input), [null, 1000, null, 110, 1]);
   assert.deepEqual(r.days.map((d) => d.cost), [null, 1000, null, 110, 1]);
   assert.deepEqual(r.days.map((d) => d.errors), [0, 0, 0, 0, 0]);
+  // 选中日详情字段：按模型分布与小时分布的请求数都应与当天请求数一致，空白日没有这些字段
+  assert.ok(r.days.every((d) => !d.has || (d.byModel.reduce((a, m) => a + m.reqs, 0) === d.reqs && d.hourly.length === 24 && d.hourly.reduce((a, c) => a + c, 0) === d.reqs)));
+  assert.ok(r.days.every((d) => d.has || d.byModel === undefined));
   // 回溯窗口之外的轮次（10 天前）不计入；没有时间戳的轮次计入 unknownTs 而不是静默丢弃
   assert.equal(r.unknownTs, 1);
   assert.equal(r.truncated, false);

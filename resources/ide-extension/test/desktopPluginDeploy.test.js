@@ -201,3 +201,29 @@ test("发布瞬间的并发冲突不会覆盖别人写入的文件或提前发�
   assert.equal(r.reason, "conflict"); assert.equal(fs.readFileSync(winner, "utf8"), "new user data");
   assert.equal(fs.existsSync(path.join(f.dst, "plugin.json")), false);
 });
+
+test("冲突自动修复：先完整备份再覆盖，用户额外文件保留，复核后才算成功；失败日志含步骤且隐去家目录", async (t) => {
+  const f = fixture(t);
+  f.publish();
+  f.write(f.dst, "server.js", "user content");
+  f.write(f.dst, "my-notes.txt", "keep");
+  const r = await D.repairDesktopPlugin({ home: f.home, srcDir: f.src });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.replaced, ["server.js"]);
+  assert.equal(fs.readFileSync(path.join(f.dst, "server.js"), "utf8"), "// server.js");
+  assert.equal(fs.readFileSync(path.join(f.dst, "my-notes.txt"), "utf8"), "keep");
+  assert.equal(fs.readFileSync(path.join(r.backupDir, D.PLUGIN_NAME, "server.js"), "utf8"), "user content");
+  assert.equal((await D.detectDesktopPlugin({ ...f.opts, agyPath: "" })).status, "unconfirmed");
+  const bad = await D.repairDesktopPlugin({ home: f.home, srcDir: path.join(f.root, "none") });
+  assert.equal(bad.ok, false); assert.equal(bad.reason, "noSource");
+  assert.ok(bad.error.includes("step:")); assert.ok(!bad.error.includes(f.home));
+});
+
+test("安装包缺少桌面插件载荷：目标目录存在时报 noSource，不再笼统归为未确认", async (t) => {
+  const f = fixture(t);
+  f.publish();
+  const o = { ...f.opts, agyPath: "", srcDir: path.join(f.root, "no-payload") };
+  const r = await D.detectDesktopPlugin(o);
+  assert.equal(r.status, "noSource");
+  assert.equal(r.installed, false);
+});
