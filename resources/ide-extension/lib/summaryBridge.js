@@ -248,7 +248,9 @@ class SummaryBridge {
     if (req.method === "GET" && url.pathname === "/v1/session") {
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
-      return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices, this.host), config: cfg });
+      // IDE 根下的会话库可能早已停更（同 ID 副本在桌面根持续写入），按 ide 根精确读取会读不到本会话，概览被误判为新对话；故 IDE 取各根最新副本，桌面仍精确到 desktop。
+      const scope = this.host === "desktop" ? "desktop" : undefined;
+      return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices, scope), config: cfg });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });

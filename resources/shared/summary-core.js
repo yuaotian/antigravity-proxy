@@ -66,6 +66,7 @@
   const TEXT = {
     zh: {
       switchLanguage: "切换语言", langName: "中文",
+      todayConvs: "{n} 个会话", todayHint: "新对话：显示今日所有会话的合计；开始对话或选择旧对话后，自动切换为本会话。",
       ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
       delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
       overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
@@ -95,6 +96,7 @@
     },
     en: {
       switchLanguage: "Switch language", langName: "English",
+      todayConvs: "{n} conversations", todayHint: "New chat: totals across all conversations today. Switches to this conversation once you send a message or pick an older one.",
       ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
       delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
       overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
@@ -124,6 +126,7 @@
     },
     ru: {
       switchLanguage: "Сменить язык", langName: "Русский",
+      todayConvs: "Сессий: {n}", todayHint: "Новый чат: сумма по всем сессиям за сегодня. После первого сообщения или выбора прежней сессии переключится на неё.",
       ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
       delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
       overview: "Обзор сессии", usage: "Квоты и использование", running: "Выполняется", idle: "Простаивает", noData: "Данных пока нет", newChat: "Новый чат",
@@ -484,7 +487,17 @@
     const s = ctx.session;
     const last = s && s.last;
     if (kind === "title") {
-      if (ctx.isNew) return null;
+      // 新对话没有本会话数据：只映射「今日全部会话」合计能回答的字段，其余单会话指标（上下文、速度等）不显示，不用 0 充数
+      if (ctx.isNew) {
+        const td = ctx.today;
+        const tt = td && td.totals ? td.totals : null;
+        switch (id) {
+          case "io": return { lab: "", val: "", in: formatTokens(tt ? tt.input : null, unit), out: formatTokens(tt ? tt.output : null, unit), aria: `${L("todayUsage")} ${L("input")} ${formatCount(tt ? tt.input : null)}, ${L("output")} ${formatCount(tt ? tt.output : null)}` };
+          case "total": return { lab: L("lab_today"), val: formatTokens(tt ? tt.total : null, unit), aria: `${L("todayUsage")} ${formatCount(tt ? tt.total : null)}` };
+          case "cost": return { lab: L("lab_todayCost"), val: formatUsd(td ? td.cost : null), aria: `${L("todayUsage")} ${L("cost")} ${formatUsd(td ? td.cost : null)}` };
+          default: return null;
+        }
+      }
       switch (id) {
         case "io": {
           const i = s && s.totals ? s.totals.input : null;

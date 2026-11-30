@@ -295,7 +295,8 @@ function groupByModel(turns, prices) {
     const c = costOf([r], prices);
     return { ...r, total: (r.input || 0) + (r.cache || 0) + (r.output || 0), costUsd: c ? c.usd : null };
   });
-  return rows.sort((a, b) => b.total - a.total);
+  // 按 Token 降序；同值时按请求数降序、再按模型名升序，保证多模型占比的顺序稳定
+  return rows.sort((a, b) => (b.total - a.total) || ((b.reqs || 0) - (a.reqs || 0)) || String(a.model).localeCompare(String(b.model)));
 }
 
 /**

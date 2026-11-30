@@ -19,7 +19,8 @@
   // 版本 4：已有宿主采样可以向监控面板发布不含正文的快照。
   // 更新旧实例，避免已打开的桌面窗格继续向 IDE 数据桥发送配置。
   // 版本 6：弹层头部新增语言切换（中 / 英 / 俄循环，仅改本页面的显示语言）。
-  const VERSION = "6";
+  // 版本 7：新对话显示「今日」概览、弹层最高 630px、模型占比区独立滚动。
+  const VERSION = "7";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -42,6 +43,8 @@
   // ============================================================
 
   const TITLE_MIN = 84;
+  // 展开面板的最大高度（像素）；窗口更矮时仍按 innerHeight 收缩，下限 160
+  const POP_MAX_H = 630;
   const SESSION_POLL_MS = 3000;
   const TODAY_POLL_MS = 30000;
   const QUOTA_POLL_MS = 60000;
@@ -339,6 +342,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
+.agp-mlist{display:flex;flex-direction:column;gap:8px;max-height:176px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable}
+.agp-mlist:focus-visible{outline:1px solid var(--agp-accent);outline-offset:2px}
 .agp-segbtns{display:inline-flex;max-width:100%;border:1px solid var(--agp-line);border-radius:7px;overflow:hidden}
 .agp-segbtns button{appearance:none;border:0;background:transparent;color:var(--agp-fg2);font-size:11px;padding:1px 8px;cursor:pointer;white-space:nowrap}
 .agp-segbtns button+button{border-left:1px solid var(--agp-line)}
@@ -744,9 +749,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return Boolean(cached && !(cached.data && cached.data.reqs > 0));
   }
 
-  /** 会话摘要不显示的情形：New Chat，或客户端没有可用数据桥（会话数值一定取不到） */
+  /** 会话摘要不显示的情形：仅客户端没有可用数据桥。New Chat 不再隐藏，改显示「今日」全部会话的合计（见 todayBody） */
   function sessionUnavailable(pane) {
-    return paneIsNew(pane) || (state.client && state.bridges.length === 0);
+    return state.client && state.bridges.length === 0;
   }
 
   /**
@@ -1122,7 +1127,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const cached = pane.id ? state.sessions.get(pane.id) : null;
       const s = cached ? cached.data : null;
       const status = !s || !s.found ? L("noData") : pane.running ? L("running") : L("idle");
-      sub = [pane.running ? h("span", { class: "agp-run", "aria-hidden": "true" }) : null, `${status} · `, h("code", { text: pane.id.slice(0, 8) })];
+      sub = paneIsNew(pane)
+        ? [`${L("today")} · ${state.today ? L("todayConvs", { n: state.today.conversations }) : "…"}`]
+        : [pane.running ? h("span", { class: "agp-run", "aria-hidden": "true" }) : null, `${status} · `, h("code", { text: pane.id.slice(0, 8) })];
     } else {
       sub = state.quotaAt ? L("hostData", { t: Core.formatClock(state.quotaAt) }) : state.quotaError ? L("quotaUnavailable") : "…";
     }
@@ -1166,7 +1173,49 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return Core.overviewActivity(state.client ? "desktop" : "ide", o.pane.id, o.activity, o.direct);
   }
 
+  /**
+   * 模型消耗占比：顺序由数据层 groupByModel 保证（Token 降序，同值按请求数、模型名）。
+   * 多模型时只有本区块出现细滚动条（.agp-mlist 限高），整个面板高度保持稳定；「额度与用量」与「今日」概览共用，口径一致。
+   */
+  function modelShare(rows, empty) {
+    const total = rows.reduce((a, r) => a + (r.total || 0), 0);
+    const items = rows.map((r) => {
+      const share = total > 0 ? ((r.total || 0) / total) * 100 : 0;
+      return h("div", { class: "agp-mrow" },
+        h("div", { class: "agp-mrow-t" }, h("span", { class: "agp-nm", text: r.model, title: r.model }),
+          h("span", { class: "agp-vl" }, h("b", { text: `${Math.round(share)}%` }), ` · ${tok(r.total)}${isNum(r.costUsd) ? ` · ${Core.formatUsd(r.costUsd)}` : ""}`)),
+        h("div", { class: "agp-mbar", role: "img", "aria-label": `${r.model} ${Math.round(share)}%` }, h("i", { style: { width: `${share.toFixed(1)}%` } })),
+        h("div", { class: "agp-mrow-s", text: `${L("input")} ${tok(r.input)} · ${L("cacheRead")} ${tok(r.cache)} · ${L("output")} ${tok(r.output)} · ${L("requests", { n: r.reqs })}` }));
+    });
+    return h("div", { class: "agp-sec" }, secH("chart", L("modelShare"), L("byToken")),
+      empty ? h("p", { class: "agp-note", text: L("noData") }) : h("div", { class: "agp-mlist", tabindex: "0", role: "group", "aria-label": L("modelShare") }, items));
+  }
+
+  /**
+   * 新对话（或本会话尚无记录）的概览：显示「今日」全部会话的合计。
+   * 开始对话 / 选择旧对话后，scan 发现 pane.id 或数据变化，popKey 随之变化，面板自动切回本会话视图。
+   * 没有单会话数据的指标（上下文、速度、逐轮、活动）不显示，不用 0 充数。
+   */
+  function todayBody() {
+    const td = state.today;
+    const tt = td && td.totals;
+    const emptyText = state.bridgeDown ? bridgeDownText() : (td ? L("noData") : L("loading"));
+    const costOk = td && isNum(td.cost);
+    const hero = h("div", { class: "agp-tiles" },
+      tile({ ic: "data", label: L("tokenTotal"), value: tt ? tok(tt.total) : "—", sub: tt ? `${L("requests", { n: td.reqs })} · ${L("todayConvs", { n: td.conversations })}` : emptyText }),
+      tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(td.cost) : "—", sub: costOk ? L(td.costPartial ? "costPartial" : "costHint") : L("noPrice") }));
+    const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(tt || null, L("composition")));
+    const rows = td && Array.isArray(td.byModel) ? td.byModel : [];
+    const models = modelShare(rows, !tt || rows.length === 0);
+    const foot = h("footer", { class: "agp-pop-f" },
+      h("span", { text: state.note || L("updatedAt", { t: td && td.sampledAt ? Core.formatClock(td.sampledAt) : "—" }) }),
+      state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
+    return { body: h("div", { class: "agp-pop-b" }, hero, h("p", { class: "agp-note", text: L("todayHint") }), comp, models), foot };
+  }
+
   function topBody(pane) {
+    // 新对话（或本会话尚无记录）：改显示「今日」全部会话的合计，开始对话 / 选择旧对话后会按新 pane.id 自动切回本会话
+    if (paneIsNew(pane)) return todayBody();
     const cached = pane.id ? state.sessions.get(pane.id) : null;
     const s = cached ? cached.data : null;
     const t = s && s.totals;
@@ -1259,16 +1308,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(data.cost) : "—", sub: costOk ? L(data.costPartial ? "costPartial" : "costHint") : L("noPrice") })),
       composition(empty ? null : totals, L(periodTitleKey)));
 
-    const sum = rows.reduce((a, r) => a + (r.total || 0), 0);
-    const models = h("div", { class: "agp-sec" }, secH("chart", L("modelShare"), L("byToken")),
-      empty ? h("p", { class: "agp-note", text: L("noData") }) : rows.map((r) => {
-        const share = sum > 0 ? ((r.total || 0) / sum) * 100 : 0;
-        return h("div", { class: "agp-mrow" },
-          h("div", { class: "agp-mrow-t" }, h("span", { class: "agp-nm", text: r.model, title: r.model }),
-            h("span", { class: "agp-vl" }, h("b", { text: `${Math.round(share)}%` }), ` · ${tok(r.total)}${isNum(r.costUsd) ? ` · ${Core.formatUsd(r.costUsd)}` : ""}`)),
-          h("div", { class: "agp-mbar", role: "img", "aria-label": `${r.model} ${Math.round(share)}%` }, h("i", { style: { width: `${share.toFixed(1)}%` } })),
-          h("div", { class: "agp-mrow-s", text: `${L("input")} ${tok(r.input)} · ${L("cacheRead")} ${tok(r.cache)} · ${L("output")} ${tok(r.output)} · ${L("requests", { n: r.reqs })}` }));
-      }));
+    const models = modelShare(rows, empty);
 
     const last = sess && sess.last;
     const avg = sess && sess.avg;
@@ -1334,7 +1374,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (popEl) { popEl.remove(); popEl = null; }
     // period 为空表示自动：新会话看今天，已有对话记录的会话看本会话；点过区间按钮后按所选
     state.open = { kind, pane, editing: false, period: "", key: "" };
-    if (kind === "title") void loadActivity();
+    if (kind === "title") {
+      void loadActivity();
+      // 新对话的概览显示今日合计，打开时顺带刷新一次（平时 30 秒轮询）
+      loadToday().then(renderAll);
+    }
     state.note = "";
     state.dockClosed = false;
     if (kind === "usage") {
@@ -1467,14 +1511,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const top = pane.bar.getBoundingClientRect().bottom - 2;
       popEl.style.top = `${top}px`;
       popEl.style.bottom = "";
-      popEl.style.maxHeight = `${Math.max(160, Math.min(560, innerHeight - top - 12))}px`;
+      popEl.style.maxHeight = `${Math.max(160, Math.min(POP_MAX_H, innerHeight - top - 12))}px`;
     } else {
       popEl.style.height = "";
       const anchor = (pane.footer && pane.footer.closest('[data-testid="agent-input-box"]')) || pane.footer;
       const top = anchor ? anchor.getBoundingClientRect().top : innerHeight;
       popEl.style.top = "";
       popEl.style.bottom = `${Math.max(8, innerHeight - top + 6)}px`;
-      popEl.style.maxHeight = `${Math.max(160, Math.min(560, top - 14))}px`;
+      popEl.style.maxHeight = `${Math.max(160, Math.min(POP_MAX_H, top - 14))}px`;
     }
   }
 

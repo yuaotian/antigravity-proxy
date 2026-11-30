@@ -121,7 +121,13 @@ test("摘要取值：New Chat 不出会话字段；上下文按上限给出百�
   const ctx = Core.fieldValue("title", "ctx", base);
   assert.equal(ctx.val, "88%");
   assert.equal(ctx.tone, "error");
-  assert.equal(Core.fieldValue("title", "io", { ...base, isNew: true }), null);
+  // 新对话：标题摘要改显示「今日」全部会话的合计；只映射 io / total / cost，上下文等单会话指标不显示
+  const nt = { ...base, isNew: true, today: { totals: { input: 1000, output: 500, total: 1500 }, cost: 0.5 } };
+  assert.equal(Core.fieldValue("title", "io", nt).in, Core.formatTokens(1000, "cn"));
+  assert.equal(Core.fieldValue("title", "total", nt).val, Core.formatTokens(1500, "cn"));
+  assert.equal(Core.fieldValue("title", "cost", nt).val, Core.formatUsd(0.5));
+  assert.equal(Core.fieldValue("title", "ctx", nt), null);
+  assert.equal(Core.fieldValue("title", "tps", nt), null);
   assert.equal(Core.fieldValue("usage", "tps", { ...base, isNew: true }), null);
   // 额度未取到时显示 —，不会误报 0%
   assert.equal(Core.fieldValue("usage", "q5", base).val, "—");
@@ -477,6 +483,17 @@ test("价目匹配 priceFor / costOf：括号档位与大小写归一化、档�
   assert.deepEqual(costOf([row("gemini-4-neon", null, null, 1e6)], prices), { usd: 15, partial: false });
 });
 
+test("模型占比排序 groupByModel：Token 降序，同值按请求数降序，再按模型名升序，顺序稳定", () => {
+  const { groupByModel } = require("../../shared/summary-data.js");
+  const turn = (model, input) => ({ model, input, cache: 0, output: 0 });
+  const rows = groupByModel([turn("c", 100), turn("a", 100), turn("b", 50), turn("b", 50), turn("d", 500)], {});
+  assert.deepEqual(rows.map((r) => r.model), ["d", "b", "a", "c"]);
+  assert.equal(rows[1].reqs, 2);
+  // 输入顺序不同，结果一致
+  const again = groupByModel([turn("d", 500), turn("b", 50), turn("a", 100), turn("b", 50), turn("c", 100)], {});
+  assert.deepEqual(again.map((r) => r.model), ["d", "b", "a", "c"]);
+});
+
 // ============================================================
 // 数据桥
 // ============================================================
@@ -498,8 +515,9 @@ test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-bridge-"));
   const patches = [];
   const actions = [];
+  const scopes = [];
   const bridge = new SummaryBridge({
-    data: { session: (id) => ({ id, found: false }), today: () => ({ reqs: 0 }), periods: () => ({ periods: {}, unknownTs: 0 }) },
+    data: { session: (id, _prices, scope) => { scopes.push(scope); return { id, found: false }; }, today: () => ({ reqs: 0 }), periods: () => ({ periods: {}, unknownTs: 0 }) },
     getConfig: () => ({ style: "a", prices: {} }),
     updateConfig: async (p) => { patches.push(p); },
     onAction: async (a) => { actions.push(a); return { handled: a.type !== "openSettings" }; },
@@ -527,6 +545,8 @@ test("数据桥：校验 Host / Origin / 令牌，登记文件只给当前用户
     const s = await request(port, { path: "/v1/session?id=0a1b2c3d-1111", headers: ok });
     assert.equal(s.status, 200);
     assert.equal(s.json.session.id, "0a1b2c3d-1111");
+    // IDE 桥不限定宿主根（取各根最新副本），避免 IDE 根库停更时本会话被误判为新对话
+    assert.deepEqual(scopes, [undefined]);
 
     // 区间用量接口：同样需要令牌，返回 data.periods() 的结果
     assert.equal((await request(port, { path: "/v1/periods", headers: { host, origin } })).status, 401);
@@ -654,7 +674,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "6", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "7", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -665,7 +685,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "6", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "7", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
