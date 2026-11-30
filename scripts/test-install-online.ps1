@@ -393,9 +393,10 @@ foreach ($fn in @('Invoke-OnlineInstall', 'Invoke-ExtensionOnlyInstall')) {
     Assert-True -Name ("{0} 调用 Initialize-GitHubToken" -f $fn) -Condition ($body -match 'Initialize-GitHubToken')
 }
 
-# 端到端：构造真实请求，确认 Authorization 实际只落到 GitHub 官方主机
+# 端到端：调用真实 New-WebRequest，确认 Authorization 只落到 GitHub 官方主机且 API 请求带 Accept
 $script:Token = 'probe-token-123'
 $script:SentAuth = @{}
+$script:SentAccept = @{}
 $probeUrls = @(
     'https://api.github.com/repos/a/b/releases/latest'
     'https://github.com/a/b/releases/download/v1/a.zip'
@@ -403,14 +404,19 @@ $probeUrls = @(
     'https://gh-proxy.com/https://api.github.com/repos/a/b/releases/latest'
 )
 foreach ($u in $probeUrls) {
-    $req = [Net.WebRequest]::Create($u)
-    if (Test-GitHubCredentialHost $u) { $req.Headers['Authorization'] = "Bearer $($script:Token)" }
-    $script:SentAuth[([Uri]$u).Host] = [string]$req.Headers['Authorization']
+    $req = New-WebRequest -Url $u -Proxy $null
+    $hostKey = ([Uri]$u).Host
+    $script:SentAuth[$hostKey] = [string]$req.Headers['Authorization']
+    $script:SentAccept[$hostKey] = [string]$req.Accept
 }
 Assert-Equal -Name "api.github.com 实际带上令牌" -Expected "Bearer probe-token-123" -Actual $script:SentAuth['api.github.com']
 Assert-Equal -Name "github.com 实际带上令牌" -Expected "Bearer probe-token-123" -Actual $script:SentAuth['github.com']
 Assert-Equal -Name "wget.la 镜像实际未带令牌" -Expected "" -Actual $script:SentAuth['wget.la']
 Assert-Equal -Name "gh-proxy.com 镜像实际未带令牌" -Expected "" -Actual $script:SentAuth['gh-proxy.com']
+Assert-Equal -Name "api.github.com 设置 Accept 头" -Expected "application/vnd.github+json" -Actual $script:SentAccept['api.github.com']
+Assert-Equal -Name "github.com 不设 API Accept 头" -Expected "" -Actual $script:SentAccept['github.com']
+Assert-Equal -Name "wget.la 镜像不设 API Accept 头" -Expected "" -Actual $script:SentAccept['wget.la']
+Assert-Equal -Name "gh-proxy.com 镜像不设 API Accept 头" -Expected "" -Actual $script:SentAccept['gh-proxy.com']
 $script:Token = ''
 
 # ---------------------------------------------------------------------------

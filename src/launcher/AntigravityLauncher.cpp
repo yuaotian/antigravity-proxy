@@ -226,7 +226,20 @@ std::wstring FindAppExe(const std::wstring& dir) {
     return L"";
 }
 
-std::wstring FindAppInRegistry(HKEY hRootKey, const wchar_t* subKey) {
+bool ContainsInsensitive(const wchar_t* haystack, const wchar_t* needle) {
+    if (!haystack || !needle) return false;
+    auto lowerAscii = [](wchar_t c) -> wchar_t {
+        return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c + 32) : c;
+    };
+    std::wstring h(haystack);
+    std::wstring n(needle);
+    for (wchar_t& c : h) c = lowerAscii(c);
+    for (wchar_t& c : n) c = lowerAscii(c);
+    return h.find(n) != std::wstring::npos;
+}
+
+template <typename Matcher>
+std::wstring FindUninstallLocationInRegistry(HKEY hRootKey, const wchar_t* subKey, Matcher&& matchDir) {
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(hRootKey, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return L"";
@@ -242,21 +255,19 @@ std::wstring FindAppInRegistry(HKEY hRootKey, const wchar_t* subKey) {
         if (RegOpenKeyExW(hKey, keyName, 0, KEY_READ, &hItem) == ERROR_SUCCESS) {
             wchar_t displayName[256] = {0};
             DWORD size = sizeof(displayName);
-            RegQueryValueExW(hItem, L"DisplayName", nullptr, nullptr, reinterpret_cast<LPBYTE>(displayName), &size);
-
-            if (wcsstr(displayName, L"Antigravity") != nullptr) {
+            if (RegQueryValueExW(hItem, L"DisplayName", nullptr, nullptr, reinterpret_cast<LPBYTE>(displayName), &size) == ERROR_SUCCESS &&
+                ContainsInsensitive(displayName, L"Antigravity")) {
                 wchar_t installLoc[MAX_PATH] = {0};
                 DWORD locSize = sizeof(installLoc);
                 if (RegQueryValueExW(hItem, L"InstallLocation", nullptr, nullptr, reinterpret_cast<LPBYTE>(installLoc), &locSize) == ERROR_SUCCESS) {
                     std::wstring candidate = Trim(installLoc);
-                    if (!candidate.empty() && !FindAppExe(candidate).empty()) {
-                        result = candidate;
-                        RegCloseKey(hItem);
-                        break;
+                    if (!candidate.empty()) {
+                        result = matchDir(candidate);
                     }
                 }
             }
             RegCloseKey(hItem);
+            if (!result.empty()) break;
         }
         keyNameLen = 256;
     }
@@ -265,64 +276,36 @@ std::wstring FindAppInRegistry(HKEY hRootKey, const wchar_t* subKey) {
     return result;
 }
 
+std::wstring FindAppInRegistry(HKEY hRootKey, const wchar_t* subKey) {
+    return FindUninstallLocationInRegistry(hRootKey, subKey, [](const std::wstring& candidate) -> std::wstring {
+        return !FindAppExe(candidate).empty() ? candidate : L"";
+    });
+}
+
 // 在卸载项里找 agy.exe 所在目录。WinGet 安装的 CLI 落在 Packages\<hash>\ 下，
 // 该目录已记录在 InstallLocation，但上面的 FindAppInRegistry 只认
 // Antigravity.exe / Antigravity IDE.exe，匹配不到，需要单独查 agy.exe。
 std::wstring FindCliInRegistry(HKEY hRootKey, const wchar_t* subKey) {
-    HKEY hKey = nullptr;
-    if (RegOpenKeyExW(hRootKey, subKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return L"";
-    }
-
-    wchar_t keyName[256];
-    DWORD index = 0;
-    DWORD keyNameLen = 256;
-    std::wstring result;
-
-    while (RegEnumKeyExW(hKey, index++, keyName, &keyNameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
-        HKEY hItem = nullptr;
-        if (RegOpenKeyExW(hKey, keyName, 0, KEY_READ, &hItem) == ERROR_SUCCESS) {
-            wchar_t displayName[256] = {0};
-            DWORD size = sizeof(displayName);
-            RegQueryValueExW(hItem, L"DisplayName", nullptr, nullptr, reinterpret_cast<LPBYTE>(displayName), &size);
-
-            if (wcsstr(displayName, L"Antigravity") != nullptr) {
-                wchar_t installLoc[MAX_PATH] = {0};
-                DWORD locSize = sizeof(installLoc);
-                if (RegQueryValueExW(hItem, L"InstallLocation", nullptr, nullptr, reinterpret_cast<LPBYTE>(installLoc), &locSize) == ERROR_SUCCESS) {
-                    std::wstring candidate = Trim(installLoc);
-                    // 有的安装器把 agy.exe 放在 InstallLocation 的一级子目录里
-                    std::vector<std::wstring> dirs = { candidate };
-                    if (!candidate.empty()) {
-                        WIN32_FIND_DATAW fd{};
-                        HANDLE hFind = FindFirstFileW(JoinPath(candidate, L"*").c_str(), &fd);
-                        if (hFind != INVALID_HANDLE_VALUE) {
-                            do {
-                                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') {
-                                    dirs.push_back(JoinPath(candidate, fd.cFileName));
-                                }
-                            } while (FindNextFileW(hFind, &fd));
-                            FindClose(hFind);
-                        }
-                    }
-                    for (const auto& dir : dirs) {
-                        if (dir.empty()) continue;
-                        if (FileExists(JoinPath(dir, L"agy.exe"))) {
-                            result = dir;
-                            RegCloseKey(hItem);
-                            break;
-                        }
-                    }
-                    if (!result.empty()) break;
+    return FindUninstallLocationInRegistry(hRootKey, subKey, [](const std::wstring& candidate) -> std::wstring {
+        // 有的安装器把 agy.exe 放在 InstallLocation 的一级子目录里
+        std::vector<std::wstring> dirs = { candidate };
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = FindFirstFileW(JoinPath(candidate, L"*").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') {
+                    dirs.push_back(JoinPath(candidate, fd.cFileName));
                 }
-            }
-            RegCloseKey(hItem);
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
         }
-        keyNameLen = 256;
-    }
-
-    RegCloseKey(hKey);
-    return result;
+        for (const auto& dir : dirs) {
+            if (!dir.empty() && FileExists(JoinPath(dir, L"agy.exe"))) {
+                return dir;
+            }
+        }
+        return L"";
+    });
 }
 
 // 按 HKCU → HKLM → WOW6432Node 的顺序找 agy.exe 所在目录

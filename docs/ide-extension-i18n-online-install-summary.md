@@ -11,7 +11,7 @@
 | 3 | 检测插件未安装时提示，用 VS Code 机制安装 | DLL 在 IDE 主进程检测并询问，调用 `antigravity-ide.cmd --install-extension`；实测无需重启 |
 | 4 | 首次打开未设置代理时自动跳转并扫描本机代理 | 首次引导：可用只通知；不可用则打开面板扫描，单个自动填入、多个选择、无结果呼吸描边提示手动填写 |
 | 5 | 启动器支持 Antigravity IDE | `AntigravityLauncher.cpp` / `install-windows.ps1` 识别 `Antigravity IDE.exe` |
-| 6 | Windows 在线安装脚本（直连优先） | `scripts/install-online.ps1`：脚本地址直连 GitHub 优先、失败回退 wget.la 镜像；检测三种产品，镜像下载 + 校验（不阻断）+ doctor 部署 |
+| 6 | Windows 在线安装脚本（直连优先） | `scripts/install-online.ps1`：脚本地址直连 GitHub 优先、失败依次回退 gh-proxy.com 与 wget.la 镜像；检测三种产品，镜像下载 + 校验（不阻断）+ doctor 部署 |
 | 7 | 精简 README | 三语 README 1314 → 245 行，技术细节迁入 `docs/` |
 
 ## 2. 改动清单

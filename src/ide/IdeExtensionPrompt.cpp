@@ -9,7 +9,7 @@
 //   实测运行中的 IDE 会自动加载新安装的插件，无需重启；插件随即接管首次引导（检测/扫描代理）；
 // - 只装了 DLL（同目录无 VSIX）：点击通知后弹确认框展示将执行的完整命令，用户同意后在可见的 PowerShell 窗口中运行
 //   在线安装脚本 install-online.ps1 -ExtensionOnly（只装插件，不动 DLL 与配置；系统自带的 Windows PowerShell 5.1 即可）。
-//   脚本地址直连 GitHub 优先、失败回退 wget.la 镜像（见 IdeExtensionLogic.hpp 的 OnlineScriptUrls），
+//   脚本地址直连 GitHub 优先、失败依次回退 gh-proxy.com 与 wget.la 镜像（见 IdeExtensionLogic.hpp 的 OnlineScriptUrls），
 //   避免默认就把第三方镜像当作信任起点。
 //   下载优先级：config.json 中的代理（可连时注入本 DLL）→ 镜像 → 直连；代理不可连时脚本自行尝试本机代理 → 镜像 → 直连。
 

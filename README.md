@@ -135,7 +135,7 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 
 ```powershell
 # 直接传参，或预先设置环境变量 GITHUB_TOKEN / GH_TOKEN
-... install-online.ps1'))) -GitHubToken ghp_xxx
+... Create($s)) -GitHubToken ghp_xxx
 ```
 
 令牌**只会发给 `github.com` 与 `api.github.com`**，镜像（wget.la / gh-proxy.com 等）和任何其它域名一律不带，避免把凭据交给第三方。令牌不是必需的：下载 Release 安装包本身不受该限制。建议使用仅具 `public_repo`（或公开仓库只读）权限的细粒度令牌，并注意它可能出现在 PowerShell 历史记录里。

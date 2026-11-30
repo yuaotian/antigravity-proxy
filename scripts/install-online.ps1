@@ -6,7 +6,7 @@
 .DESCRIPTION
     一行命令（在 PowerShell 中粘贴执行，直连 GitHub 优先，失败依次回退 gh-proxy.com、wget.la 镜像）：
 
-      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; & ([scriptblock]::Create($s))
+      [Net.ServicePointManager]::SecurityProtocol=3072; $u=@('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'); $s=$null; foreach($x in $u){try{$t=(New-Object Net.WebClient).DownloadString($x); if($t -and $t.Contains('Invoke-OnlineInstall')){$s=$t;break}}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & ([scriptblock]::Create($s))
 
     需要传参时把参数加在末尾，例如 ... Create($s)) -Product ide -Version 2.5
 
@@ -318,7 +318,7 @@ function Initialize-WebProxy {
         if (-not [string]::IsNullOrWhiteSpace([string]$ie.AutoConfigURL)) {
             $script:WebProxy = [Net.WebRequest]::GetSystemWebProxy()
             $script:WebProxyLabel = (T "ViaProxy") -f "PAC"
-            Write-Dim ((T "ProxyUse") -f $ie.AutoConfigURL, (T "SystemProxy"))
+            Write-Dim ((T "ProxyUse") -f (Get-DisplayUrl $ie.AutoConfigURL), (T "SystemProxy"))
             return
         }
     } catch { }
@@ -370,12 +370,9 @@ function Initialize-GitHubToken {
     Write-Dim ((T "TokenUse") -f $script:TokenSource)
 }
 
-# 读取整个响应为字节数组。Proxy 为 $null 表示不走代理（镜像 / 直连），避免系统代理设置干扰。
-# 目标主机是 github.com / api.github.com 且已配置令牌时附带 Authorization（含镜像整条路线不走这里），
+# 构造 HTTP 请求：目标主机是 github.com / api.github.com 且已配置令牌时附带 Authorization，
 # 镜像与非 GitHub 地址一律不带凭据 —— 见 Test-GitHubCredentialHost。
-# 实测镜像（wget.la）偶发在传输中途断开，却不报错、按“正常结束”返回截断的内容；
-# 服务器给出 Content-Length 时核对长度，不符按传输失败处理（可重试），避免把截断包误报为“校验不一致”而直接换源
-function Get-WebBytes([string]$Url, $Proxy) {
+function New-WebRequest([string]$Url, $Proxy) {
     $req = [Net.WebRequest]::Create($Url)
     $req.Timeout = $script:RequestTimeoutMs
     $req.ReadWriteTimeout = $script:RequestTimeoutMs
@@ -386,8 +383,18 @@ function Get-WebBytes([string]$Url, $Proxy) {
             $req.Headers["Authorization"] = "Bearer $($script:Token)"
         }
         # GitHub API 建议显式声明版本；对 Release 下载无影响
-        if ([Uri]$Url.Host -eq "api.github.com") { $req.Accept = "application/vnd.github+json" }
+        if (([Uri]$Url).Host.Equals("api.github.com", [StringComparison]::OrdinalIgnoreCase)) {
+            $req.Accept = "application/vnd.github+json"
+        }
     }
+    return $req
+}
+
+# 读取整个响应为字节数组。Proxy 为 $null 表示不走代理（镜像 / 直连），避免系统代理设置干扰。
+# 实测镜像（wget.la）偶发在传输中途断开，却不报错、按“正常结束”返回截断的内容；
+# 服务器给出 Content-Length 时核对长度，不符按传输失败处理（可重试），避免把截断包误报为“校验不一致”而直接换源
+function Get-WebBytes([string]$Url, $Proxy) {
+    $req = New-WebRequest -Url $Url -Proxy $Proxy
     $resp = $req.GetResponse()
     try {
         $ms = New-Object IO.MemoryStream
@@ -583,11 +590,12 @@ function Install-ReleasePackage([string]$Tag, [string]$Variant, [string]$Arch, $
 # 产品检测
 # ---------------------------------------------------------------------------
 
+$script:Pf86 = ${env:ProgramFiles(x86)}
 $script:ProductDefs = @(
     [pscustomobject]@{ Key = "ide"; Name = "Antigravity IDE"; Exe = "Antigravity IDE.exe"; Proc = "Antigravity IDE"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE"), (Join-Path ${env:ProgramFiles(x86)} "Antigravity IDE")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity IDE" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "desktop"; Name = "Antigravity"; Exe = "Antigravity.exe"; Proc = "Antigravity"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity"), (Join-Path ${env:ProgramFiles(x86)} "Antigravity")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "cli"; Name = "Antigravity CLI"; Exe = "agy.exe"; Proc = "agy"; Variant = "cli"
         Dirs = @((Join-Path $env:LOCALAPPDATA "agy\bin"), (Join-Path $env:LOCALAPPDATA "Programs\Antigravity CLI"), (Join-Path $env:ProgramFiles "Antigravity CLI")) }
 )

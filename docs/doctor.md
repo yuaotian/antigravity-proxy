@@ -127,5 +127,5 @@ powershell -ExecutionPolicy Bypass -File .\test-install-online.ps1
 覆盖下载路线的构造与排序（代理 / 镜像 / 直连、注入代理时省略重复直连）、
 同源重试与换源、SHA256 校验与 HTML 错误页拒绝、`SHA256SUMS.txt` 反填资产名录、
 GitHub 令牌（来源优先级与「只发给 github.com / api.github.com」的凭据白名单）、
-代理地址脱敏、注册表路径规范化、软链解析、非交互降级与三语消息表一致性，共 68 项断言。
+代理地址脱敏、注册表路径规范化、软链解析、非交互降级与三语消息表一致性，共 72 项断言。
 `build.ps1 -RunTests` 会自动执行它。

@@ -388,14 +388,14 @@ function Find-AntigravityDir([bool]$AllowDialog = $false) {
         }
     }
 
-    $candidates = @(
+    $candidates = @(@(
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity"),
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"),
         (Join-Path $env:LOCALAPPDATA "Antigravity"),
         (Join-Path $env:ProgramFiles "Antigravity"),
         (Join-Path $env:ProgramFiles "Antigravity IDE"),
-        (Join-Path ${env:ProgramFiles(x86)} "Antigravity")
-    )
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Antigravity" })
+    ) | Where-Object { $_ })
     foreach ($dir in $candidates) {
         if ($dir -and (Get-AntigravityExePath $dir)) {
             return $dir
