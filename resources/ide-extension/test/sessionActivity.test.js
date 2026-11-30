@@ -72,10 +72,10 @@ test("MCP 归属仅接受两个精确服务名，第三方同名工具最多记�
 test("实际文件指纹与运行时 MCP 分离，个人目录缺失保持原状；检测篡改/缺件", async (t) => {
   const o = fixture(t), assistant = createAssistantTools(o);
   const inspect = async (a) => (await a.call("monitor_self_check", { action: "inspect" })).structuredContent.selfCheck;
-  assert.deepEqual(await inspect(assistant), { mcp: "reachable", config: "installed", rule: "installed", hook: "installed" });
+  assert.deepEqual(await inspect(assistant), { mcp: "reachable", config: "installed", rule: "installed", hook: "installed", bridge: "unknown" });
   fs.writeFileSync(path.join(o.home, "hooks.json"), "{}");
   const broken = await inspect(createAssistantTools({ ...o, pluginDir: o.home }));
-  assert.deepEqual(broken, { mcp: "reachable", config: "missing", rule: "missing", hook: "changed" });
+  assert.deepEqual(broken, { mcp: "reachable", config: "missing", rule: "missing", hook: "changed", bridge: "unknown" });
   assert.equal(fs.existsSync(path.join(o.home, ".gemini")), false);
   assert.deepEqual(assistant.tools.filter((x) => x._meta.ui.visibility.includes("model")).map((t) => t.name), ["ag_proxy_report_progress", "ag_proxy_get_subagents"]);
   assert.equal((await assistant.call("ag_proxy_report_progress", { phase: "other" })).isError, true);

@@ -124,7 +124,7 @@ function createDesktopMcpServer(opts = {}) {
   const home = opts.home || os.homedir();
   const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
   const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner });
-  const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id) });
+  const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
   /** 只列出本机两个宿主的安装状态，不下载文件、不安装或修复对端。 */
   const getLinkContext = opts.linkContextProvider || (() => ({
     clientDir: ClientPatch.findClientDirs()[0] || "",

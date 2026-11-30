@@ -18,7 +18,8 @@
   // 版本 2：新增桌面客户端模式（放置位置、独立字段、右侧固定面板）
   // 版本 4：已有宿主采样可以向监控面板发布不含正文的快照。
   // 更新旧实例，避免已打开的桌面窗格继续向 IDE 数据桥发送配置。
-  const VERSION = "5";
+  // 版本 6：弹层头部新增语言切换（中 / 英 / 俄循环，仅改本页面的显示语言）。
+  const VERSION = "6";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -82,6 +83,8 @@
   // 费用用宿主同款 ReceiptLong 图标（折算账单）
   ICONS.cost = "M240-100q-41.92,0-70.96-29.04T140-200V-300H260V-852.31l55.38,47.69l56.15-47.69l56.15,47.69l56.15-47.69L540-804.61l56.15-47.69l56.15,47.69l56.15-47.69l56.15,47.69L820-852.31V-200q0,41.92-29.04,70.96T720-100H240Zm480-60q17,0 28.5-11.5T760-200V-760H320v460H680v100q0,17 11.5,28.5T720-160ZM367.69-610v-60H594.61v60H367.69Zm0,120v-60H594.61v60H367.69Zm310-114.61q-14.69,0-25.04-10.35T642.31-640t10.35-25.04t25.04-10.35t25.04,10.35T713.08-640t-10.35,25.04t-25.04,10.35Zm0,120q-14.69,0-25.04-10.35T642.31-520t10.35-25.04t25.04-10.35t25.04,10.35T713.08-520t-10.35,25.04t-25.04,10.35ZM240-160H620v-80H200v40q0,17 11.5,28.5T240-160Zm-40,0q0,0 0-11.5t0-28.5v-40v80Z";
   ICONS.swap = ICONS.up;
+  // Material Symbols「language」风格的地球图标（语言切换按钮）；路径为手写近似，需在真机上目视核对形状
+  ICONS.globe = "M480-80q-82 0-155-31.5t-127.500-86Q143-252 111.500-325T80-480q0-83 31.500-155.500t86-127Q252-817 325-848.500T480-880q83 0 155.500 31.500t127 86q54.500 54.500 86 127T880-480q0 82-31.500 155t-86 127.500q-54.500 54.500-127 86T480-80Zm0-82q26-36 45-75t31-83H404q12 44 31 83t45 75Zm-104-16q-18-33-31.500-68.500T322-320H204q29 50 72.500 87t99.500 55Zm208 0q56-18 99.500-55t72.500-87H638q-9 38-22.500 73.500T584-178ZM170-400h136q-3-20-4.500-39.500T300-480q0-21 1.500-40.500T306-560H170q-5 20-7.500 39.500T160-480q0 21 2.500 40.500T170-400Zm216 0h188q3-20 4.500-39.500T580-480q0-21-1.500-40.500T574-560H386q-3 20-4.500 39.500T380-480q0 21 1.500 40.500T386-400Zm268 0h136q5-20 7.500-39.500T800-480q0-21-2.500-40.500T790-560H654q3 20 4.500 39.500T660-480q0 21-1.500 40.500T654-400Zm-16-240h118q-29-50-72.500-87T584-782q18 33 31.500 68.500T638-640Zm-234 0h152q-12-44-31-83t-45-75q-26 36-45 75t-31 83Zm-200 0h118q9-38 22.500-73.500T376-782q-56 18-99.500 55T204-640Z";
 
   const state = {
     /** @type {{ port: number, token: string, pid: number }[]} 由 setBridges 填充 */
@@ -96,6 +99,8 @@
     note: "",
     config: Core.sanitizeConfig({}),
     lang: Core.resolveLang(document.documentElement.lang || navigator.language),
+    /** 用户在面板里手动选过语言：此后配置轮询带回的语言不再覆盖（仅存内存，不写设置） */
+    langPinned: false,
     /** @type {Map<string, { data: any, at: number, seq: number }>} 会话数据按会话 ID 缓存 */
     sessions: new Map(),
     today: null,
@@ -245,6 +250,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-pop:focus{outline:none}
 .agp-pop-scroll{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin}
 .agp-pop-h{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:10px 8px 8px 12px;border-bottom:1px solid var(--agp-line)}
+.agp-ib.agp-lang{width:auto;min-width:30px;padding:0 6px;gap:3px;display:inline-flex;align-items:center;justify-content:center}
+.agp-lang-code{font-size:11px;font-weight:600;line-height:1}
 .agp-pop-ic{flex:0 0 auto;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--agp-accent) 16%,transparent);color:var(--agp-accent)}
 .agp-pop-t{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
 .agp-pop-t b{font-size:13px;font-weight:600}
@@ -570,7 +577,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     confirmedConfig = Core.sanitizeConfig(cfg);
     state.configLoaded = true;
     state.config = next;
-    if (typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
+    if (!state.langPinned && typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
   }
 
   /** 拉取某个会话的数值；结果按会话 ID 存放，迟到的旧会话结果不会显示到已切换的窗格上 */
@@ -1097,7 +1104,16 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("span", { class: "agp-qr", text: [toneText, reset].filter(Boolean).join(" · ") }));
   }
 
-  /** 面板头部：图标、标题、副标题、（底部面板）刷新、自定义、关闭 */
+  /** 语言切换：中 → 英 → 俄循环；只改本页面的显示语言，不写设置、不影响宿主语言 */
+  const LANG_ORDER = ["zh", "en", "ru"];
+  const LANG_CODE = { zh: "中", en: "EN", ru: "RU" };
+  function langButton() {
+    const label = `${L("switchLanguage")} · ${L("langName")}`;
+    return h("button", { type: "button", class: "agp-ib agp-lang", "data-act": "lang", "data-fkey": "lang", "aria-label": label, title: label },
+      icon("globe", 16), h("span", { class: "agp-lang-code", "aria-hidden": "true", text: LANG_CODE[state.lang] || "EN" }));
+  }
+
+  /** 面板头部：图标、标题、副标题、语言、（底部面板）刷新、自定义、关闭 */
   function popHead(kind, pane) {
     const isTop = kind === "title";
     const editing = Boolean(state.open && state.open.editing);
@@ -1113,6 +1129,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     return h("header", { class: "agp-pop-h" },
       h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon(isTop ? "graph" : "dashboard", 16)),
       h("div", { class: "agp-pop-t" }, h("b", { text: L(isTop ? "overview" : "usage") }), h("span", { class: "agp-pop-sub" }, sub)),
+      langButton(),
       isTop ? null : h("button", { type: "button", class: "agp-ib", "data-act": "refresh", "data-fkey": "refresh", "aria-label": L("refresh"), title: L("refresh") }, icon("refresh", 16)),
       h("button", { type: "button", class: "agp-ib", "data-act": "edit", "data-fkey": "edit", "aria-pressed": editing ? "true" : "false", "aria-label": L("customize"), title: L("customize") }, icon("tune", 16)),
       h("button", { type: "button", class: "agp-ib", "data-act": "close", "data-fkey": "close", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
@@ -1479,6 +1496,12 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     state.note = "";
     switch (act) {
       case "close": closePop(true); return;
+      case "lang": {
+        // 中 → 英 → 俄循环；钉住后配置轮询不再覆盖，面板与摘要位随即按新语言重绘
+        state.lang = LANG_ORDER[(Math.max(0, LANG_ORDER.indexOf(state.lang)) + 1) % LANG_ORDER.length];
+        state.langPinned = true;
+        break;
+      }
       case "activity":
         o.pane.activityExpanded = !o.pane.activityExpanded;
         // 仍是同一会话时可复用新鲜采样；归属改变由 scan/setBridges 清除。

@@ -60,6 +60,7 @@
   /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
   const TEXT = {
     zh: {
+      switchLanguage: "切换语言", langName: "中文",
       ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
       delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
       overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
@@ -88,6 +89,7 @@
       loading: "加载中…", unknownTsNote: "另有 {n} 轮缺时间戳，未计入区间",
     },
     en: {
+      switchLanguage: "Switch language", langName: "English",
       ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
       delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
       overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
@@ -116,6 +118,7 @@
       loading: "Loading…", unknownTsNote: "{n} more turns have no timestamp and are not counted",
     },
     ru: {
+      switchLanguage: "Сменить язык", langName: "Русский",
       ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
       delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
       overview: "Обзор сессии", usage: "Квоты и использование", running: "Выполняется", idle: "Простаивает", noData: "Данных пока нет", newChat: "Новый чат",

@@ -166,22 +166,29 @@ function createDesktopSummary(opts = {}) {
     getSummaryConfig: () => ({ ...getConfig(), lang: Core.resolveLang(lang) }), getUserPrices: () => read().prices || {} });
   const inspectOwner = opts.inspectOwner || inspectDesktopOwner;
   let start, refresh, bridge;
+  // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
+  let bridgeState = "pending";
   let closed = false;
-  return { dataDir, getUsage, getConfig, saveConfig, getHostMeta: (id) => bridge ? bridge.readHostMeta("desktop", id) : { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
+  return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => bridge ? bridge.readHostMeta("desktop", id) : { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
     start() {
       if (closed) return Promise.reject(new Error("closed"));
       if (!start) start = Promise.resolve().then(inspectOwner).then(async (desktopOwnerPid) => {
         // 全局插件也能被 IDE/CLI 启动；保留这些宿主的标准 stdio，但绝不把它们登记为桌面窗口的桥。
-        if (closed || !Number.isSafeInteger(desktopOwnerPid) || desktopOwnerPid <= 0) return 0;
+        if (closed || !Number.isSafeInteger(desktopOwnerPid) || desktopOwnerPid <= 0) {
+          // 只记录原因枚举：非 Windows 没有父链校验；其余情况是未能证明由桌面客户端启动（IDE/命令行启动属正常）
+          if (!closed) bridgeState = process.platform === "win32" ? "ownerUnproven" : "unsupportedPlatform";
+          return 0;
+        }
         bridge = new SummaryBridge({ host: "desktop", desktopOwnerPid, registryDir: path.join(root(home), "desktop-summary-bridge"), data, getConfig, getUsage,
           getActivity: (id) => readSessionActivity("desktop", id, { home }), scripts: [], log: () => {}, onAction: () => ({ handled: false }),
           updateConfig: async (p) => { const r = await saveConfig(p); if (!r.ok) throw new Error(r.reason); } });
         const port = await bridge.start();
         if (closed) { bridge.dispose(); return 0; }
+        bridgeState = "running";
         refresh = setInterval(() => bridge.writeRegistry(), 60000);
         refresh.unref();
         return port;
-      }).catch((e) => { start = null; throw e; });
+      }).catch((e) => { start = null; bridgeState = "startFailed"; throw e; });
       return start;
     },
     dispose() { closed = true; clearInterval(refresh); if (bridge?.server) bridge.dispose(); },

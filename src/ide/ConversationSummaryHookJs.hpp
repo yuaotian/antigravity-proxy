@@ -22,7 +22,7 @@ inline const char* HookScript() {
 // 作用：Agent 聊天页（http://127.0.0.1:<端口>/…?extensionView=true）加载完成后，
 //       读取配套插件写在 ~/.gemini/antigravity-proxy/summary-bridge/ 的登记文件，把其中的摘要脚本注入页面。
 //       另：设置页（/settings-standalone）加载后，按 ~/.gemini/antigravity-proxy/i18n-pref.json 的语言注入界面翻译（zh-cn / ru；off 时还原英文），
-//       翻译引擎与词典路径取自插件常驻登记 client-hook.json；只翻译设置页，聊天页不翻译。
+//       翻译引擎与词典路径取自插件常驻登记 client-i18n-hook.json（新文件缺失时回退旧版 client-hook.json）；只翻译设置页，聊天页不翻译。
 // 约束：只读登记文件、语言偏好与插件目录里的固定文件名脚本（摘要两个，翻译引擎与词典）；不联网；任何异常都吞掉，绝不影响 IDE 启动。
 "use strict";
 (function () {
@@ -44,7 +44,9 @@ inline const char* HookScript() {
   // 设置页翻译：设置页（路由 /settings-standalone）与聊天页同属本机 hub 页面；翻译只注入设置页，聊天正文里相同的短词不会被改
   const SETTINGS_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/settings-standalone(?:[\/?#]|$)/;
   const ROOT = path.join(os.homedir(), ".gemini", "antigravity-proxy");
-  const REG = path.join(ROOT, "client-hook.json");
+  // 翻译登记已改名为 client-i18n-hook.json；旧版 client-hook.json 仅作回退，兼容尚未重写登记的旧扩展
+  const REG = path.join(ROOT, "client-i18n-hook.json");
+  const LEGACY_REG = path.join(ROOT, "client-hook.json");
   const PREF = path.join(ROOT, "i18n-pref.json");
   const LANGS = ["zh-cn", "ru"];
   const STOP_I18N = "(function(){try{var e=globalThis.__AGP_I18N_ENGINE__;if(e)e.stopActive(true)}catch(x){}})();";
@@ -141,7 +143,8 @@ inline const char* HookScript() {
   function i18nCode() {
     const lang = readLang();
     if (lang === "off") return { code: STOP_I18N, lang };
-    const reg = readJson(REG);
+    // 新登记优先，读不到再回退旧版登记
+    const reg = readJson(REG) || readJson(LEGACY_REG);
     const i = reg && reg.i18n;
     const dictOk = Boolean(i) && typeof i.dictDir === "string" && path.isAbsolute(i.dictDir) && /antigravity-proxy/i.test(i.dictDir) && path.basename(i.dictDir).toLowerCase() === "i18n-dict";
     if (!dictOk || !trusted(i.core, ["i18n-engine-core.js"]) || !trusted(i.engine, ["dom-translator.js"])) return { code: "", lang };
@@ -209,7 +212,7 @@ inline const char* HookScript() {
   /** 指纹 = 翻译登记与语言偏好文件（修改时间 + 大小）+ 数据桥登记（文件名 + 端口 + 进程存活）；数据桥部分不含修改时间，插件定时刷新登记时不会重复下发 */
   function registrySig() {
     const parts = [];
-    for (const f of [REG, PREF]) {
+    for (const f of [REG, LEGACY_REG, PREF]) {
       try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
     }
     try {

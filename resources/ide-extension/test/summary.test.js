@@ -631,7 +631,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "5", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "6", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -642,7 +642,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "5", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "6", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
@@ -702,6 +702,45 @@ test("主进程钩子：设置页下发界面翻译（聊天页不翻译）；�
     setLang("zh-cn");
     assert.equal(run(lookalike).length, 1);
     assert.equal(run(foreign).length, 0);
+  } finally {
+    hook.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("主进程钩子：翻译登记优先读 client-i18n-hook.json，缺失时回退旧版 client-hook.json", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-hook-reg-"));
+  const root = path.join(home, ".gemini", "antigravity-proxy");
+  const shared = path.join(home, "ext", "yuaotian.antigravity-proxy-9.9.9", "lib", "shared");
+  fs.mkdirSync(path.join(root, "summary-bridge"), { recursive: true });
+  fs.mkdirSync(path.join(shared, "i18n-dict"), { recursive: true });
+  fs.writeFileSync(path.join(shared, "i18n-engine-core.js"), "/*CORE*/");
+  fs.writeFileSync(path.join(shared, "dom-translator.js"), "globalThis.__AGP_I18N_ENGINE__={start(){},stopActive(){}};");
+  fs.writeFileSync(path.join(shared, "i18n-dict", "zh-cn.json"), JSON.stringify({ exact: { Settings: "设置" }, templates: [] }));
+  fs.writeFileSync(path.join(root, "i18n-pref.json"), JSON.stringify({ lang: "zh-cn" }));
+  const good = { core: path.join(shared, "i18n-engine-core.js"), engine: path.join(shared, "dom-translator.js"), dictDir: path.join(shared, "i18n-dict") };
+  const bad = { ...good, engine: "C:/evil/dom-translator.js" };
+  const put = (name, i18n) => fs.writeFileSync(path.join(root, name), JSON.stringify({ v: 1, i18n }));
+  const drop = (name) => fs.rmSync(path.join(root, name), { force: true });
+  const hook = runHook(home);
+  const run = (frame) => { const n = hook.executed.length; hook.load(frame); return hook.executed.slice(n).map((e) => e.code); };
+  try {
+    const settings = hook.addFrame("http://127.0.0.1:14826/settings-standalone?extensionView=true&ideVersion=1", 1, 2);
+    // 只有新登记：摘要清理与翻译各下发一次
+    put("client-i18n-hook.json", good);
+    assert.equal(run(settings).length, 2);
+    // 新旧并存：以新登记为准，旧文件指向不可信路径也不影响翻译
+    put("client-hook.json", bad);
+    assert.equal(run(settings).length, 2);
+    // 新登记不可信、旧登记可信：不回退到旧文件，只剩摘要清理
+    put("client-i18n-hook.json", bad); put("client-hook.json", good);
+    assert.equal(run(settings).length, 1);
+    // 只有旧登记：回退读取，翻译照常下发
+    drop("client-i18n-hook.json");
+    assert.equal(run(settings).length, 2);
+    // 两份登记都缺失：不下发翻译
+    drop("client-hook.json");
+    assert.equal(run(settings).length, 1);
   } finally {
     hook.stop();
     fs.rmSync(home, { recursive: true, force: true });

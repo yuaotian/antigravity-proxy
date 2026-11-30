@@ -73,7 +73,9 @@ function createAssistantTools(opts = {}) {
     if (name === "monitor_self_check") {
       const root = opts.pluginDir || __dirname;
       const hook = fileState(root, FILES.hook), handler = fileState(root, FILES.handler);
-      const inspect = { mcp: "reachable", config: registrationState(root), rule: fileState(root, FILES.rule), hook: hook !== "installed" ? hook : handler };
+      const inspect = { mcp: "reachable", config: registrationState(root), rule: fileState(root, FILES.rule), hook: hook !== "installed" ? hook : handler,
+        // 摘要桥状态枚举（不含路径或进程号）；来源未提供时为 unknown
+        bridge: typeof opts.getBridgeState === "function" ? opts.getBridgeState() || "unknown" : "unknown" };
       if (args.action === "inspect") return result({ selfCheck: inspect });
       if (args.action === "begin" && !args.checkId) {
         const id = activity.beginCheck(projectionOpts);

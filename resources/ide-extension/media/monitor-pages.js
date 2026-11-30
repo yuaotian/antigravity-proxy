@@ -713,12 +713,15 @@
       const s = state.selfCheck;
       const phrase = (v) => t(`mon.check.${["installed", "missing", "changed", "reachable", "pending", "partial", "passed", "expired", "ambiguous"].includes(v) ? v : "unknown"}`);
       const btn = (label, action, disabled = false) => h("button", { type: "button", class: "g-btn", disabled: disabled || state.checkBusy, "data-f": "check:" + action, on: { click: () => post({ type: action }) } }, label);
+      // 摘要桥状态词条（字面量键，便于词条扫描）；未知或缺失一律显示「未知」，不当作正常
+      const bridgeText = { running: t("mon.check.bridge.running"), pending: t("mon.check.bridge.pending"), ownerUnproven: t("mon.check.bridge.ownerUnproven"), unsupportedPlatform: t("mon.check.bridge.unsupportedPlatform"), startFailed: t("mon.check.bridge.startFailed") };
+      const bridgePhrase = (v) => (typeof v === "string" && Object.hasOwn(bridgeText, v) ? bridgeText[v] : t("mon.check.unknown"));
       const prompt = s?.prompt;
       const receipt = (label, yes) => h("span", { class: "g-chip" }, label + " · " + t(yes === true ? "mon.check.seen" : "mon.check.notSeen"));
       // 先检查配置，再由用户生成校验口令；新建并投递是独立的第二个确认动作。
       return card("c12", "check", t("mon.check.title"), "",
         h("p", { class: "g-s", text: t("mon.check.hint") }),
-        h("div", { class: "g-activity", role: "status" }, [[t("mon.check.config"), s?.config], ["MCP", s?.mcp], ["Rules", s?.rule], ["Hook", s?.hook]].map(([label, v]) => h("span", { class: "g-chip" }, label + " · " + phrase(v)))),
+        h("div", { class: "g-activity", role: "status" }, [[t("mon.check.config"), s?.config], ["MCP", s?.mcp], ["Rules", s?.rule], ["Hook", s?.hook]].map(([label, v]) => h("span", { class: "g-chip" }, label + " · " + phrase(v))), h("span", { class: "g-chip", title: t("mon.check.bridgeHint") }, t("mon.check.bridge") + " · " + bridgePhrase(s?.bridge))),
         h("div", { class: "g-actions" }, btn(t("mon.check.inspect"), "inspectCheck"), btn(t("mon.check.prepare"), "beginCheck", s?.mcp !== "reachable")),
         state.checkError ? h("p", { role: "status", text: t("mon.check.error") }) : null,
         prompt ? h("div", {}, h("label", { class: "g-s" }, t("mon.check.manual"), h("textarea", { class: "g-check-prompt", readonly: true, rows: 4, "data-f": "check:prompt", value: prompt })),
