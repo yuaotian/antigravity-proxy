@@ -266,7 +266,7 @@ class SummaryBridge {
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
-      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement"];
+      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement", "clientTitleFloat", "clientUsageFloat", "clientAutoSide"];
       // 混入越界字段时拒绝整次提交，不能部分写入另一组或伪报保存成功。
       if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => ![...allowed, "enabled", "style", "unit", "prices"].includes(k))) return this.send(res, req, 400, { error: "scope" });
       /** @type {any} */
@@ -277,6 +277,8 @@ class SummaryBridge {
       if (Array.isArray(body.usageFields)) patch.usageFields = body.usageFields.filter((x) => typeof x === "string").slice(0, 16);
       // 桌面客户端的放置位置与字段（取值由 updateConfig 再按注册表校验）
       if (typeof body.clientPlacement === "string") patch.clientPlacement = body.clientPlacement;
+      // 桌面客户端的悬浮与自动展开右侧栏开关（布尔，非布尔值由桌面设置层整笔拒绝）
+      for (const k of ["clientTitleFloat", "clientUsageFloat", "clientAutoSide"]) if (k in body) patch[k] = body[k];
       if (Array.isArray(body.clientTitleFields)) patch.clientTitleFields = body.clientTitleFields.filter((x) => typeof x === "string").slice(0, 16);
       if (Array.isArray(body.clientUsageFields)) patch.clientUsageFields = body.clientUsageFields.filter((x) => typeof x === "string").slice(0, 16);
       // 摘要位总开关与用户价目（桌面监控页的设置 / 价格页写入）；取值与条目数由 updateConfig 再校验（sanitizeUserPrices）

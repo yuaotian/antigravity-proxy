@@ -135,3 +135,19 @@ for (const canMessage of [false, true]) test("自检不自动发送；会话能�
   assert.ok(calls.some((c) => c.params.name === "monitor_link_status" && !Object.keys(c.params.arguments).length));
   assert.ok(!calls.some((c) => c.params.name === "monitor_link_install_ide"));
 });
+
+test("客户端摘要页：悬浮与自动展开右侧栏设置随桥配置进入页面，未下发时取默认值", async () => {
+  const own = { port: 3332, token: "f".repeat(32), pid: 1, kind: "desktop" };
+  const window = { AGPSummaryCore: Core, __AGP_SUMMARY_HOST: { kind: "client", config: {} }, __AGP_SUMMARY_BRIDGES: [], addEventListener() {}, setInterval() {} };
+  const observer = class { observe() {} };
+  const document = { documentElement: { lang: "zh-CN" }, head: { appendChild() {} }, body: {}, visibilityState: "visible", addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, createElement: () => ({}) };
+  vm.runInNewContext(read("../media/summary-page.js"), { window, document, navigator: {}, AbortSignal, clearTimeout, MutationObserver: observer, ResizeObserver: observer, fetch: async () => ({ ok: true, json: async () => ({ config: { clientTitleFloat: true, clientUsageFloat: true, clientAutoSide: false }, today: { totals: { total: 1 } } }) }) });
+  await settle();
+  // 数据桥未登记时只有默认值：不悬浮，自动展开右侧栏默认开启
+  const before = window.__agpSummary.debug().config;
+  assert.deepEqual([before.clientTitleFloat, before.clientUsageFloat, before.clientAutoSide], [false, false, true]);
+  window.__agpSummary.setBridges([own]);
+  await settle();
+  const after = window.__agpSummary.debug().config;
+  assert.deepEqual([after.clientTitleFloat, after.clientUsageFloat, after.clientAutoSide], [true, true, false]);
+});

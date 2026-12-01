@@ -494,6 +494,26 @@ test("模型占比排序 groupByModel：Token 降序，同值按请求数降序�
   assert.deepEqual(again.map((r) => r.model), ["d", "b", "a", "c"]);
 });
 
+test("客户端摘要设置：悬浮与自动展开右侧栏三个布尔项的默认值、清洗与保存", async () => {
+  const cfg = Core.sanitizeConfig({});
+  assert.deepEqual([cfg.clientTitleFloat, cfg.clientUsageFloat, cfg.clientAutoSide], [false, false, true]);
+  const bad = Core.sanitizeConfig({ clientTitleFloat: "yes", clientUsageFloat: 1, clientAutoSide: "no" });
+  assert.deepEqual([bad.clientTitleFloat, bad.clientUsageFloat, bad.clientAutoSide], [false, false, true]);
+  assert.equal(Core.sanitizeConfig({ clientAutoSide: false }).clientAutoSide, false);
+  const { createDesktopSummary } = require("../../desktop-plugin/desktop-summary.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-float-"));
+  try {
+    const d = createDesktopSummary({ home, dataDir: path.join(home, "data") });
+    assert.equal((await d.saveConfig({ clientTitleFloat: true, clientUsageFloat: true, clientAutoSide: false })).ok, true);
+    const c = d.getConfig();
+    assert.deepEqual([c.clientTitleFloat, c.clientUsageFloat, c.clientAutoSide], [true, true, false]);
+    assert.equal((await d.saveConfig({ clientTitleFloat: "yes" })).ok, false);
+    assert.equal(d.getConfig().clientTitleFloat, true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 // ============================================================
 // 数据桥
 // ============================================================
@@ -674,7 +694,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "7", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "8", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -685,7 +705,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "7", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "8", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };

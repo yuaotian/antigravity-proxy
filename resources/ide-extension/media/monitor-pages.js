@@ -767,6 +767,8 @@
       if (!c) return h("div", { class: "g-view" }, h("section", { class: "g-card" }, h("div", { class: "g-empty", text: t(state.usage ? "mon.g.unavailable" : "mon.loading") })), selfCheck);
       const sg = (aria, list, cur, key) => seg(aria, list, cur, (id) => setCfg({ [key]: id }, `st:${key}:${id}`), `st:${key}`);
       const enable = h("label", { class: "g-check" }, h("input", { type: "checkbox", checked: c.enabled, "data-f": "st:enabled", on: { change: (e) => setCfg({ enabled: e.target.checked }, "st:enabled") } }), t("mon.g.stEnableLabel"));
+      // 悬浮 / 自动展开右侧栏的开关行：每个开关只写自己的一个布尔键
+      const flagRow = (key, label) => h("label", { class: "g-check" }, h("input", { type: "checkbox", checked: c[key] === true, "data-f": `st:${key}`, on: { change: (e) => setCfg({ [key]: e.target.checked }, `st:${key}`) } }), label);
       const styles = [["a", t("mon.g.stStyleA")], ["b", t("mon.g.stStyleB")], ["c", t("mon.g.stStyleC")], ["d", t("mon.g.stStyleD")]];
       const units = [["cn", t("mon.g.stUnitCn")], ["en", t("mon.g.stUnitEn")]];
       const places = [["titlebar", t("mon.g.stPlTitlebar")], ["model", t("mon.g.stPlModel")], ["composer", t("mon.g.stPlComposer")], ["dock", t("mon.g.stPlDock")]];
@@ -783,6 +785,7 @@
           pane("c4", t("mon.g.stUnitTitle"), t("mon.g.stUnitDesc"), sg(t("mon.g.stUnitTitle"), units, c.unit, "unit")),
           langPane,
           desktop ? pane("c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")) : null,
+          desktop ? pane("c12", t("mon.g.stFloatTitle"), t("mon.g.stFloatDesc"), flagRow("clientTitleFloat", t("mon.g.stFloatOverview")), flagRow("clientUsageFloat", t("mon.g.stFloatUsage")), flagRow("clientAutoSide", t("mon.g.stAutoSide"))) : null,
           fieldCard(desktop ? "clientTitleFields" : "titleFields", "title"),
           fieldCard(desktop ? "clientUsageFields" : "usageFields", "usage"), selfCheck));
     }

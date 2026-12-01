@@ -20,7 +20,8 @@
   // 更新旧实例，避免已打开的桌面窗格继续向 IDE 数据桥发送配置。
   // 版本 6：弹层头部新增语言切换（中 / 英 / 俄循环，仅改本页面的显示语言）。
   // 版本 7：新对话显示「今日」概览、弹层最高 630px、模型占比区独立滚动。
-  const VERSION = "7";
+  // 版本 8：客户端新增「悬浮」显示（会话概览 / 额度与用量各自可选，两者都悬浮时合并）与运行时自动展开右侧栏。
+  const VERSION = "8";
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -133,7 +134,12 @@
   const fieldList = (kind) => state.config[Core.fieldsKey(kind, state.client)];
   /** 客户端摘要的放置位置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
   const placement = () => (state.client ? state.config.clientPlacement : "");
-  const isDock = () => placement() === "dock";
+  /** 客户端：会话概览 / 额度与用量各自可设为「悬浮」（标题栏图标 + 悬浮卡片）；两者都悬浮时合并成一个面板 */
+  const floatOn = (kind) => state.client && state.config[kind === "title" ? "clientTitleFloat" : "clientUsageFloat"] === true;
+  const mergedOn = () => floatOn("title") && floatOn("usage");
+  const mergedOf = (o) => Boolean(o) && o.kind === "title" && mergedOn();
+  // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复
+  const isDock = () => placement() === "dock" && !floatOn("title") && !floatOn("usage");
   /** 只提示本端插件状态，不要求启动对端。 */
   const bridgeDownText = () => L(state.bridgeAmbiguous ? "ambiguousClient" : state.client ? "noBridgeClient" : "bridgeDown");
   let confirmedConfig = Core.sanitizeConfig({});
@@ -344,6 +350,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-mlist{display:flex;flex-direction:column;gap:8px;max-height:176px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-gutter:stable}
 .agp-mlist:focus-visible{outline:1px solid var(--agp-accent);outline-offset:2px}
+.agp-merged-h{border-top:1px solid var(--agp-line);padding-top:10px}
 .agp-segbtns{display:inline-flex;max-width:100%;border:1px solid var(--agp-line);border-radius:7px;overflow:hidden}
 .agp-segbtns button{appearance:none;border:0;background:transparent;color:var(--agp-fg2);font-size:11px;padding:1px 8px;cursor:pointer;white-space:nowrap}
 .agp-segbtns button+button{border-left:1px solid var(--agp-line)}
@@ -581,7 +588,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (state.pendingSave) return;
     confirmedConfig = Core.sanitizeConfig(cfg);
     state.configLoaded = true;
+    const floatBefore = `${floatOn("title")}|${floatOn("usage")}`;
     state.config = next;
+    // 悬浮设置变化（例如在监控页改的）时，摘要位需要重新落脚与适配
+    if (`${floatOn("title")}|${floatOn("usage")}` !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
     if (!state.langPinned && typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
   }
 
@@ -647,6 +657,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         clientPlacement: c.clientPlacement,
         clientTitleFields: Core.serializeFields(c.clientTitleFields),
         clientUsageFields: Core.serializeFields(c.clientUsageFields),
+        // 悬浮与自动展开右侧栏（布尔）
+        clientTitleFloat: c.clientTitleFloat,
+        clientUsageFloat: c.clientUsageFloat,
+        clientAutoSide: c.clientAutoSide,
       };
       const patch = {};
       for (const k of dirtyKeys) patch[k] = all[k];
@@ -787,7 +801,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const noBridge = state.client && state.bridges.length === 0;
     const segs = [];
     const arias = [];
-    const keyParts = [kind, style, state.lang, ctx.unit, pane.running ? 1 : 0, isLight() ? 1 : 0];
+    // 悬浮状态影响摘要位样式（at-bar / 仅图标），必须进入缓存键，否则切换悬浮后不会重绘
+    const keyParts = [kind, style, state.lang, ctx.unit, pane.running ? 1 : 0, isLight() ? 1 : 0, floatOn(kind) ? 1 : 0];
     let prevGroup = "";
     let order = 0;
     for (const item of list) {
@@ -826,7 +841,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function renderChip(kind, pane) {
     const slot = kind === "title" ? pane.titleSlot : pane.usageSlot;
-    const hide = !state.config.enabled || (kind === "title" && sessionUnavailable(pane));
+    // 两个面板都悬浮时合并到会话概览的图标，额度摘要位不再单独显示
+    // 会话概览因数据桥不可用被隐藏时，额度摘要位仍单独显示（额度来自宿主，不依赖桥），避免两个入口同时消失
+    const hide = !state.config.enabled || (kind === "title" && sessionUnavailable(pane)) || (kind === "usage" && mergedOn() && !sessionUnavailable(pane));
     if (hide) {
       if (!slot.hidden || slot.firstChild) { slot.hidden = true; slot.replaceChildren(); }
       slot.dataset.key = "";
@@ -838,7 +855,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
     // 摘要位挂在窗格标题栏（titlebar / dock）时用 at-bar 样式；挂在输入框内（composer / model 位置）不用
-    const atBar = state.client && clientHome(pane) === "bar";
+    const atBar = state.client && (floatOn(kind) || clientHome(pane) === "bar");
     slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
@@ -1006,12 +1023,16 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
     // 按摘要位实际落脚处选预算：模型旁用左组余量，输入框右侧用右组余量，标题栏用标题栏余量
     const home = clientHome(pane);
-    const budget = home === "left" ? (slot) => modelBudget(pane, slot) : home === "right" ? (slot) => usageBudget(pane, slot) : (slot) => barBudget(pane, slot);
+    // 悬浮项恒落在标题栏，其余摘要位按设置的位置取预算
+    const homeOf = (slot) => (floatOn(slot === pane.titleSlot ? "title" : "usage") ? "bar" : home);
+    const budget = (slot) => { const hm = homeOf(slot); return hm === "left" ? modelBudget(pane, slot) : hm === "right" ? usageBudget(pane, slot) : barBudget(pane, slot); };
+    // 悬浮项只显示图标，不参与宽度收缩；点击展开悬浮面板
+    const fitOne = (slot, kind) => { if (floatOn(kind)) { slot.hidden = false; slot.classList.add("agp-icon"); } else fitSlot(slot, () => budget(slot)); };
     const usageWasHidden = pane.usageSlot.hidden;
     pane.usageSlot.hidden = true;
-    if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => budget(pane.titleSlot));
+    if (pane.titleSlot.firstChild) fitOne(pane.titleSlot, "title");
     pane.usageSlot.hidden = usageWasHidden;
-    if (pane.usageSlot.firstChild) fitSlot(pane.usageSlot, () => budget(pane.usageSlot));
+    if (pane.usageSlot.firstChild) fitOne(pane.usageSlot, "usage");
   }
 
   // ============================================================
@@ -1122,6 +1143,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   function popHead(kind, pane) {
     const isTop = kind === "title";
     const editing = Boolean(state.open && state.open.editing);
+    const merged = mergedOf(state.open);
     let sub;
     if (isTop) {
       const cached = pane.id ? state.sessions.get(pane.id) : null;
@@ -1135,9 +1157,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     }
     return h("header", { class: "agp-pop-h" },
       h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon(isTop ? "graph" : "dashboard", 16)),
-      h("div", { class: "agp-pop-t" }, h("b", { text: L(isTop ? "overview" : "usage") }), h("span", { class: "agp-pop-sub" }, sub)),
+      h("div", { class: "agp-pop-t" }, h("b", { text: merged ? `${L("overview")} · ${L("usage")}` : L(isTop ? "overview" : "usage") }), h("span", { class: "agp-pop-sub" }, sub)),
       langButton(),
-      isTop ? null : h("button", { type: "button", class: "agp-ib", "data-act": "refresh", "data-fkey": "refresh", "aria-label": L("refresh"), title: L("refresh") }, icon("refresh", 16)),
+      (isTop && !merged) ? null : h("button", { type: "button", class: "agp-ib", "data-act": "refresh", "data-fkey": "refresh", "aria-label": L("refresh"), title: L("refresh") }, icon("refresh", 16)),
       h("button", { type: "button", class: "agp-ib", "data-act": "edit", "data-fkey": "edit", "aria-pressed": editing ? "true" : "false", "aria-label": L("customize"), title: L("customize") }, icon("tune", 16)),
       h("button", { type: "button", class: "agp-ib", "data-act": "close", "data-fkey": "close", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
   }
@@ -1167,6 +1189,21 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     o.activity = a?.hostSource === source && a.sessionId === id && a.status === "observed" ? a : null;
     o.direct = meta?.hostMeta?.subagentCalls || null;
     renderPop();
+  }
+
+  /** 合并面板里编辑字段时的当前种类：非合并时就是面板自身的种类；合并时由「编辑字段」分段选择（默认会话概览） */
+  function editKindOf(o) { return mergedOf(o) ? (o.editKind === "usage" ? "usage" : "title") : o.kind; }
+
+  /**
+   * 两个面板都设为「悬浮」时合并成一个：上下堆叠，会话概览在上、额度与用量在下（聊天窗格较窄，左右并排放不下）。
+   * 新对话时概览部分显示的就是今日合计，与额度与用量的「今日」重复，此时只显示额度与用量。
+   */
+  function mergedBody(pane) {
+    const bottom = bottomBody(pane);
+    if (paneIsNew(pane)) return bottom;
+    const top = topBody(pane);
+    const head = h("div", { class: "agp-sec-h agp-merged-h" }, icon("dashboard", 14), h("span", { text: L("usage") }));
+    return { body: h("div", { class: "agp-pop-b" }, ...Array.from(top.body.children), head, ...Array.from(bottom.body.children)), foot: bottom.foot };
   }
 
   function activityView(o) {
@@ -1337,7 +1374,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
       // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placement") }),
-        seg("place", [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null);
+        seg("place", [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null,
+      // 仅桌面客户端：两个面板各自可设为悬浮（都悬浮时合并成一个）；开始运行时自动展开宿主右侧栏
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatTitle") }), seg("floatT", [["1", L("optOn")], ["0", L("optOff")]], c.clientTitleFloat ? "1" : "0")) : null,
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatUsage") }), seg("floatU", [["1", L("optOn")], ["0", L("optOff")]], c.clientUsageFloat ? "1" : "0")) : null,
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("autoSide") }), seg("autoSide", [["1", L("optOn")], ["0", L("optOff")]], c.clientAutoSide ? "1" : "0")) : null,
+      // 合并面板里同时有两组字段：先选要编辑哪一组
+      mergedOf(state.open) ? h("div", { class: "agp-opt" }, h("span", { text: L("editFields") }), seg("editKind", [["title", L("overview")], ["usage", L("usage")]], kind)) : null);
     let ord = 0;
     const items = list.map((x, i) => {
       const f = Core.FIELDS[kind][x.id];
@@ -1381,7 +1424,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     }
     state.note = "";
     state.dockClosed = false;
-    if (kind === "usage") {
+    // 合并面板同时显示额度与用量，需要一并取数
+    if (kind === "usage" || (kind === "title" && mergedOn())) {
       loadQuota().then(renderAll);
       loadToday().then(renderAll);
       loadPeriods().then(renderAll);
@@ -1434,7 +1478,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const c = state.config;
     return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
       state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null,
-      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null]);
+      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage")]);
   }
 
   function renderPop() {
@@ -1447,7 +1491,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const fkey = popEl && active && popEl.contains(active) ? active.getAttribute("data-fkey") : "";
       const prevScroll = popEl ? popEl.querySelector(".agp-pop-scroll") : null;
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
-      const parts = o.editing ? editorBody(o.kind) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
+      const parts = o.editing ? editorBody(editKindOf(o)) : mergedOf(o) ? mergedBody(o.pane) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
       el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDock() ? " agp-docked" : ""}`;
       el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
@@ -1486,7 +1530,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (!o || !popEl) return;
     const pane = o.pane;
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
-    const width = Math.max(220, Math.min(isDock() ? 340 : 400, box.width - 16, innerWidth - 16));
+    // 悬浮卡片与宿主 Overview 卡片同量级（约 320px），不使用普通面板的 400px
+    // 编辑页的「位置」分段有四项，340px 会被裁切，编辑时仍用 400px
+    const width = Math.max(220, Math.min(isDock() || (floatOn(o.kind) && !o.editing) ? 340 : 400, box.width - 16, innerWidth - 16));
     const left = Math.max(8, Math.min(box.right - 8 - width, innerWidth - 8 - width));
     popEl.style.width = `${width}px`;
     popEl.style.left = `${left}px`;
@@ -1536,10 +1582,24 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const act = btn.getAttribute("data-act");
     const id = btn.getAttribute("data-id") || "";
     const c = state.config;
-    const listKey = Core.fieldsKey(o.kind, state.client);
+    const listKey = Core.fieldsKey(editKindOf(o), state.client);
     state.note = "";
     switch (act) {
       case "close": closePop(true); return;
+      case "floatT": case "floatU": case "autoSide": {
+        // 客户端：悬浮 / 自动展开右侧栏开关；改完立即重新排位
+        const key = act === "floatT" ? "clientTitleFloat" : act === "floatU" ? "clientUsageFloat" : "clientAutoSide";
+        if (state.client) {
+          c[key] = id === "1";
+          // 两个面板都悬浮后额度摘要位被隐藏：若此时打开的是额度面板，改挂到合并后的会话概览上（保留编辑状态与正在编辑的字段组）
+          if (mergedOn() && o.kind === "usage") { o.kind = "title"; o.editKind = "usage"; }
+          saveConfig(key);
+          for (const p of state.panes.values()) p.needFit = true;
+          queueScan();
+        }
+        break;
+      }
+      case "editKind": o.editKind = id === "usage" ? "usage" : "title"; break;
       case "lang": {
         // 中 → 英 → 俄循环；钉住后配置轮询不再覆盖，面板与摘要位随即按新语言重绘
         state.lang = LANG_ORDER[(Math.max(0, LANG_ORDER.indexOf(state.lang)) + 1) % LANG_ORDER.length];
@@ -1556,7 +1616,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         else o.editing = !o.editing;
         break;
       case "done": o.editing = false; break;
-      case "reset": c[listKey] = Core.sanitizeFields(o.kind, null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
+      case "reset": c[listKey] = Core.sanitizeFields(editKindOf(o), null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
       case "place":
         // 客户端切换显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
         if (state.client && Core.PLACEMENTS.includes(id)) {
@@ -1585,11 +1645,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (!(input instanceof HTMLInputElement) || !state.open) return;
     const id = input.getAttribute("data-field");
     if (!id) return;
-    const list = fieldList(state.open.kind);
+    const list = fieldList(editKindOf(state.open));
     const item = list.find((x) => x.id === id);
     if (!item) return;
     item.on = input.checked;
-    saveConfig(Core.fieldsKey(state.open.kind, state.client));
+    saveConfig(Core.fieldsKey(editKindOf(state.open), state.client));
     renderAll();
   }
 
@@ -1669,6 +1729,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    * 每次扫描都确认位置，宿主重渲染把它们挤走时放回去。
    */
   function placeClientSlots(pane, toolbar) {
+    // 有悬浮项时两个摘要位分别落脚（见 placeFloatSlots）；否则沿用同一落脚处
+    if (floatOn("title") || floatOn("usage")) { placeFloatSlots(pane, toolbar); return; }
     const t = pane.titleSlot;
     const u = pane.usageSlot;
     const home = clientHome(pane);
@@ -1696,6 +1758,40 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       toolbar.before(t, u);
       pane.needFit = true;
     }
+  }
+
+  /**
+   * 有悬浮项时两个摘要位分别落脚：悬浮项恒在标题栏工具栏左侧（紧挨宿主的 Overview 图标），另一项沿用设置的位置；
+   * 同一落脚处内会话概览在前、额度与用量在后。每次扫描都确认位置，顺序已正确时不移动（避免反复触发 DOM 变更）。
+   */
+  function placeFloatSlots(pane, toolbar) {
+    const home = clientHome(pane);
+    const homeOf = (kind) => (floatOn(kind) ? "bar" : home);
+    const groups = { bar: [], left: [], right: [] };
+    for (const [kind, slot] of [["title", pane.titleSlot], ["usage", pane.usageSlot]]) groups[homeOf(kind)].push(slot);
+    // 标题栏：从靠近工具栏的一端往前排，保证 [会话概览][额度与用量][工具栏]
+    if (groups.bar.length && toolbar) {
+      let ref = toolbar;
+      for (let i = groups.bar.length - 1; i >= 0; i--) {
+        if (ref.previousElementSibling !== groups.bar[i]) { ref.before(groups.bar[i]); pane.needFit = true; }
+        ref = groups.bar[i];
+      }
+    }
+    // 模型旁：插在模型按钮所在节点之后
+    const anchor = groups.left.length ? modelAnchor(pane) : null;
+    if (anchor) {
+      let prev = anchor;
+      for (const s of groups.left) { if (prev.nextElementSibling !== s) { prev.after(s); pane.needFit = true; } prev = s; }
+    }
+    // 输入框右侧：放在右组最前面
+    const right = groups.right.length ? pane.footerRight : null;
+    if (right) {
+      if (right.firstElementChild !== groups.right[0]) { right.prepend(groups.right[0]); pane.needFit = true; }
+      let prev = groups.right[0];
+      for (const s of groups.right.slice(1)) { if (prev.nextElementSibling !== s) { prev.after(s); pane.needFit = true; } prev = s; }
+    }
+    const hu = homeOf("usage");
+    pane.usageHome = hu === "bar" ? Boolean(toolbar) : hu === "left" ? Boolean(anchor) : Boolean(pane.footerRight);
   }
 
   function newPane(bar) {
@@ -1738,6 +1834,16 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     renderPop();
   }
 
+  /**
+   * 客户端：调用激活（窗格开始生成）时自动展开宿主的右侧栏（Toggle Side Panel）。
+   * 只在「关闭」状态下点一次，且仅在开始生成的瞬间触发：用户在本次运行中手动关闭后不会被重新打开；设置未确认加载时不动作。
+   */
+  function autoOpenSide() {
+    if (!state.client || !state.configLoaded || state.config.clientAutoSide !== true) return;
+    const btn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
+    if (btn && btn.getAttribute("aria-expanded") === "false") btn.click();
+  }
+
   function scan() {
     scanQueued = false;
     if (state.destroyed || !document.body) return;
@@ -1761,6 +1867,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const running = paneRunning(pane);
       if (running !== pane.running) {
         pane.running = running;
+        // 客户端：本窗格开始生成（调用激活）时自动展开宿主右侧栏，栏内有进度、子智能体等信息
+        if (running) autoOpenSide();
         // 一轮生成结束后数据库稍后才落盘，延迟再取一次
         if (!running && pane.id) { const pid = pane.id; later(() => loadSession(pid).then(renderAll), 1500); }
       }
@@ -1895,7 +2003,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         hasData: Boolean(p.id && state.sessions.has(p.id)),
       })),
       bridges: state.bridges.length, bridgeDown: state.bridgeDown, bridgeAmbiguous: state.bridgeAmbiguous, quotaGroups: state.quota.map((g) => g.id),
-      today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit },
+      today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit, clientTitleFloat: state.config.clientTitleFloat, clientUsageFloat: state.config.clientUsageFloat, clientAutoSide: state.config.clientAutoSide },
       client: state.client, placement: placement(), dockClosed: state.dockClosed,
       open: state.open ? { kind: state.open.kind, editing: state.open.editing } : null,
     }),

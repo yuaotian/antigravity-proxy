@@ -66,6 +66,7 @@
   const TEXT = {
     zh: {
       switchLanguage: "切换语言", langName: "中文",
+      floatTitle: "会话概览：悬浮", floatUsage: "额度与用量：悬浮", autoSide: "开始运行时自动展开右侧栏", optOn: "开", optOff: "关", editFields: "编辑字段",
       todayConvs: "{n} 个会话", todayHint: "新对话：显示今日所有会话的合计；开始对话或选择旧对话后，自动切换为本会话。",
       ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
       delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
@@ -96,6 +97,7 @@
     },
     en: {
       switchLanguage: "Switch language", langName: "English",
+      floatTitle: "Overview: floating", floatUsage: "Quota & usage: floating", autoSide: "Open side panel when a run starts", optOn: "On", optOff: "Off", editFields: "Edit fields",
       todayConvs: "{n} conversations", todayHint: "New chat: totals across all conversations today. Switches to this conversation once you send a message or pick an older one.",
       ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
       delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
@@ -126,6 +128,7 @@
     },
     ru: {
       switchLanguage: "Сменить язык", langName: "Русский",
+      floatTitle: "Обзор сессии: плавающий", floatUsage: "Квоты и использование: плавающий", autoSide: "Открывать боковую панель при запуске", optOn: "Вкл", optOff: "Выкл", editFields: "Изменить поля",
       todayConvs: "Сессий: {n}", todayHint: "Новый чат: сумма по всем сессиям за сегодня. После первого сообщения или выбора прежней сессии переключится на неё.",
       ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
       delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
@@ -289,6 +292,10 @@
       usageFields: sanitizeFields("usage", r.usageFields),
       // 桌面客户端独立的一套：放置位置与两组字段（与 IDE 互不影响）
       clientPlacement: PLACEMENTS.includes(String(r.clientPlacement)) ? String(r.clientPlacement) : "titlebar",
+      // 客户端：两个面板各自可设为「悬浮」（都悬浮则合并）；开始运行时自动展开宿主右侧栏（默认开启，可关闭）
+      clientTitleFloat: r.clientTitleFloat === true,
+      clientUsageFloat: r.clientUsageFloat === true,
+      clientAutoSide: r.clientAutoSide !== false,
       clientTitleFields: sanitizeFields("title", r.clientTitleFields, CLIENT_DEFAULT_FIELDS),
       clientUsageFields: sanitizeFields("usage", r.clientUsageFields, CLIENT_DEFAULT_FIELDS),
       prices,
