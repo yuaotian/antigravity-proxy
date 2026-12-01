@@ -48,7 +48,10 @@ for (const host of ["desktop", "ide"]) test(host + " 无用量仍显示且只重
     assert.deepEqual(Object.keys(calls.at(-1).patch), [keys[i]]);
     assert.deepEqual(JSON.parse(JSON.stringify(config[keys[i]])), config.defaults[keys[i]]);
   }
-  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientPlacement:")), host === "desktop");
+  // 桌面端的会话概览与额度与用量各有一个独立的位置控件；IDE 没有；旧的单一控件不再出现
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientTitlePlacement:")), host === "desktop");
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientUsagePlacement:")), host === "desktop");
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientPlacement:")), false);
   // 前一会话的观测不得出现在新会话；缺失的技能 / Rules / 压缩不渲染为 0。
   state.activity = { status: "observed", hostSource: host, sessionId: "sessionA", sampledAt: 1, mcpCalls: 7, events: [{ tool: "mcp_demo", at: 1, ok: true }] };
   const view = () => JSON.stringify(builders.ov());

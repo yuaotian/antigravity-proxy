@@ -784,7 +784,9 @@
           pane("c4", t("mon.g.stStyleTitle"), t("mon.g.stStyleDesc"), sg(t("mon.g.stStyleTitle"), styles, c.style, "style")),
           pane("c4", t("mon.g.stUnitTitle"), t("mon.g.stUnitDesc"), sg(t("mon.g.stUnitTitle"), units, c.unit, "unit")),
           langPane,
-          desktop ? pane("c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")) : null,
+          // 会话概览与额度与用量各自独立设置位置，每张卡只写自己的一个键
+          desktop ? pane("c6", t("mon.g.stPlaceTitleOverview"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitleOverview"), places, c.clientTitlePlacement, "clientTitlePlacement")) : null,
+          desktop ? pane("c6", t("mon.g.stPlaceTitleUsage"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitleUsage"), places, c.clientUsagePlacement, "clientUsagePlacement")) : null,
           desktop ? pane("c12", t("mon.g.stFloatTitle"), t("mon.g.stFloatDesc"), flagRow("clientTitleFloat", t("mon.g.stFloatOverview")), flagRow("clientUsageFloat", t("mon.g.stFloatUsage")), flagRow("clientAutoSide", t("mon.g.stAutoSide")), flagRow("clientRailPinned", t("mon.g.stRailPinned"))) : null,
           fieldCard(desktop ? "clientTitleFields" : "titleFields", "title"),
           fieldCard(desktop ? "clientUsageFields" : "usageFields", "usage"), selfCheck));

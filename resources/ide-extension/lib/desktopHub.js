@@ -25,6 +25,8 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   let detail = "";
   let busy = false;
   let lastPrompt = "";
+  // 已安装版本早于安装包时记下两个版本号（仅「版本落后」的冲突才有值，用于启动自检的升级提示）
+  let outdated = /** @type {{installed:string, packaged:string, outdated:boolean} | null} */ (null);
   let facts;
   const settings = () => ({ desktopMonitorState: state, desktopMonitorRevision: revision, desktopClientInstalled: Boolean(dir), ...(facts ? { desktopPluginFacts: facts } : {}) });
   const setState = (/** @type {string} */ value) => { state = value; publish(settings()); };
@@ -40,6 +42,8 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
     const result = await ops.detectDesktopPlugin(statusOnly ? {} : { srcDir });
     if (result.enabled !== undefined || result.version) facts = { enabled: result.enabled ?? null, version: result.version || "" };
     detail = result.error || "";
+    // 只有「已安装版本早于安装包」的冲突记为可升级；版本更新或内容被改动的冲突不在此列，仍走原有冲突提示
+    outdated = result.status === "conflict" && result.versionMismatch?.outdated === true ? result.versionMismatch : null;
     switch (result.status) {
       case "installed": setState("ready"); break;
       case "missing": setState("missing"); break;
@@ -205,11 +209,27 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
     return true;
   }
 
-  /** @param {boolean} [manual] 启动查询尊重勿扰；点侧栏时不受自动提醒偏好限制。 */
-  async function check(manual = false) {
+  /**
+   * @param {boolean} [manual] 启动查询尊重勿扰；点侧栏时不受自动提醒偏好限制。
+   * @param {boolean} [upgradeOnly] 启动自检专用：只提示「已安装版本落后于安装包」的升级；缺失 / 不完整等其它状态不在此提示（沿用原有的静默状态刷新）。
+   */
+  async function check(manual = false, upgradeOnly = false) {
     if (!manual && (!vscode.workspace.getConfiguration("antigravityProxy").get("client.detectOnStartup", true) || context.globalState.get(NEVER_KEY))) return;
     if (!await exclusive(detect)) return;
     const target = dir;
+    // 仅版本落后（已安装版本早于安装包）：给出升级提示，点按钮才执行；升级复用冲突修复流程（客户端在运行时先模态确认再关闭，备份后覆盖，重开并复检）
+    if (state === "conflict" && outdated) {
+      const key = target + ":outdated:" + outdated.packaged;
+      if (!manual && key === lastPrompt) return;
+      lastPrompt = key;
+      const upgrade = t("client.hubUpgrade"), never = t("client.neverAsk");
+      const choice = await ui.showWarningMessage(t("client.hubUpgradeAvailable", { from: outdated.installed, to: outdated.packaged }), upgrade, t("common.later"), never);
+      if (choice === never) await context.globalState.update(NEVER_KEY, true);
+      if (choice === upgrade) await exclusive(() => repairWithRestart(target));
+      return;
+    }
+    // 启动自检只关心升级提示：缺失、不完整、冲突但非版本落后等状态在这里不弹窗
+    if (upgradeOnly) return;
     if (state !== "missing" && state !== "incomplete") {
       lastPrompt = "";
       if (manual) {

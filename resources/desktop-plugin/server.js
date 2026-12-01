@@ -397,6 +397,11 @@ function createDesktopMcpServer(opts = {}) {
           style: { type: "string" },
           unit: { type: "string" },
           clientPlacement: { type: "string" },
+          clientTitlePlacement: { type: "string" },
+          clientUsagePlacement: { type: "string" },
+          // 步骤内 MCP 详情与价目同步开关：此前漏列，additionalProperties:false 会让监控页保存这两个键被拒
+          clientMcpDetail: { type: "boolean" },
+          priceSync: { type: "boolean" },
           clientTitleFloat: { type: "boolean" },
           clientUsageFloat: { type: "boolean" },
           clientAutoSide: { type: "boolean" },

@@ -228,3 +228,27 @@ test("安装包缺少桌面插件载荷：目标目录存在时报 noSource，�
   assert.equal(r.status, "noSource");
   assert.equal(r.installed, false);
 });
+
+test("版本方向：已安装版本早于安装包才标为可升级（按数字段比较，2.6.9 早于 2.6.10）；更新版本或同版本内容被改动的冲突不带升级标记", async (t) => {
+  const f = fixture(t);
+  const state = async () => D.detectDesktopPlugin(f.use(() => listed([entry])));
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "1.2.0" }));
+  let r = await state();
+  assert.equal(r.status, "conflict");
+  assert.deepEqual(r.versionMismatch, { installed: "1.2.0", packaged: "1.2.3", outdated: true });
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "1.3.0" }));
+  r = await state();
+  assert.deepEqual(r.versionMismatch, { installed: "1.3.0", packaged: "1.2.3", outdated: false });
+  // 数字段按数值比较，不能按字符串比较
+  f.write(f.src, "plugin.json", JSON.stringify({ ...entry, version: "2.6.10" }));
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "2.6.9" }));
+  r = await state();
+  assert.equal(r.versionMismatch.outdated, true);
+  // 同版本但内容被改动：仍是冲突，但没有版本信息，不会被当成可升级
+  f.write(f.src, "plugin.json", JSON.stringify({ ...entry, version: "1.2.3" }));
+  f.publish();
+  f.write(f.dst, "shared/extra.js", "corrupt");
+  r = await state();
+  assert.equal(r.status, "conflict");
+  assert.equal("versionMismatch" in r, false);
+});

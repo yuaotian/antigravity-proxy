@@ -52,6 +52,8 @@
   const POP_MAX_H = 630;
   const SESSION_POLL_MS = 3000;
   const TODAY_POLL_MS = 30000;
+  // 设置回读间隔：在别处（监控页、另一窗口）改了设置后，聊天页最迟这么久跟上
+  const CONFIG_POLL_MS = 5000;
   const QUOTA_POLL_MS = 60000;
   /** 用量面板的时间区间（自然日对齐、含今天）；再加上“本会话”共五个视图 */
   const PERIODS = ["today", "d3", "d7", "d30"];
@@ -148,14 +150,16 @@
 
   /** 当前页面使用的字段清单（客户端与 IDE 各用一套设置） */
   const fieldList = (kind) => state.config[Core.fieldsKey(kind, state.client)];
-  /** 客户端摘要的放置位置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
-  const placement = () => (state.client ? state.config.clientPlacement : "");
+  /** 客户端摘要位的放置位置：会话概览（title）与额度与用量（usage）各自独立设置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
+  const placementOf = (kind) => (state.client ? state.config[kind === "title" ? "clientTitlePlacement" : "clientUsagePlacement"] : "");
   /** 客户端：会话概览 / 额度与用量各自可设为「悬浮」（标题栏图标 + 悬浮卡片）；两者都悬浮时合并成一个面板 */
   const floatOn = (kind) => state.client && state.config[kind === "title" ? "clientTitleFloat" : "clientUsageFloat"] === true;
   const mergedOn = () => floatOn("title") && floatOn("usage");
   const mergedOf = (o) => Boolean(o) && o.kind === "title" && mergedOn();
-  // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复
-  const isDock = () => placement() === "dock" && !floatOn("title") && !floatOn("usage");
+  // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复；右侧固定按面板种类分别判断
+  const isDockKind = (kind) => placementOf(kind) === "dock" && !floatOn("title") && !floatOn("usage");
+  const isDock = () => isDockKind("title") || isDockKind("usage");
+  const openIsDock = () => Boolean(state.open) && isDockKind(state.open.kind);
   /** 只提示本端插件状态，不要求启动对端。 */
   const bridgeDownText = () => L(state.bridgeAmbiguous ? "ambiguousClient" : state.client ? "noBridgeClient" : "bridgeDown");
   let confirmedConfig = Core.sanitizeConfig({});
@@ -628,7 +632,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (state.pendingSave) return;
     confirmedConfig = Core.sanitizeConfig(cfg);
     state.configLoaded = true;
-    const floatBefore = `${floatOn("title")}|${floatOn("usage")}`;
+    const layoutSig = () => [floatOn("title"), floatOn("usage"), placementOf("title"), placementOf("usage")].join("|");
+    const floatBefore = layoutSig();
     state.config = next;
     // 固定显示：设置确认加载后展开一次进度与子智能体侧卡；用户随后手动隐藏（图标 / Esc）则保持隐藏，直到再次点击图标；关闭固定显示后，下次开启再次生效
     if (state.client) {
@@ -636,7 +641,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       else state.rail.pinApplied = false;
     }
     // 悬浮设置变化（例如在监控页改的）时，摘要位需要重新落脚与适配
-    if (`${floatOn("title")}|${floatOn("usage")}` !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
+    if (layoutSig() !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
     if (!state.langPinned && typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
   }
 
@@ -699,7 +704,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         titleFields: Core.serializeFields(c.titleFields),
         usageFields: Core.serializeFields(c.usageFields),
         // 桌面客户端独立保存的三项
-        clientPlacement: c.clientPlacement,
+        clientTitlePlacement: c.clientTitlePlacement,
+        clientUsagePlacement: c.clientUsagePlacement,
         clientTitleFields: Core.serializeFields(c.clientTitleFields),
         clientUsageFields: Core.serializeFields(c.clientUsageFields),
         // 悬浮与自动展开右侧栏（布尔）
@@ -905,7 +911,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
     // 摘要位挂在窗格标题栏（titlebar / dock）时用 at-bar 样式；挂在输入框内（composer / model 位置）不用
-    const atBar = state.client && (floatOn(kind) || clientHome(pane) === "bar");
+    const atBar = state.client && (floatOn(kind) || clientHome(pane, kind) === "bar");
     slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
@@ -1003,8 +1009,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   /** 桌面客户端里摘要位的落脚处：left=输入框左组里模型按钮之后；right=输入框右组最前面；bar=窗格标题栏。model 位置找不到模型按钮时回落到 right */
-  function clientHome(pane) {
-    const p = placement();
+  function clientHome(pane, kind) {
+    const p = placementOf(kind);
     if (p === "model") return modelAnchor(pane) ? "left" : "right";
     return p === "composer" ? "right" : "bar";
   }
@@ -1075,9 +1081,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     }
     // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
     // 按摘要位实际落脚处选预算：模型旁用左组余量，输入框右侧用右组余量，标题栏用标题栏余量
-    const home = clientHome(pane);
-    // 悬浮项恒落在标题栏，其余摘要位按设置的位置取预算
-    const homeOf = (slot) => (floatOn(slot === pane.titleSlot ? "title" : "usage") ? "bar" : home);
+    // 两个摘要位各取各自设置的位置；悬浮项恒落在标题栏
+    const homeOf = (slot) => { const kind = slot === pane.titleSlot ? "title" : "usage"; return floatOn(kind) ? "bar" : clientHome(pane, kind); };
     const budget = (slot) => { const hm = homeOf(slot); return hm === "left" ? modelBudget(pane, slot) : hm === "right" ? usageBudget(pane, slot) : barBudget(pane, slot); };
     // 悬浮项只显示图标，不参与宽度收缩；点击展开悬浮面板
     const fitOne = (slot, kind) => { if (floatOn(kind)) { slot.hidden = false; slot.classList.add("agp-icon"); } else fitSlot(slot, () => budget(slot)); };
@@ -1449,13 +1454,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const list = fieldList(kind);
     const seg = (act, items, cur) => h("span", { class: "agp-segbtns", role: "group" },
       items.map(([id, text]) => h("button", { type: "button", "data-act": act, "data-id": id, "data-fkey": `${act}:${id}`, "aria-pressed": cur === id ? "true" : "false" }, text)));
+    const places = [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]];
     const look = h("div", { class: "agp-sec" },
       secH("tune", L("hostAppearance")),
       h("div", { class: "agp-opt" }, h("span", { text: L("style") }), seg("style", [["a", `A ${L("styleA")}`], ["b", `B ${L("styleB")}`], ["c", `C ${L("styleC")}`], ["d", `D ${L("styleD")}`]], c.style)),
       h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
-      // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
-      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placement") }),
-        seg("place", [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null,
+      // 仅桌面客户端：会话概览与额度与用量各自选择位置（标题栏 / 模型旁 / 输入框 / 右侧固定），互不影响
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placeOverviewOpt") }), seg("placeT", places, c.clientTitlePlacement)) : null,
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placeUsageOpt") }), seg("placeU", places, c.clientUsagePlacement)) : null,
       // 仅桌面客户端：两个面板各自可设为悬浮（都悬浮时合并成一个）；开始运行时自动展开宿主右侧栏
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatTitle") }), seg("floatT", [["1", L("optOn")], ["0", L("optOff")]], c.clientTitleFloat ? "1" : "0")) : null,
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatUsage") }), seg("floatU", [["1", L("optOn")], ["0", L("optOff")]], c.clientUsageFloat ? "1" : "0")) : null,
@@ -1538,8 +1544,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (!pane) return;
     const o = state.open;
     if (o && o.pane === pane && !(o.kind === "title" && sessionUnavailable(pane))) return;
-    // 新对话（概览只有今日合计）与会话摘要不可用时，自动打开的是额度与用量；开始对话后由用户自行切换
-    openPop(sessionUnavailable(pane) || paneIsNew(pane) ? "usage" : "title", pane);
+    // 只有一个摘要位设为右侧固定时打开它；两个都固定时，新对话（概览只有今日合计）与会话摘要不可用时打开额度与用量，开始对话后由用户自行切换
+    const want = isDockKind("title") && isDockKind("usage") ? (sessionUnavailable(pane) || paneIsNew(pane) ? "usage" : "title") : isDockKind("usage") ? "usage" : "title";
+    if (want === "title" && sessionUnavailable(pane)) return;
+    openPop(want, pane);
   }
 
   /** @param {boolean} refocus @param {boolean} [byUser] 用户主动关闭（按钮 / Esc / 再次点击摘要）；页面变化导致的自动收起传 false */
@@ -1548,7 +1556,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     state.open = null;
     state.note = "";
     // 右侧固定模式下手动关闭后不再自动打开，直到用户再次点击摘要
-    if (isDock() && byUser) state.dockClosed = true;
+    if (o && isDockKind(o.kind) && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
     if (o) {
       renderPane(o.pane);
@@ -1563,7 +1571,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const d = s ? s.data : null;
     const t = state.today;
     const c = state.config;
-    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
+    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placementOf("title"), placementOf("usage"),
       state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, o.mcpCalls ? [o.mcpCalls.sampledAt, o.mcpCalls.rows.length] : null, state.config.clientMcpDetail,
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage")]);
   }
@@ -1580,7 +1588,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
       const parts = o.editing ? editorBody(editKindOf(o)) : mergedOf(o) ? mergedBody(o.pane) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
-      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDock() ? " agp-docked" : ""}`;
+      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDockKind(o.kind) ? " agp-docked" : ""}`;
       el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
       // 编辑页没有底栏时 foot 为 null，replaceChildren 会把 null 当成文字插入，这里过滤掉
       el.replaceChildren(...[popHead(o.kind, o.pane), h("div", { class: "agp-pop-scroll" }, parts.body), parts.foot].filter(Boolean));
@@ -1619,14 +1627,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
     // 悬浮卡片与宿主 Overview 卡片同量级（约 320px），不使用普通面板的 400px
     // 编辑页的「位置」分段有四项，340px 会被裁切，编辑时仍用 400px
-    const width = Math.max(220, Math.min(isDock() || (floatOn(o.kind) && !o.editing) ? 340 : 400, box.width - 16, innerWidth - 16));
+    const width = Math.max(220, Math.min(isDockKind(o.kind) || (floatOn(o.kind) && !o.editing) ? 340 : 400, box.width - 16, innerWidth - 16));
     const left = Math.max(8, Math.min(box.right - 8 - width, innerWidth - 8 - width));
     popEl.style.width = `${width}px`;
     popEl.style.left = `${left}px`;
     const chip = chipOf(o);
     const chipTop = chip ? chip.getBoundingClientRect().top : -1;
     const atTop = chipTop >= 0 ? chipTop < innerHeight / 2 : o.kind === "title";
-    if (isDock()) {
+    if (isDockKind(o.kind)) {
       const top = pane.bar.getBoundingClientRect().bottom + 4;
       // 面板与输入框水平方向有重叠时止于输入框上方，不遮挡发送按钮
       let bottom = Math.min(box.bottom, innerHeight);
@@ -1716,12 +1724,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         break;
       case "done": o.editing = false; break;
       case "reset": c[listKey] = Core.sanitizeFields(editKindOf(o), null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
-      case "place":
-        // 客户端切换显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
+      case "placeT": case "placeU":
+        // 客户端分别切换会话概览 / 额度与用量的显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
         if (state.client && Core.PLACEMENTS.includes(id)) {
-          c.clientPlacement = id;
+          const key = act === "placeT" ? "clientTitlePlacement" : "clientUsagePlacement";
+          c[key] = id;
           state.dockClosed = false;
-          saveConfig("clientPlacement");
+          saveConfig(key);
           for (const p of state.panes.values()) p.needFit = true;
           queueScan();
         }
@@ -1768,7 +1777,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function onDocPointerDown(e) {
     // 右侧固定面板不随点击外部收起
-    if (!state.open || !popEl || isDock()) return;
+    if (!state.open || !popEl || openIsDock()) return;
     const t = e.target;
     const chip = chipOf(state.open);
     if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)))) return;
@@ -1782,7 +1791,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const a = document.activeElement;
     const inside = a && ((popEl && popEl.contains(a)) || (chip && chip.contains(a)));
     // 右侧固定面板只在焦点位于面板内时响应 Esc（在输入框里按 Esc 停止生成不应收起面板）
-    if (isDock() && !inside) return;
+    if (openIsDock() && !inside) return;
     // 焦点在面板里时独占 Esc（避免宿主把 Esc 当成“停止生成”）；焦点在别处时只顺带收起面板
     if (inside) { e.preventDefault(); e.stopPropagation(); }
     closePop(Boolean(inside));
@@ -1844,35 +1853,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    * 每次扫描都确认位置，宿主重渲染把它们挤走时放回去。
    */
   function placeClientSlots(pane, toolbar) {
-    // 有悬浮项时两个摘要位分别落脚（见 placeFloatSlots）；否则沿用同一落脚处
-    if (floatOn("title") || floatOn("usage")) { placeFloatSlots(pane, toolbar); return; }
-    const t = pane.titleSlot;
-    const u = pane.usageSlot;
-    const home = clientHome(pane);
-    if (home === "left") {
-      // 模型旁：插在输入框左组里模型按钮所在节点之后（左组 flex-1，右侧有空位，不挤压模型按钮）
-      const anchor = modelAnchor(pane);
-      pane.usageHome = true;
-      if (anchor.nextElementSibling !== t || t.nextElementSibling !== u) {
-        anchor.after(t, u);
-        pane.needFit = true;
-      }
-      return;
-    }
-    if (home === "right") {
-      const right = pane.footerRight;
-      pane.usageHome = Boolean(right);
-      if (right && (right.firstElementChild !== t || t.nextElementSibling !== u)) {
-        right.prepend(t, u);
-        pane.needFit = true;
-      }
-      return;
-    }
-    pane.usageHome = Boolean(toolbar);
-    if (toolbar && (toolbar.previousElementSibling !== u || u.previousElementSibling !== t)) {
-      toolbar.before(t, u);
-      pane.needFit = true;
-    }
+    // 两个摘要位各自按自己设置的位置落脚（见 placeFloatSlots）；悬浮项恒落在标题栏
+    placeFloatSlots(pane, toolbar);
   }
 
   /**
@@ -1880,8 +1862,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    * 同一落脚处内会话概览在前、额度与用量在后。每次扫描都确认位置，顺序已正确时不移动（避免反复触发 DOM 变更）。
    */
   function placeFloatSlots(pane, toolbar) {
-    const home = clientHome(pane);
-    const homeOf = (kind) => (floatOn(kind) ? "bar" : home);
+    const homeOf = (kind) => (floatOn(kind) ? "bar" : clientHome(pane, kind));
     const groups = { bar: [], left: [], right: [] };
     for (const [kind, slot] of [["title", pane.titleSlot], ["usage", pane.usageSlot]]) groups[homeOf(kind)].push(slot);
     // 标题栏：从靠近工具栏的一端往前排，保证 [会话概览][额度与用量][工具栏]
@@ -2370,9 +2351,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
     }
+    // 设置每 5 秒回读一次，别处（监控页、另一窗口）的修改很快热更新到本页；本页有未写入的修改时 applyConfig 会跳过
+    if (sec % (CONFIG_POLL_MS / 1000) === 0) loadConfig().then(renderAll);
     if (sec % (TODAY_POLL_MS / 1000) === 0) {
       loadToday().then(renderAll);
-      loadConfig().then(renderAll);
       // 区间用量只在面板打开时刷新，避免没人看时反复扫会话库
       if (state.open) loadPeriods().then(renderAll);
     }
@@ -2466,7 +2448,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       })),
       bridges: state.bridges.length, bridgeDown: state.bridgeDown, bridgeAmbiguous: state.bridgeAmbiguous, quotaGroups: state.quota.map((g) => g.id),
       today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit, clientTitleFloat: state.config.clientTitleFloat, clientUsageFloat: state.config.clientUsageFloat, clientAutoSide: state.config.clientAutoSide, clientRailPinned: state.config.clientRailPinned },
-      client: state.client, placement: placement(), dockClosed: state.dockClosed,
+      client: state.client, placement: { title: placementOf("title"), usage: placementOf("usage") }, dockClosed: state.dockClosed,
       rail: { open: state.rail.open, live: railLive(railPane()), shown: Boolean(railEl && !railEl.hidden), glow: Boolean(glowEl && glowEl.classList.contains("agp-on")), local: state.rail.local ? { n: state.rail.local.rows.length, active: state.rail.local.active, states: state.rail.local.rows.map((x) => [String(x.id).slice(0, 8), x.status, x.raw, x.stepCount]) } : null },
       open: state.open ? { kind: state.open.kind, editing: state.open.editing } : null,
     }),

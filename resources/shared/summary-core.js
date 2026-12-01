@@ -105,7 +105,7 @@
       statistics: "统计", mcpToolCalls: "MCP 工具调用", skillInvocations: "技能调用", subagentInvocations: "子智能体调用", sessionCompression: "会话压缩",
       viewMcpDetails: "查看 MCP 工具详情", viewToolCall: "查看工具调用详情", parameters: "参数", returnValue: "返回值", copyAll: "全部复制", copyParameters: "复制参数", copyReturnValue: "复制返回值",
       subagentConfig: "子智能体配置", globalSettings: "全局设置", model: "模型", thinkingLevel: "思考等级", timeout: "超时时间", maxRetries: "最大重试次数", agentOverrides: "单个代理覆盖",
-      railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错",
+      railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", placeOverviewOpt: "会话概览：显示位置", placeUsageOpt: "额度与用量：显示位置", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错",
     },
     en: {
       switchLanguage: "Switch language", langName: "English",
@@ -142,7 +142,7 @@
       statistics: "Statistics", mcpToolCalls: "MCP tool calls", skillInvocations: "Skill invocations", subagentInvocations: "Subagent invocations", sessionCompression: "Session compression",
       viewMcpDetails: "View MCP tool details", viewToolCall: "View tool call details", parameters: "Parameters", returnValue: "Return value", copyAll: "Copy all", copyParameters: "Copy parameters", copyReturnValue: "Copy return value",
       subagentConfig: "Subagent configuration", globalSettings: "Global settings", model: "Model", thinkingLevel: "Thinking level", timeout: "Timeout", maxRetries: "Max retries", agentOverrides: "Agent overrides",
-      railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error",
+      railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", placeOverviewOpt: "Session overview: position", placeUsageOpt: "Quota & usage: position", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error",
     },
     ru: {
       switchLanguage: "Сменить язык", langName: "Русский",
@@ -179,7 +179,7 @@
       statistics: "Статистика", mcpToolCalls: "Вызовы инструментов MCP", skillInvocations: "Вызовы навыков", subagentInvocations: "Вызовы подагентов", sessionCompression: "Сжатие сессии",
       viewMcpDetails: "Просмотреть детали инструмента MCP", viewToolCall: "Просмотреть детали вызова", parameters: "Параметры", returnValue: "Возвращаемое значение", copyAll: "Копировать всё", copyParameters: "Копировать параметры", copyReturnValue: "Копировать возвращаемое значение",
       subagentConfig: "Конфигурация субагента", globalSettings: "Глобальные параметры", model: "Модель", thinkingLevel: "Уровень обдумывания", timeout: "Истечение времени", maxRetries: "Максимум попыток", agentOverrides: "Переопределение агентов",
-      railPlacement: "Позиция правой боковой панели", floatingRail: "Плавающая", dockedRight: "Закреплённая справа", autoShowProgress: "Автоматически показывать прогресс при вызовах ИИ", pinProgress: "Закрепить прогресс", priceSyncOpt: "Раз в сутки синхронизировать цены моделей с models.dev (ваши цены приоритетнее)", mcpDetailOpt: "Показывать параметры и результаты вызовов MCP в шагах (читает содержимое сеанса)", mcpDetailTitle: "Сведения о вызовах MCP", mcpDetailOff: "Выключено: включите «Показывать параметры и результаты вызовов MCP в шагах» в настройках", mcpDetailNone: "В последних шагах нет вызовов MCP", mcpNoResult: "Результат не получен", mcpTruncated: "Слишком длинно, обрезано", mcpErrored: "Ошибка",
+      railPlacement: "Позиция правой боковой панели", floatingRail: "Плавающая", dockedRight: "Закреплённая справа", autoShowProgress: "Автоматически показывать прогресс при вызовах ИИ", pinProgress: "Закрепить прогресс", placeOverviewOpt: "Обзор сессии: расположение", placeUsageOpt: "Квоты и использование: расположение", priceSyncOpt: "Раз в сутки синхронизировать цены моделей с models.dev (ваши цены приоритетнее)", mcpDetailOpt: "Показывать параметры и результаты вызовов MCP в шагах (читает содержимое сеанса)", mcpDetailTitle: "Сведения о вызовах MCP", mcpDetailOff: "Выключено: включите «Показывать параметры и результаты вызовов MCP в шагах» в настройках", mcpDetailNone: "В последних шагах нет вызовов MCP", mcpNoResult: "Результат не получен", mcpTruncated: "Слишком длинно, обрезано", mcpErrored: "Ошибка",
     },
   };
 
@@ -302,6 +302,9 @@
     const r = raw && typeof raw === "object" ? raw : {};
     const style = STYLES.includes(String(r.style)) ? String(r.style) : "a";
     const unit = UNITS.includes(String(r.unit)) ? String(r.unit) : "cn";
+    // 放置位置：合法取值之一，否则回到备用值（旧版单一 clientPlacement），最后回到标题栏
+    const place = (v, legacy) => (PLACEMENTS.includes(String(v)) ? String(v) : PLACEMENTS.includes(String(legacy)) ? String(legacy) : "titlebar");
+    const titlePlace = place(r.clientTitlePlacement, r.clientPlacement);
     // 用户价目先校验；下方再合并内置默认价目
     const prices = sanitizeUserPrices(r.prices);
     const taken = new Set(Object.keys(prices).map(normPriceKey));
@@ -322,7 +325,11 @@
       titleFields: sanitizeFields("title", r.titleFields),
       usageFields: sanitizeFields("usage", r.usageFields),
       // 桌面客户端独立的一套：放置位置与两组字段（与 IDE 互不影响）
-      clientPlacement: PLACEMENTS.includes(String(r.clientPlacement)) ? String(r.clientPlacement) : "titlebar",
+      // 会话概览与额度与用量各自独立的放置位置；新字段没设置时沿用旧版单一的 clientPlacement
+      clientTitlePlacement: titlePlace,
+      clientUsagePlacement: place(r.clientUsagePlacement, r.clientPlacement),
+      // 已弃用：旧版页面只认这个字段，取值与会话概览的位置相同，仅为兼容旧页面而保留
+      clientPlacement: titlePlace,
       // 客户端：两个面板各自可设为「悬浮」（都悬浮则合并）；开始运行时自动展开宿主右侧栏（默认开启，可关闭）
       clientTitleFloat: r.clientTitleFloat === true,
       clientUsageFloat: r.clientUsageFloat === true,

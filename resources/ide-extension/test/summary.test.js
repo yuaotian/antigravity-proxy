@@ -1033,3 +1033,33 @@ test("价目合并：用户价目 > 同步价目 > 内置默认；priceSync 关�
   assert.equal(count(Core.sanitizeConfig({ syncedPrices: many }).prices), 200);
   assert.equal(count(Core.sanitizeConfig({ prices: many }).prices), 64);
 });
+
+test("桌面客户端摘要设置：会话概览与额度与用量的放置位置各自独立，旧的单一 clientPlacement 只作兜底", async () => {
+  const d0 = Core.sanitizeConfig({});
+  assert.deepEqual([d0.clientTitlePlacement, d0.clientUsagePlacement], ["titlebar", "titlebar"]);
+  // 旧配置只有 clientPlacement：两者都沿用它（迁移兜底）
+  const legacy = Core.sanitizeConfig({ clientPlacement: "dock" });
+  assert.deepEqual([legacy.clientTitlePlacement, legacy.clientUsagePlacement], ["dock", "dock"]);
+  // 新字段各自生效、互不影响，并优先于旧字段
+  const mixed = Core.sanitizeConfig({ clientPlacement: "dock", clientTitlePlacement: "model", clientUsagePlacement: "composer" });
+  assert.deepEqual([mixed.clientTitlePlacement, mixed.clientUsagePlacement], ["model", "composer"]);
+  // 只设一个：另一个回到默认
+  const onlyUsage = Core.sanitizeConfig({ clientUsagePlacement: "composer" });
+  assert.deepEqual([onlyUsage.clientTitlePlacement, onlyUsage.clientUsagePlacement], ["titlebar", "composer"]);
+  // 非法值回退到标题栏
+  const bad = Core.sanitizeConfig({ clientTitlePlacement: "bogus", clientUsagePlacement: 3 });
+  assert.deepEqual([bad.clientTitlePlacement, bad.clientUsagePlacement], ["titlebar", "titlebar"]);
+  // 桌面设置层：分别保存两个键、互不覆盖；非法值整笔拒绝
+  const { createDesktopSummary } = require("../../desktop-plugin/desktop-summary.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-place-"));
+  try {
+    const d = createDesktopSummary({ home, dataDir: path.join(home, "data") });
+    assert.equal((await d.saveConfig({ clientTitlePlacement: "model" })).ok, true);
+    assert.equal((await d.saveConfig({ clientUsagePlacement: "dock" })).ok, true);
+    let c = d.getConfig();
+    assert.deepEqual([c.clientTitlePlacement, c.clientUsagePlacement], ["model", "dock"]);
+    assert.equal((await d.saveConfig({ clientUsagePlacement: "bogus" })).reason, "invalid_setting");
+    c = d.getConfig();
+    assert.deepEqual([c.clientTitlePlacement, c.clientUsagePlacement], ["model", "dock"]);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

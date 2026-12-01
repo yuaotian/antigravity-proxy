@@ -1141,11 +1141,15 @@ function activate(context) {
   // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
   // 旧补丁的非模态通知可能一直未回答，监控检测不应排队等待该选择。
-  const checkDesktop = () => {
+  const checkDesktop = (first = false) => {
     void runClientPatchCheck(); // 独立的代理补丁维护流程不属于监控插件互检。
-    if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) void desktopHub.refresh();
+    if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) {
+      const refreshed = desktopHub.refresh();
+      // 只在 IDE 启动后的首次自检里再核对一次安装包版本：桌面插件版本落后时给出「升级」提示（点了才执行，客户端在运行会先确认再关闭）；之后每 10 分钟的复检只刷新状态，不再弹窗
+      if (first === true) void refreshed.then(() => desktopHub.check(false, true)).catch((e) => log("warn", `桌面插件升级检测失败：${/** @type {Error} */ (e).message || String(e)}`));
+    }
   };
-  const clientPatchStartup = setTimeout(checkDesktop, 6000);
+  const clientPatchStartup = setTimeout(() => checkDesktop(true), 6000);
   const clientPatchTimer = setInterval(checkDesktop, 10 * 60 * 1000);
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
   context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });

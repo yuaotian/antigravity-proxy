@@ -16,7 +16,7 @@ function fixture(options = {}) {
   const ops = {
     findClientDirs: () => options.noDefault ? [] : ["DESKTOP"],
     isDesktopClientDir: p => ["DESKTOP", "CUSTOM"].includes(p),
-    detectDesktopPlugin: async () => ({ status, via: status === "unconfirmed" ? "dir" : "", error: "" }),
+    detectDesktopPlugin: async () => ({ status, via: status === "unconfirmed" ? "dir" : "", error: "", ...(options.versionMismatch && status === "conflict" ? { versionMismatch: options.versionMismatch } : {}) }),
     installDesktopPlugin: async () => {
       calls.installs++; calls.order.push("install");
       status = options.after || "installed";
@@ -136,4 +136,53 @@ test("冲突修复失败：给出日志，先前在运行的客户端被恢复�
   assert.ok(bad.calls.prompts.some(p => p.startsWith("client.hubConflictFailed")));
   assert.deepEqual(bad.calls.opens, [{ dir: "DESKTOP", allowClose: false }]);
   assert.ok(!bad.calls.prompts.includes("client.hubVerified"));
+});
+
+test("启动自检：仅版本落后的冲突给出升级提示，点升级才先确认再关闭、备份修复、重开；不自动执行", async () => {
+  const yes = (k) => (k === "client.hubUpgradeAvailable" ? "client.hubUpgrade" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined);
+  const mismatch = { installed: "2.6.8", packaged: "2.6.10", outdated: true };
+  const ok = fixture({ status: "conflict", versionMismatch: mismatch, respond: yes });
+  await ok.hub.check(false);
+  assert.ok(ok.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.equal(ok.calls.repairs, 1);
+  assert.deepEqual(ok.calls.order, ["close", "repair", "open"]);
+  // 选「稍后」：只提示，不关闭、不修复、不重开
+  const later = fixture({ status: "conflict", versionMismatch: mismatch, respond: (k) => (k === "client.hubUpgradeAvailable" ? "common.later" : undefined) });
+  await later.hub.check(false);
+  assert.ok(later.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.equal(later.calls.repairs, 0);
+  assert.deepEqual(later.calls.closes, []);
+  assert.deepEqual(later.calls.opens, []);
+  // 同一目标、同一安装包版本的启动提示不重复弹
+  await later.hub.check(false);
+  assert.equal(later.calls.prompts.filter((p) => p === "client.hubUpgradeAvailable").length, 1);
+  // 已安装版本更新（非落后）或没有版本信息的冲突：不出升级提示，也不修复
+  for (const versionMismatch of [{ installed: "2.7.0", packaged: "2.6.10", outdated: false }, undefined]) {
+    const other = fixture({ status: "conflict", versionMismatch, respond: yes });
+    await other.hub.check(false);
+    assert.ok(!other.calls.prompts.includes("client.hubUpgradeAvailable"));
+    assert.equal(other.calls.repairs, 0);
+  }
+});
+
+test("启动自检 upgradeOnly：只提示版本落后的升级；缺失状态不弹窗（常规 check 才提示）；点升级仍先确认再修复", async () => {
+  // 缺插件：启动自检不弹安装提示，保持原有的静默状态刷新
+  const missing = fixture({ status: "missing" });
+  await missing.hub.check(false, true);
+  assert.deepEqual(missing.calls.prompts, []);
+  assert.equal(missing.calls.installs, 0);
+  const normal = fixture({ status: "missing" });
+  await normal.hub.check(false);
+  assert.ok(normal.calls.prompts.includes("client.pluginMissing"));
+  // 版本落后：启动自检给出升级提示，选升级后先确认关闭客户端，再备份修复并重开
+  const yes = (k) => (k === "client.hubUpgradeAvailable" ? "client.hubUpgrade" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined);
+  const up = fixture({ status: "conflict", versionMismatch: { installed: "2.6.8", packaged: "2.6.10", outdated: true }, respond: yes });
+  await up.hub.check(false, true);
+  assert.ok(up.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.deepEqual(up.calls.order, ["close", "repair", "open"]);
+  // 冲突但不是版本落后（内容被改动、没有版本信息）：启动自检不弹窗
+  const other = fixture({ status: "conflict", respond: yes });
+  await other.hub.check(false, true);
+  assert.deepEqual(other.calls.prompts, []);
+  assert.equal(other.calls.repairs, 0);
 });
