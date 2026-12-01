@@ -50,7 +50,8 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore, SessionActivity } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync } = require("./lib/monitorShared");
+const HttpClient = require("./lib/httpClient");
 const { buildUsageView } = require("./lib/usageView");
 
 const CONFIG_SECTION = "antigravityProxy";
@@ -380,6 +381,17 @@ function activate(context) {
 
   // ---- 会话摘要位：version.dll 把注入脚本挂进 Agent 聊天页，本插件提供只读数据桥与设置读写 ----
   const summaryData = new SummaryDataMod.SummaryData();
+  // 模型价目同步：缓存放在插件全局存储；到期才联网（每天至多成功一次），只取官方价目；关闭 priceSync 后不联网，失败静默
+  const priceSyncFile = path.join(context.globalStorageUri.fsPath, "price-sync.json");
+  const syncPrices = async () => {
+    try {
+      if (!vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`).get("priceSync", true)) return;
+      await PriceSync.syncIfDue({ file: priceSyncFile, fetcher: HttpClient.request, proxy: getProxy() });
+    } catch { /* 同步失败不影响摘要，继续使用缓存或内置价目 */ }
+  };
+  // 启动后由 startupTimers 首次检查，之后每小时检查一次是否到期（到期才联网）
+  const priceTimer = setInterval(() => void syncPrices(), 3600000);
+  context.subscriptions.push({ dispose: () => clearInterval(priceTimer) });
   /** 用户自定义价目（不含内置项）：监控页价格页据此区分「内置 / 覆盖内置 / 自定义」；监控面板与数据桥共用这一个读取入口 */
   const summaryUserPrices = () => SummaryCore.sanitizeUserPrices(vscode.workspace.getConfiguration(`${CONFIG_SECTION}.summary`).get("prices", {}));
   /** 读取并校验摘要设置（字段、风格、单位、价目），附带当前界面语言 */
@@ -392,6 +404,9 @@ function activate(context) {
       titleFields: c.get("titleFields"),
       usageFields: c.get("usageFields"),
       prices: c.get("prices", {}),
+      // 联网同步价目：开关默认开启；这里只读本地缓存，联网由 syncPrices 负责
+      priceSync: c.get("priceSync", true),
+      syncedPrices: PriceSync.loadPrices(priceSyncFile),
     });
     // 只投递 IDE 自己的键，客户端旧配置由桌面插件在首次启动时自行迁移。
     const { enabled, style, unit, titleFields, usageFields, prices } = cfg;
@@ -1100,6 +1115,7 @@ function activate(context) {
     setTimeout(() => void showLoadStatus(), 3000),
     setTimeout(() => void ipInfo.get(), 2500),
     setTimeout(() => void runGeminiCheck(), 4000),
+    setTimeout(() => void syncPrices(), 6000),
     // 公开重置公告：避开启动高峰；仅在未关闭定时公告检查时自动静默拉取，尊重用户 announcementIntervalSeconds=0 设置
     setTimeout(() => {
       if (getSettings().announcementIntervalSeconds > 0) {

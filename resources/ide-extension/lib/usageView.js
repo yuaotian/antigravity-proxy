@@ -27,7 +27,7 @@ function buildConfigView(cfg, host = "ide") {
     }
   }
   const pick = (/** @type {any} */ c) => ({ enabled: c.enabled, style: c.style, unit: c.unit, ...(host === "desktop"
-    ? { clientPlacement: c.clientPlacement, clientTitleFields: c.clientTitleFields, clientUsageFields: c.clientUsageFields, clientTitleFloat: c.clientTitleFloat, clientUsageFloat: c.clientUsageFloat, clientAutoSide: c.clientAutoSide }
+    ? { clientPlacement: c.clientPlacement, clientTitleFields: c.clientTitleFields, clientUsageFields: c.clientUsageFields, clientTitleFloat: c.clientTitleFloat, clientUsageFloat: c.clientUsageFloat, clientAutoSide: c.clientAutoSide, clientRailPinned: c.clientRailPinned }
     : { titleFields: c.titleFields, usageFields: c.usageFields }) });
   return { ...pick(cfg), defaults: pick(def), names };
 }

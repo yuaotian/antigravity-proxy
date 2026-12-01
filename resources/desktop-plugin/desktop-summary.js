@@ -15,9 +15,10 @@ const { SummaryData } = shared("summary-data.js", "../shared");
 const { SummaryBridge } = shared("summaryBridge.js", "../ide-extension/lib");
 const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
 const { readSessionActivity } = shared("session-activity.js", "../shared");
+const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
 
-const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "prices"];
+const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "prices"];
 const own = (v, key) => Object.prototype.hasOwnProperty.call(v, key);
 const root = (home) => path.join(home, ".gemini", "antigravity-proxy");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,7 +65,7 @@ function validate(patch) {
   const out = {};
   for (const k of Object.keys(patch)) {
     const v = patch[k];
-    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : k === "clientPlacement" ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
+    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : k === "clientPlacement" ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
     if (k === "clientTitleFields" || k === "clientUsageFields") {
       const kind = k === "clientTitleFields" ? "title" : "usage";
       if (!Array.isArray(v) || v.length > 16 || v.some((x) => !own(Core.FIELDS[kind], typeof x === "string" ? x : x?.id))) throw new Error("invalid_setting");
@@ -111,6 +112,7 @@ function createDesktopSummary(opts = {}) {
   const home = opts.home || os.homedir();
   const dataDir = resolveDataDir(opts.dataDir, opts.pluginData, home);
   const file = path.join(dataDir, "summary-settings.json");
+  const priceFile = path.join(dataDir, "price-sync.json");
   const data = opts.data || new SummaryData({ homeDir: home });
   function read() {
     // 仅 ENOENT 触发一次性迁移。现有文件损坏时保留现场，不覆盖用户设置。
@@ -126,7 +128,8 @@ function createDesktopSummary(opts = {}) {
     return validate(j.settings);
   }
   function getConfig() {
-    const full = Core.sanitizeConfig(read());
+    // 同步价目只读本地缓存文件（不联网）；priceSync 为 false 时 sanitizeConfig 会忽略它
+    const full = Core.sanitizeConfig({ ...read(), syncedPrices: PriceSync.loadPrices(priceFile) });
     return Object.fromEntries(KEYS.map((k) => [k, full[k]]));
   }
   async function saveConfig(patch) {
@@ -165,7 +168,13 @@ function createDesktopSummary(opts = {}) {
   const getUsage = (lang = "zh-cn") => buildUsageView({ host: "desktop", summaryData: data,
     getSummaryConfig: () => ({ ...getConfig(), lang: Core.resolveLang(lang) }), getUserPrices: () => read().prices || {} });
   const inspectOwner = opts.inspectOwner || inspectDesktopOwner;
-  let start, refresh, bridge;
+  // 模型价目同步：到期才联网（每天至多成功一次），只取官方价目写入本地缓存；priceSync 关闭、设置损坏或没有 fetcher 时不联网，失败静默，不影响摘要
+  const syncPrices = async () => {
+    if (closed || !opts.fetcher) return;
+    try { if (read().priceSync === false) return; } catch { return; }
+    await PriceSync.syncIfDue({ file: priceFile, fetcher: opts.fetcher, proxy: opts.getProxy ? opts.getProxy() : null });
+  };
+  let start, refresh, bridge, priceTimer;
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";
   let closed = false;
@@ -187,11 +196,15 @@ function createDesktopSummary(opts = {}) {
         bridgeState = "running";
         refresh = setInterval(() => bridge.writeRegistry(), 60000);
         refresh.unref();
+        // 价目同步：启动后稍等再取，之后每小时检查一次是否到期（到期才联网）；任何失败都不抛出
+        setTimeout(() => void syncPrices().catch(() => {}), 8000).unref();
+        priceTimer = setInterval(() => void syncPrices().catch(() => {}), 3600000);
+        priceTimer.unref();
         return port;
       }).catch((e) => { start = null; bridgeState = "startFailed"; throw e; });
       return start;
     },
-    dispose() { closed = true; clearInterval(refresh); if (bridge?.server) bridge.dispose(); },
+    dispose() { closed = true; clearInterval(refresh); clearInterval(priceTimer); if (bridge?.server) bridge.dispose(); },
   };
 }
 

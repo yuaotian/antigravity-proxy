@@ -500,6 +500,9 @@ test("客户端摘要设置：悬浮与自动展开右侧栏三个布尔项的�
   const bad = Core.sanitizeConfig({ clientTitleFloat: "yes", clientUsageFloat: 1, clientAutoSide: "no" });
   assert.deepEqual([bad.clientTitleFloat, bad.clientUsageFloat, bad.clientAutoSide], [false, false, true]);
   assert.equal(Core.sanitizeConfig({ clientAutoSide: false }).clientAutoSide, false);
+  assert.equal(cfg.clientRailPinned, false);
+  assert.equal(Core.sanitizeConfig({ clientRailPinned: true }).clientRailPinned, true);
+  assert.equal(Core.sanitizeConfig({ clientRailPinned: "yes" }).clientRailPinned, false);
   const { createDesktopSummary } = require("../../desktop-plugin/desktop-summary.js");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-float-"));
   try {
@@ -694,7 +697,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "8", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "12", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -705,7 +708,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "8", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "12", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
@@ -837,4 +840,196 @@ test("桌面客户端摘要设置：默认放在标题栏，字段与 IDE 各用
   assert.deepEqual(list[0], { id: "io", on: true });
   assert.equal(list.length, Object.keys(Core.FIELDS.title).length);
   assert.ok(list.slice(1).every((x) => x.on === false));
+});
+
+test("运行进度：按 hostSource 只读步骤元数据并剔除他会话生成，不含正文；范围不符、不存在或非法 ID 返回 null", { skip: !getDatabaseSync() }, () => {
+  const DatabaseSync = getDatabaseSync();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-progress-"));
+  const dir = path.join(home, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const id = "0a1b2c3d-5555-6666-7777-888899990000";
+  const other = "0a1b2c3d-9999-9999-9999-000000000000";
+  const secret = "TOP-SECRET-PROGRESS-TEXT";
+  const ts = (field, seconds) => bytesField(field, varintField(1, seconds));
+  try {
+    const db = new DatabaseSync(path.join(dir, `${id}.db`));
+    db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, status INTEGER, step_payload BLOB);");
+    // 第 0 条生成记录属于本会话；第 1 条克隆自其他会话（分叉），对应的生成步骤必须剔除
+    [[0, id], [1, other]].forEach(([i, cascadeId]) => {
+      const b = genBlob({ input: 1, output: 1, cacheRead: 1, ttftMs: 1000, decodeMs: 1000, modelSlug: "gemini-4-neon", cascadeId });
+      db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(i, b, b.length);
+    });
+    const add = db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)");
+    add.run(0, Buffer.concat([ts(1, 100), ts(32, 100), ts(8, 103)]), 3, Buffer.from(secret));
+    add.run(1, stepMeta({ tsMs: 101000, genIndex: 1 }), 3, Buffer.from(secret));
+    add.run(2, Buffer.concat([ts(1, 104), ts(32, 105)]), 2, Buffer.from(secret));
+    db.close();
+
+    const data = new SummaryData({ homeDir: home });
+    const p = data.progress(id, "desktop");
+    assert.ok(p.sampledAt > 0);
+    assert.equal(p.truncated, false);
+    assert.deepEqual(p.rows.map((r) => r.index), [2, 0]);
+    assert.equal(p.rows[0].running, true);
+    assert.equal(p.rows[0].completedMs, null);
+    assert.deepEqual([p.rows[1].startedMs, p.rows[1].completedMs, p.rows[1].running], [100000, 103000, false]);
+    assert.equal(JSON.stringify(p).includes(secret), false);
+    // 范围不符 / 不存在的会话 / 非法 ID：未知（null），不当作空列表
+    assert.equal(data.progress(id, "ide"), null);
+    assert.equal(data.progress("ffffffff-0000-0000-0000-000000000000", "desktop"), null);
+    assert.equal(data.progress("../etc", "desktop"), null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("摘要数据桥：/v1/progress 仅桌面桥提供，校验令牌与会话 ID，原样返回只读进度", async () => {
+  const dirs = [];
+  const calls = [];
+  const make = (host) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-bridge-progress-"));
+    dirs.push(dir);
+    return new SummaryBridge({
+      host,
+      data: {
+        session: () => ({}), today: () => ({}), periods: () => ({}),
+        progress: (id, scope) => { calls.push([id, scope]); return id.startsWith("none") ? null : { rows: [{ index: 3, running: true }], truncated: false, sampledAt: 1 }; },
+      },
+      getConfig: () => Core.sanitizeConfig({}),
+      updateConfig: async () => {},
+      onAction: () => ({ handled: true }),
+      scripts: [],
+      log: () => {},
+      registryDir: dir,
+    });
+  };
+  const desktop = make("desktop");
+  const ide = make("ide");
+  await desktop.start();
+  await ide.start();
+  const get = (b, p, token = b.token) => request(b.port, { path: p, headers: { host: `127.0.0.1:${b.port}`, ...(token ? { "x-agp-token": token } : {}) } });
+  try {
+    const ok = await get(desktop, "/v1/progress?id=0a1b2c3d-1111");
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json.progress, { rows: [{ index: 3, running: true }], truncated: false, sampledAt: 1 });
+    // 桌面桥固定按 desktop 根读取，不接受页面指定范围
+    assert.deepEqual(calls, [["0a1b2c3d-1111", "desktop"]]);
+    assert.equal((await get(desktop, "/v1/progress?id=none0001")).json.progress, null);
+    assert.equal((await get(desktop, "/v1/progress?id=../../etc")).status, 400);
+    assert.equal((await get(desktop, "/v1/progress")).status, 400);
+    assert.equal((await get(desktop, "/v1/progress?id=0a1b2c3d-1111", "")).status, 401);
+    // IDE 桥没有该接口
+    assert.equal((await get(ide, "/v1/progress?id=0a1b2c3d-1111")).status, 404);
+  } finally {
+    desktop.dispose();
+    ide.dispose();
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("步骤内 MCP 调用：读取 MCP 代理步骤的参数与返回值，凭据脱敏并限长，非 MCP 步骤跳过，缺列返回 null", { skip: !getDatabaseSync() }, () => {
+  const { readMcpCalls } = require("../../shared/summary-data.js");
+  const db = new (getDatabaseSync())(":memory:");
+  try {
+    assert.equal(readMcpCalls(db, "scope01"), null);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB, error_details BLOB)");
+    const call = (name, tool, args, result) => Buffer.concat([
+      bytesField(5, bytesField(4, Buffer.concat([bytesField(2, Buffer.from(name)), bytesField(3, Buffer.from(JSON.stringify({ ServerName: "srv", ToolName: tool, Arguments: args })))]))),
+      ...(result === null ? [] : [bytesField(140, bytesField(2, bytesField(6, bytesField(2, bytesField(3, Buffer.from(result))))))]),
+    ]);
+    const add = db.prepare("INSERT INTO steps VALUES (?, ?, ?, ?)");
+    add.run(0, 132, call("call_mcp_tool", "t0", { q: "hi", apiKey: "SECRET-KEY" }, "ok Bearer abcdefghijkl"), null);
+    add.run(1, 132, call("view_file", "t1", {}, "非 MCP 步骤不得出现"), null);
+    add.run(2, 15, call("call_mcp_tool", "t2", {}, "类型不符不得出现"), null);
+    add.run(3, 132, call("call_mcp_tool", "t3", {}, null), Buffer.from([1]));
+    add.run(4, 132, call("call_mcp_tool", "t4", {}, "x".repeat(9000)), null);
+    const r = readMcpCalls(db, "scope01");
+    assert.deepEqual(r.rows.map((x) => x.index), [4, 3, 0]);
+    assert.equal(r.rows[0].resultTruncated, true);
+    assert.equal(r.rows[0].result.length, 8000);
+    assert.equal(r.rows[1].result, null);
+    assert.equal(r.rows[1].errored, true);
+    assert.equal(r.rows[2].server, "srv");
+    assert.equal(r.rows[2].tool, "t0");
+    assert.ok(r.rows[2].args.includes('"q": "hi"'));
+    assert.ok(!r.rows[2].args.includes("SECRET-KEY"));
+    assert.equal(r.rows[2].result, "ok Bearer [已脱敏]");
+    assert.equal(readMcpCalls(db, "../bad"), null);
+    db.exec("ALTER TABLE steps DROP COLUMN error_details");
+    assert.equal(readMcpCalls(db, "scope01"), null);
+  } finally { db.close(); }
+});
+
+test("摘要数据桥：/v1/mcp-calls 仅桌面桥提供，未开启 clientMcpDetail 时拒绝，开启后校验令牌与会话 ID 并按 desktop 根只读返回", async () => {
+  const dirs = [];
+  const calls = [];
+  const make = (host, detail) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-bridge-mcp-"));
+    dirs.push(dir);
+    return new SummaryBridge({
+      host,
+      data: {
+        session: () => ({}), today: () => ({}), periods: () => ({}),
+        mcpCalls: (id, scope) => { calls.push([id, scope]); return id.startsWith("none") ? null : { rows: [{ index: 3, tool: "t" }], sampledAt: 1 }; },
+      },
+      getConfig: () => Core.sanitizeConfig({ clientMcpDetail: detail }),
+      updateConfig: async () => {},
+      onAction: () => ({ handled: true }),
+      scripts: [],
+      log: () => {},
+      registryDir: dir,
+    });
+  };
+  const off = make("desktop", false);
+  const on = make("desktop", true);
+  const ide = make("ide", true);
+  await off.start();
+  await on.start();
+  await ide.start();
+  const get = (b, p, token = b.token) => request(b.port, { path: p, headers: { host: `127.0.0.1:${b.port}`, ...(token ? { "x-agp-token": token } : {}) } });
+  try {
+    // 开关默认关闭：桥不得读取步骤正文，数据层也不应被调用
+    assert.equal((await get(off, "/v1/mcp-calls?id=0a1b2c3d-1111")).status, 403);
+    assert.deepEqual(calls, []);
+    const ok = await get(on, "/v1/mcp-calls?id=0a1b2c3d-1111");
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json.mcpCalls, { rows: [{ index: 3, tool: "t" }], sampledAt: 1 });
+    // 桌面桥固定按 desktop 根读取，不接受页面指定范围
+    assert.deepEqual(calls, [["0a1b2c3d-1111", "desktop"]]);
+    assert.equal((await get(on, "/v1/mcp-calls?id=none0001")).json.mcpCalls, null);
+    assert.equal((await get(on, "/v1/mcp-calls?id=../../etc")).status, 400);
+    assert.equal((await get(on, "/v1/mcp-calls")).status, 400);
+    assert.equal((await get(on, "/v1/mcp-calls?id=0a1b2c3d-1111", "")).status, 401);
+    // IDE 桥没有该接口
+    assert.equal((await get(ide, "/v1/mcp-calls?id=0a1b2c3d-1111")).status, 404);
+  } finally {
+    off.dispose();
+    on.dispose();
+    ide.dispose();
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("价目合并：用户价目 > 同步价目 > 内置默认；priceSync 关闭时忽略同步价目；同步价目上限 200、用户价目上限仍为 64", () => {
+  const { priceFor } = require("../../shared/summary-data.js");
+  const synced = { "gemini-x-1": { input: 1, cacheRead: 0.1, output: 2 }, "gemini-4-neon": { input: 9, cacheRead: 9, output: 9 } };
+  const mine = { Mine: { input: 5, cacheRead: 5, output: 5 }, "gemini-x-1": { input: 7, cacheRead: 7, output: 7 } };
+  const on = Core.sanitizeConfig({ syncedPrices: synced, prices: mine });
+  assert.equal(on.priceSync, true);
+  // 用户价目盖过同名的同步价目
+  assert.deepEqual(priceFor(on.prices, "gemini-x-1"), { input: 7, cacheRead: 7, output: 7 });
+  assert.deepEqual(priceFor(on.prices, "Mine"), { input: 5, cacheRead: 5, output: 5 });
+  // 同步价目盖过内置默认
+  assert.deepEqual(priceFor(on.prices, "gemini-4-neon"), { input: 9, cacheRead: 9, output: 9 });
+  // 关闭同步后：同步价目完全不用，回到内置默认
+  const off = Core.sanitizeConfig({ priceSync: false, syncedPrices: synced });
+  assert.equal(off.priceSync, false);
+  assert.equal(priceFor(off.prices, "gemini-x-1"), null);
+  assert.deepEqual(priceFor(off.prices, "gemini-4-neon"), { input: 3, cacheRead: 0.15, output: 15 });
+  assert.equal(Core.sanitizeConfig({}).priceSync, true);
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["zz-model-" + i, { input: 1, cacheRead: 0, output: 1 }]));
+  const count = (prices) => Object.keys(prices).filter((k) => k.startsWith("zz-model-")).length;
+  assert.equal(count(Core.sanitizeConfig({ syncedPrices: many }).prices), 200);
+  assert.equal(count(Core.sanitizeConfig({ prices: many }).prices), 64);
 });

@@ -41,6 +41,12 @@
       todayCost: { icon: "cost", zh: "今日折算费用", en: "Cost today (estimate)", ru: "Стоимость за сегодня (оценка)", group: "d" },
       qOther: { icon: "hourglass", zh: "其他分组 5 小时额度", en: "5-hour quota (other group)", ru: "Квота 5 часов (другая группа)", group: "q" },
     },
+    statistics: {
+      mcp: { icon: "tools", zh: "MCP 工具调用", en: "MCP tool calls", ru: "Вызовы инструментов MCP" },
+      skills: { icon: "lightbulb", zh: "技能调用", en: "Skill invocations", ru: "Вызовы навыков" },
+      agents: { icon: "people", zh: "子智能体调用", en: "Subagent invocations", ru: "Вызовы подагентов" },
+      compression: { icon: "compress", zh: "压缩", en: "Compression", ru: "Сжатие" },
+    },
   };
 
   const DEFAULT_FIELDS = {
@@ -66,7 +72,9 @@
   const TEXT = {
     zh: {
       switchLanguage: "切换语言", langName: "中文",
-      floatTitle: "会话概览：悬浮", floatUsage: "额度与用量：悬浮", autoSide: "开始运行时自动展开右侧栏", optOn: "开", optOff: "关", editFields: "编辑字段",
+      floatTitle: "会话概览：悬浮", floatUsage: "额度与用量：悬浮", autoSide: "有 AI 调用时自动显示进度与子智能体", railPinned: "固定显示进度与子智能体", optOn: "开", optOff: "关", editFields: "编辑字段",
+      railTitle: "进度与子智能体", railProgress: "运行进度", railSubagents: "子智能体", railStepN: "步骤 {n}", railStepDone: "已完成", railStepWait: "已记录", railCount: "已完成 {done} / {total}", railSteps: "{n} 步", railNone: "暂无步骤记录", railNoSubs: "暂无子智能体调用",
+      railUnknown: "未取得进度数据（需要较新的桌面插件）", railSubUnknown: "未取得子智能体数据：适配器未启用；展开宿主右侧栏后可读取名称。", railFromHost: "名称来自宿主界面，状态未知。", railHint: "只读取会话库中的步骤元数据，不含内容。", subStopped: "已停止", subStopping: "停止中",
       todayConvs: "{n} 个会话", todayHint: "新对话：显示今日所有会话的合计；开始对话或选择旧对话后，自动切换为本会话。",
       ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
       delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
@@ -94,10 +102,16 @@
       activity: "当前会话活动", activityScope: "仅最近已观测事件，不含预算或声明", unknown: "未知", agents: "子智能体", skills: "技能", compression: "压缩", hostAppearance: "本端共用外观",
       range3: "3 天", range7: "7 天", range30: "30 天", usage3d: "近 3 天用量", usage7d: "近 7 天用量", usage30d: "近 30 天用量",
       loading: "加载中…", unknownTsNote: "另有 {n} 轮缺时间戳，未计入区间",
+      statistics: "统计", mcpToolCalls: "MCP 工具调用", skillInvocations: "技能调用", subagentInvocations: "子智能体调用", sessionCompression: "会话压缩",
+      viewMcpDetails: "查看 MCP 工具详情", viewToolCall: "查看工具调用详情", parameters: "参数", returnValue: "返回值", copyAll: "全部复制", copyParameters: "复制参数", copyReturnValue: "复制返回值",
+      subagentConfig: "子智能体配置", globalSettings: "全局设置", model: "模型", thinkingLevel: "思考等级", timeout: "超时时间", maxRetries: "最大重试次数", agentOverrides: "单个代理覆盖",
+      railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错",
     },
     en: {
       switchLanguage: "Switch language", langName: "English",
-      floatTitle: "Overview: floating", floatUsage: "Quota & usage: floating", autoSide: "Open side panel when a run starts", optOn: "On", optOff: "Off", editFields: "Edit fields",
+      floatTitle: "Overview: floating", floatUsage: "Quota & usage: floating", autoSide: "Show progress & subagents when the AI runs", railPinned: "Pin progress & subagents", optOn: "On", optOff: "Off", editFields: "Edit fields",
+      railTitle: "Progress & subagents", railProgress: "Run progress", railSubagents: "Subagents", railStepN: "Step {n}", railStepDone: "Done", railStepWait: "Recorded", railCount: "{done} / {total} done", railSteps: "{n} steps", railNone: "No step records", railNoSubs: "No subagent calls",
+      railUnknown: "Progress data unavailable (needs a newer desktop plugin)", railSubUnknown: "Subagent data unavailable: the adapter is off; names can be read while the host's right panel is open.", railFromHost: "Names come from the host UI; state unknown.", railHint: "Reads step metadata only from the session database, never content.", subStopped: "Stopped", subStopping: "Stopping",
       todayConvs: "{n} conversations", todayHint: "New chat: totals across all conversations today. Switches to this conversation once you send a message or pick an older one.",
       ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
       delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
@@ -125,10 +139,16 @@
       activity: "Session activity", activityScope: "Recent observations only, not budgets or declarations", unknown: "Unknown", agents: "Subagents", skills: "Skills", compression: "Compression", hostAppearance: "Appearance shared on this host",
       range3: "3d", range7: "7d", range30: "30d", usage3d: "Usage, last 3 days", usage7d: "Usage, last 7 days", usage30d: "Usage, last 30 days",
       loading: "Loading…", unknownTsNote: "{n} more turns have no timestamp and are not counted",
+      statistics: "Statistics", mcpToolCalls: "MCP tool calls", skillInvocations: "Skill invocations", subagentInvocations: "Subagent invocations", sessionCompression: "Session compression",
+      viewMcpDetails: "View MCP tool details", viewToolCall: "View tool call details", parameters: "Parameters", returnValue: "Return value", copyAll: "Copy all", copyParameters: "Copy parameters", copyReturnValue: "Copy return value",
+      subagentConfig: "Subagent configuration", globalSettings: "Global settings", model: "Model", thinkingLevel: "Thinking level", timeout: "Timeout", maxRetries: "Max retries", agentOverrides: "Agent overrides",
+      railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error",
     },
     ru: {
       switchLanguage: "Сменить язык", langName: "Русский",
-      floatTitle: "Обзор сессии: плавающий", floatUsage: "Квоты и использование: плавающий", autoSide: "Открывать боковую панель при запуске", optOn: "Вкл", optOff: "Выкл", editFields: "Изменить поля",
+      floatTitle: "Обзор сессии: плавающий", floatUsage: "Квоты и использование: плавающий", autoSide: "Показывать прогресс и субагентов при вызовах ИИ", railPinned: "Закрепить прогресс и субагентов", optOn: "Вкл", optOff: "Выкл", editFields: "Изменить поля",
+      railTitle: "Прогресс и субагенты", railProgress: "Ход выполнения", railSubagents: "Субагенты", railStepN: "Шаг {n}", railStepDone: "Готово", railStepWait: "Записан", railCount: "Готово {done} из {total}", railSteps: "шагов: {n}", railNone: "Записей о шагах нет", railNoSubs: "Вызовов субагентов нет",
+      railUnknown: "Данные о ходе выполнения недоступны (нужен более новый плагин)", railSubUnknown: "Данные о субагентах недоступны: адаптер не включён; имена можно прочитать при открытой правой панели хоста.", railFromHost: "Имена взяты из интерфейса хоста, состояние неизвестно.", railHint: "Читаются только метаданные шагов из базы сессии, без содержимого.", subStopped: "Остановлен", subStopping: "Останавливается",
       todayConvs: "Сессий: {n}", todayHint: "Новый чат: сумма по всем сессиям за сегодня. После первого сообщения или выбора прежней сессии переключится на неё.",
       ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
       delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
@@ -156,6 +176,10 @@
       activity: "Активность сессии", activityScope: "Только недавние события, не бюджеты или объявления", unknown: "Неизвестно", agents: "Субагенты", skills: "Навыки", compression: "Сжатие", hostAppearance: "Общий вид в этом приложении",
       range3: "3 дн.", range7: "7 дн.", range30: "30 дн.", usage3d: "Использование за 3 дня", usage7d: "Использование за 7 дней", usage30d: "Использование за 30 дней",
       loading: "Загрузка…", unknownTsNote: "Ещё {n} ходов без времени, не учтены",
+      statistics: "Статистика", mcpToolCalls: "Вызовы инструментов MCP", skillInvocations: "Вызовы навыков", subagentInvocations: "Вызовы подагентов", sessionCompression: "Сжатие сессии",
+      viewMcpDetails: "Просмотреть детали инструмента MCP", viewToolCall: "Просмотреть детали вызова", parameters: "Параметры", returnValue: "Возвращаемое значение", copyAll: "Копировать всё", copyParameters: "Копировать параметры", copyReturnValue: "Копировать возвращаемое значение",
+      subagentConfig: "Конфигурация субагента", globalSettings: "Глобальные параметры", model: "Модель", thinkingLevel: "Уровень обдумывания", timeout: "Истечение времени", maxRetries: "Максимум попыток", agentOverrides: "Переопределение агентов",
+      railPlacement: "Позиция правой боковой панели", floatingRail: "Плавающая", dockedRight: "Закреплённая справа", autoShowProgress: "Автоматически показывать прогресс при вызовах ИИ", pinProgress: "Закрепить прогресс", priceSyncOpt: "Раз в сутки синхронизировать цены моделей с models.dev (ваши цены приоритетнее)", mcpDetailOpt: "Показывать параметры и результаты вызовов MCP в шагах (читает содержимое сеанса)", mcpDetailTitle: "Сведения о вызовах MCP", mcpDetailOff: "Выключено: включите «Показывать параметры и результаты вызовов MCP в шагах» в настройках", mcpDetailNone: "В последних шагах нет вызовов MCP", mcpNoResult: "Результат не получен", mcpTruncated: "Слишком длинно, обрезано", mcpErrored: "Ошибка",
     },
   };
 
@@ -259,11 +283,12 @@
    * @param {any} raw
    * @returns {Record<string, { input: number, cacheRead: number, output: number }>}
    */
-  function sanitizeUserPrices(raw) {
+  function sanitizeUserPrices(raw, limit = 64) {
     /** @type {Record<string, { input: number, cacheRead: number, output: number }>} */
     const out = {};
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const [k, v] of Object.entries(raw).slice(0, 64)) {
+      // limit 默认 64（用户自定义价目）；联网同步的价目条数更多，由调用方传入更大的上限
+      for (const [k, v] of Object.entries(raw).slice(0, limit)) {
         if (!k || typeof v !== "object" || v === null) continue;
         const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
         out[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
@@ -279,8 +304,14 @@
     const unit = UNITS.includes(String(r.unit)) ? String(r.unit) : "cn";
     // 用户价目先校验；下方再合并内置默认价目
     const prices = sanitizeUserPrices(r.prices);
-    // 合并内置默认价目：用户项在前、默认项在后（priceFor 按键顺序命中，同名时用户设置优先）；归一化后与用户项同名的默认项直接跳过
     const taken = new Set(Object.keys(prices).map(normPriceKey));
+    // 联网同步的价目（models.dev 官方条目，由调用方经 syncedPrices 传入，条数上限 200）：优先级 用户价目 > 同步价目 > 内置默认；priceSync=false 时完全不用
+    if (r.priceSync !== false) {
+      for (const [k, v] of Object.entries(sanitizeUserPrices(r.syncedPrices, 200))) {
+        if (!taken.has(normPriceKey(k))) { prices[k] = v; taken.add(normPriceKey(k)); }
+      }
+    }
+    // 合并内置默认价目：用户项在前、同步项居中、默认项在后（priceFor 按键顺序命中，同名时靠前者优先）；归一化后与前者同名的默认项直接跳过
     for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
       if (!taken.has(normPriceKey(k))) prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output };
     }
@@ -296,6 +327,12 @@
       clientTitleFloat: r.clientTitleFloat === true,
       clientUsageFloat: r.clientUsageFloat === true,
       clientAutoSide: r.clientAutoSide !== false,
+      // 进度与子智能体侧卡「固定显示」（默认关闭）
+      clientRailPinned: r.clientRailPinned === true,
+      // 步骤内 MCP 调用的参数与返回值：需要读取会话库的步骤正文列，默认关闭，必须由用户主动开启
+      clientMcpDetail: r.clientMcpDetail === true,
+      // 联网同步价目开关（默认开启）：关闭后不联网，也不使用已缓存的同步价目
+      priceSync: r.priceSync !== false,
       clientTitleFields: sanitizeFields("title", r.clientTitleFields, CLIENT_DEFAULT_FIELDS),
       clientUsageFields: sanitizeFields("usage", r.clientUsageFields, CLIENT_DEFAULT_FIELDS),
       prices,
@@ -486,7 +523,7 @@
    * @param {"title" | "usage"} kind
    * @param {string} id
    * @param {{ lang: string, unit: string, session: any, today: any, quota: any[], groupId: string, isNew: boolean }} ctx
-   * @returns {{ lab: string, val: string, unit?: string, frac?: number, tone?: string, aria: string, in?: string, out?: string } | null}
+   * @returns {{ lab: string, val: string, unit?: string, frac?: number, tone?: string, aria: string, in?: string, out?: string, pre?: string } | null}
    */
   function fieldValue(kind, id, ctx) {
     const { lang, unit } = ctx;
@@ -499,7 +536,7 @@
         const td = ctx.today;
         const tt = td && td.totals ? td.totals : null;
         switch (id) {
-          case "io": return { lab: "", val: "", in: formatTokens(tt ? tt.input : null, unit), out: formatTokens(tt ? tt.output : null, unit), aria: `${L("todayUsage")} ${L("input")} ${formatCount(tt ? tt.input : null)}, ${L("output")} ${formatCount(tt ? tt.output : null)}` };
+          case "io": return { lab: "", val: "", pre: L("lab_today"), in: formatTokens(tt ? tt.input : null, unit), out: formatTokens(tt ? tt.output : null, unit), aria: `${L("todayUsage")} ${L("input")} ${formatCount(tt ? tt.input : null)}, ${L("output")} ${formatCount(tt ? tt.output : null)}` };
           case "total": return { lab: L("lab_today"), val: formatTokens(tt ? tt.total : null, unit), aria: `${L("todayUsage")} ${formatCount(tt ? tt.total : null)}` };
           case "cost": return { lab: L("lab_todayCost"), val: formatUsd(td ? td.cost : null), aria: `${L("todayUsage")} ${L("cost")} ${formatUsd(td ? td.cost : null)}` };
           default: return null;

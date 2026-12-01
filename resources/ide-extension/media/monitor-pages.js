@@ -785,7 +785,7 @@
           pane("c4", t("mon.g.stUnitTitle"), t("mon.g.stUnitDesc"), sg(t("mon.g.stUnitTitle"), units, c.unit, "unit")),
           langPane,
           desktop ? pane("c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")) : null,
-          desktop ? pane("c12", t("mon.g.stFloatTitle"), t("mon.g.stFloatDesc"), flagRow("clientTitleFloat", t("mon.g.stFloatOverview")), flagRow("clientUsageFloat", t("mon.g.stFloatUsage")), flagRow("clientAutoSide", t("mon.g.stAutoSide"))) : null,
+          desktop ? pane("c12", t("mon.g.stFloatTitle"), t("mon.g.stFloatDesc"), flagRow("clientTitleFloat", t("mon.g.stFloatOverview")), flagRow("clientUsageFloat", t("mon.g.stFloatUsage")), flagRow("clientAutoSide", t("mon.g.stAutoSide")), flagRow("clientRailPinned", t("mon.g.stRailPinned"))) : null,
           fieldCard(desktop ? "clientTitleFields" : "titleFields", "title"),
           fieldCard(desktop ? "clientUsageFields" : "usageFields", "usage"), selfCheck));
     }

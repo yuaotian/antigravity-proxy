@@ -814,7 +814,7 @@ if (Test-Path $extSrc) {
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
     # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $extSharedDir -Recurse -Force
-    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js", "session-activity.js")) {
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js", "session-activity.js", "price-sync.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
     }
 
@@ -982,7 +982,7 @@ if (Test-Path $desktopPluginSrc) {
     New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
     New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
     # 监控读取绑定会话的步骤元数据时，两端复用同一套只读解码逻辑。
-    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "session-activity.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js")) {
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
     foreach ($hf in @("httpClient.js", "tunnel.js", "summaryBridge.js", "hostObservations.js", "usageView.js")) {
@@ -1022,7 +1022,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }

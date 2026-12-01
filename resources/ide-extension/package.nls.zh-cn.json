@@ -48,6 +48,7 @@
   "config.summaryStyle.b": "B · 胶囊",
   "config.summaryStyle.c": "C · 图标",
   "config.summaryStyle.d": "D · 进度条",
+  "config.summaryPriceSync": "每天从 models.dev 同步一次模型价目（只采用 Google / Anthropic 官方条目）。你手填的价目优先，内置价目兜底。",
   "config.summaryUnit": "Token 数字单位。",
   "config.summaryUnit.cn": "万 / 亿",
   "config.summaryUnit.en": "K / M / B",

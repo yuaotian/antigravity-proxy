@@ -343,6 +343,11 @@
           "default": true,
           "description": "%config.summaryEnabled%"
         },
+        "antigravityProxy.summary.priceSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.summaryPriceSync%"
+        },
         "antigravityProxy.summary.style": {
           "type": "string",
           "default": "a",

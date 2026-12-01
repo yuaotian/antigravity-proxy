@@ -127,7 +127,7 @@ function createDesktopMcpServer(opts = {}) {
   // 公告继续按设备共享，桌面设置、指标和自检只归本插件；实例创建不启动监听。
   const home = opts.home || os.homedir();
   const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
-  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner });
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null });
   const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
   /** 只列出本机两个宿主的安装状态，不下载文件、不安装或修复对端。 */
   const getLinkContext = opts.linkContextProvider || (() => ({
@@ -400,6 +400,7 @@ function createDesktopMcpServer(opts = {}) {
           clientTitleFloat: { type: "boolean" },
           clientUsageFloat: { type: "boolean" },
           clientAutoSide: { type: "boolean" },
+          clientRailPinned: { type: "boolean" },
           clientTitleFields: { type: "array" },
           clientUsageFields: { type: "array" },
           prices: { type: "object" },

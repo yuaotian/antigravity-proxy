@@ -48,6 +48,7 @@
   "config.summaryStyle.b": "B · Плашки",
   "config.summaryStyle.c": "C · Значки",
   "config.summaryStyle.d": "D · Шкалы",
+  "config.summaryPriceSync": "Раз в сутки синхронизировать цены моделей с models.dev (только официальные записи Google / Anthropic). Ваши цены приоритетнее; встроенные цены — запасной вариант.",
   "config.summaryUnit": "Единицы для числа токенов.",
   "config.summaryUnit.cn": "万 / 亿",
   "config.summaryUnit.en": "K / M / B",

@@ -6,7 +6,8 @@
  *
  * 隐私边界与 session-reader.js 一致：
  * - 只读 conversations/<id>.db 的 gen_metadata（数值、模型名、耗时、上下文占用）与 steps.metadata（时间戳）；
- * - 绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容。
+ * - 除 readMcpCalls 外，绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容；
+ * - readMcpCalls 是唯一例外：仅在用户开启 clientMcpDetail（默认关闭）后由桌面桥按需调用，只取 MCP 调用的参数与返回值，即读即用、不缓存，先脱敏再限长。
  *
  * 口径：
  * - 缓存读取不计入输入（cacheIncludedInInput=false），与 session-reader.js 一致；
@@ -452,6 +453,58 @@ class SummaryData {
   }
 
   /**
+   * 运行进度（只读）：最近 48 个步骤的序号、状态与起止时间，不含计划、工具参数或正文。
+   * 与本会话摘要一样按 hostSource 精确定位会话库；读不到库、没有 SQLite 支持或旧库没有步骤表时返回 null（未知，不当作 0）。
+   * @param {string} sessionId
+   * @param {string} [hostSource]
+   */
+  progress(sessionId, hostSource) {
+    const dbPath = this.findDb(sessionId, hostSource);
+    const DatabaseSync = getDatabaseSync();
+    if (!dbPath || !DatabaseSync) return null;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      // 分叉 / 旁路会话克隆自其他会话的生成记录不属于本会话，沿用会话读取器的归属口径剔除
+      const foreign = new Set();
+      const target = String(sessionId).trim().toLowerCase();
+      try {
+        for (const row of db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all()) {
+          if (!row || !row.data) continue;
+          const decoded = decodeGenMetadataBlob(row.data, Number(row.idx || 0));
+          if (decoded.originCascadeId && decoded.originCascadeId !== target) foreign.add(Number(row.idx));
+        }
+      } catch { /* 没有生成表的旧库：不剔除 */ }
+      return readExecutionSteps(db, sessionId, foreign);
+    } catch {
+      return null;
+    } finally {
+      if (db) { try { db.close(); } catch { /* 忽略关闭失败 */ } }
+    }
+  }
+
+  /**
+   * 步骤内 MCP 调用详情（会读取步骤正文列，仅在用户开启 clientMcpDetail 后由桌面桥调用）。
+   * 即读即用，不缓存；读不到库、没有 SQLite 支持或旧库缺列时返回 null（未知，不当作空）。
+   * @param {string} sessionId
+   * @param {string} [hostSource]
+   */
+  mcpCalls(sessionId, hostSource) {
+    const dbPath = this.findDb(sessionId, hostSource);
+    const DatabaseSync = getDatabaseSync();
+    if (!dbPath || !DatabaseSync) return null;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      return readMcpCalls(db, sessionId);
+    } catch {
+      return null;
+    } finally {
+      if (db) { try { db.close(); } catch { /* 忽略关闭失败 */ } }
+    }
+  }
+
+  /**
    * 今日用量（本机所有 Antigravity 客户端）：扫描今天修改过的会话库，只累计时间戳落在今天的生成记录。
    * @param {Record<string, any>} prices
    */
@@ -687,7 +740,134 @@ function annotateRequestCosts(requests, prices) {
   });
 }
 
+// ============================================================
+// 步骤内 MCP 调用详情（读取 steps.step_payload 正文）
+// 仅由桌面桥在用户开启 clientMcpDetail 后调用；即读即用，不缓存、不落盘；参数与返回值先脱敏再限长。
+// step_payload 结构来自对真实会话库的只读探查（未见宿主文档，随宿主升级需复核）：
+//   字段 5.4.2 = 工具名（call_mcp_tool），5.4.3 = 含 ServerName / ToolName / Arguments 的 JSON，140.2.6.2.3 = 返回文本。
+// ============================================================
+
+const MCP_STEP_TYPE = 132; // 工具执行步骤
+const MCP_PROXY_TOOL = "call_mcp_tool";
+const MCP_SCAN_STEPS = 96; // 最多回看的工具步骤数
+const MCP_MAX_CALLS = 24; // 最多返回的 MCP 调用数
+const MCP_MAX_PAYLOAD = 1048576; // 单步正文超过 1 MB 直接跳过
+const MCP_MAX_TEXT = 8000; // 参数、返回值各自的字符上限
+const MCP_SECRET_KEY_RE = /api[-_]?key|token|passw(?:or)?d|secret|authorization|cookie|credential|private[-_]?key/i;
+const MCP_SECRET_TEXT_RE = /(api[-_]?key|token|passw(?:or)?d|secret|authorization)(["']?\s*[:=]\s*["']?)[^\s"',}]+/gi;
+
+/** 严格解析一层 protobuf：必须恰好读完，否则视为非消息；只保留长度前缀字段，其余字段跳过 */
+function mcpParse(buf) {
+  const st = { off: 0 };
+  const out = [];
+  try {
+    while (st.off < buf.length) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, st, buf.length)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn < 1 || fn > 2000) return null;
+      if (wt === 2) {
+        const len = Number(readVarint(buf, st, buf.length));
+        const start = st.off;
+        st.off += len;
+        if (st.off > buf.length) return null;
+        out.push({ fn, sub: buf.subarray(start, st.off) });
+      } else if (wt === 0 || wt === 1 || wt === 5) skip(buf, st, wt, buf.length);
+      else return null;
+    }
+  } catch { return null; }
+  return out;
+}
+
+/** 沿字段号路径（同号重复取第一个）取严格 UTF-8 文本；含控制字符或编码非法一律视为非文本 */
+function mcpText(buf, route) {
+  let cur = buf;
+  for (const fn of route) {
+    const f = mcpParse(cur)?.find((x) => x.fn === fn);
+    if (!f) return null;
+    cur = f.sub;
+  }
+  try {
+    const s = new TextDecoder("utf-8", { fatal: true }).decode(cur);
+    return /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s) ? null : s;
+  } catch { return null; }
+}
+
+/** 文本里形如 key=value / "key": "value" 的凭据与 Bearer 令牌整值替换 */
+function mcpRedactText(s) {
+  return String(s).replace(MCP_SECRET_TEXT_RE, "$1$2[已脱敏]").replace(/Bearer\s+[A-Za-z0-9._~+\/-]{8,}/g, "Bearer [已脱敏]");
+}
+
+/** 递归脱敏：键名像凭据的整值替换，其余结构不变；层数与条目数有上限 */
+function mcpRedactValue(v, depth = 0) {
+  if (depth > 8) return "[过深]";
+  if (Array.isArray(v)) return v.slice(0, 50).map((x) => mcpRedactValue(x, depth + 1));
+  if (v && typeof v === "object") {
+    const o = {};
+    for (const [k, x] of Object.entries(v).slice(0, 50)) o[k] = MCP_SECRET_KEY_RE.test(k) ? "[已脱敏]" : mcpRedactValue(x, depth + 1);
+    return o;
+  }
+  return typeof v === "string" ? mcpRedactText(v) : v;
+}
+
+/** 参数可能是对象，也可能是 JSON 字符串；统一输出脱敏后的缩进文本 */
+function mcpFormatArgs(raw) {
+  let v = raw;
+  if (typeof v === "string") { try { v = JSON.parse(v); } catch { return mcpRedactText(v); } }
+  return typeof v === "string" ? mcpRedactText(v) : JSON.stringify(mcpRedactValue(v), null, 2) ?? "";
+}
+
+/** 限长并标记是否被截断 */
+function mcpClip(s) {
+  return s.length > MCP_MAX_TEXT ? { text: s.slice(0, MCP_MAX_TEXT), truncated: true } : { text: s, truncated: false };
+}
+
+/**
+ * 读取最近的 MCP 调用（工具名、参数、返回值）。旧库缺少所需列时返回 null（未知，不当作空）。
+ * 先只取序号与错误详情长度（不读内容），再逐步读取正文，凑满 MCP_MAX_CALLS 条即停，避免一次载入大量正文。
+ * @param {any} db 已按绑定 ID 只读打开的会话库
+ * @param {string} sessionId
+ */
+function readMcpCalls(db, sessionId) {
+  if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
+  try {
+    const cols = db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name);
+    if (!["idx", "step_type", "step_payload", "error_details"].every((c) => cols.includes(c))) return null;
+    const ids = db.prepare("SELECT idx, length(error_details) AS el FROM steps WHERE step_type = ? AND length(step_payload) <= ? ORDER BY idx DESC LIMIT ?").all(MCP_STEP_TYPE, MCP_MAX_PAYLOAD, MCP_SCAN_STEPS);
+    const get = db.prepare("SELECT step_payload AS p FROM steps WHERE idx = ?");
+    const rows = [];
+    for (const r of ids) {
+      if (rows.length >= MCP_MAX_CALLS) break;
+      const index = Number(r.idx);
+      if (!Number.isSafeInteger(index) || index < 0) continue;
+      const raw = get.get(index);
+      const buf = raw && raw.p instanceof Uint8Array ? raw.p : null;
+      if (!buf || mcpText(buf, [5, 4, 2]) !== MCP_PROXY_TOOL) continue;
+      const argText = mcpText(buf, [5, 4, 3]);
+      let call = null;
+      try { call = JSON.parse(argText || ""); } catch { /* 参数 JSON 缺失或损坏：工具名留空，参数按原文脱敏显示 */ }
+      const obj = call && typeof call === "object" && !Array.isArray(call) ? call : null;
+      const args = mcpClip(obj ? ("Arguments" in obj ? mcpFormatArgs(obj.Arguments) : "") : mcpRedactText(argText || ""));
+      const res = mcpText(buf, [140, 2, 6, 2, 3]) ?? mcpText(buf, [140, 2, 6, 2, 4]);
+      const result = res === null ? null : mcpClip(mcpRedactText(res));
+      rows.push({
+        index,
+        server: typeof obj?.ServerName === "string" ? obj.ServerName.slice(0, 80) : null,
+        tool: typeof obj?.ToolName === "string" ? obj.ToolName.slice(0, 80) : null,
+        args: args.text,
+        argsTruncated: args.truncated,
+        result: result ? result.text : null,
+        resultTruncated: result ? result.truncated : false,
+        // 错误详情列非空视为出错；探查的会话库里尚未见到失败样本，此判定未经验证
+        errored: Number(r.el) > 0,
+      });
+    }
+    return { rows, sampledAt: Date.now() };
+  } catch { return null; }
+}
+
 module.exports = {
+  readMcpCalls,
   SummaryData,
   annotateRequestCosts,
   startOfDay,
