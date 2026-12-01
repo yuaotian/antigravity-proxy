@@ -10,7 +10,8 @@ const { execFileSync } = require("node:child_process");
 const { isDesktopClientDir, createDesktopLifecycle } = require("../lib/desktopLifecycle");
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "agp-life-"));
+  // 必须用 realpathSync.native：被测代码按 native 口径校验路径，CI（Windows runner）的 TEMP 是 8.3 短路径，非 native 版本不会展开短名，会导致路径比对失败
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "agp-life-"));
   const dir = path.join(root, "Desktop's [test]");
   fs.mkdirSync(path.join(dir, "resources"), { recursive: true });
   fs.writeFileSync(path.join(dir, "resources", "app.asar"), "");
