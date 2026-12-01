@@ -10,7 +10,64 @@ Using Antigravity via **ACP** in JetBrains, Zed or VS Code? Click **ACP Proxy fo
 sidebar: the extension finds `agy acp` / the ACP Registry `agy_acp_server.exe`, deploys the `agy-acp-proxy.exe`
 launcher and writes (JetBrains) or copies (Zed / VS Code) the agent config so those agents use the proxy too.
 
+## Features
+
+- **Status bar and sidebar** — one status-bar item always shows the most urgent state (patch missing, config error, pending restart, proxy port, reachability); its hover card adds egress IP / ISP, Gemini state and update info. The *Antigravity Proxy* activity-bar view shows status cards, quick actions and a compact live log.
+- **Visual proxy settings** — edit `config.json` in a form instead of by hand. Saves are validated with the same rules as `config-web.html`, written atomically and backed up first. *Test connection* runs a full tunnel check (handshake → auth → CONNECT).
+- **Local proxy scan** — finds SOCKS5 / HTTP proxies from the current config, the IDE `http.proxy`, the system proxy, `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` and common ports.
+- **Patch guard** — if an IDE update removes `version.dll` / `config.json`, the extension restores the missing files from its bundled copy on the next start (existing files are never overwritten). Restart the IDE afterwards.
+- **Egress IP and Gemini / Antigravity check** — a three-layer check (network, Gemini API region, Antigravity session), so an available Gemini API is never mistaken for an available Antigravity.
+- **Live logs** — a bottom-panel log window with level filter, search, pause and copy.
+- **Session monitor** — *Open Session Monitor* shows token usage, cost estimates, prices and summary settings for your conversations (read-only).
+- **Conversation summary in the Agent chat** — token, context, speed and quota figures right in the chat title row and next to the model picker (see below).
+- **ACP proxy for other editors** — makes `agy acp` used by JetBrains, Zed or VS Code go through the proxy.
+- **Extras** — agy terminal with proxy, PowerShell 7 installer, desktop client patch check (Antigravity.exe), desktop UI translation (Simplified Chinese / Russian) and desktop shortcut helpers.
+- **Self-update** from GitHub Releases, verified against `SHA256SUMS.txt` before install.
+- English, Simplified Chinese and Russian UI.
+
+## Getting started
+
+1. Install the extension (see [Install](#install)) and reload the window. It works together with the `version.dll` patch from the same release; if the DLL or `config.json` is missing, the extension offers a one-click restore from its bundled copy.
+2. Click the **Antigravity Proxy** icon in the activity bar, then the **Open Proxy Settings** icon in the view title. On the first run an onboarding card scans for local proxies and fills in a candidate for you (it never saves automatically).
+3. Set the proxy address and port, press **Test connection**, then **Save**.
+4. Run **Restart IDE to Apply Proxy Settings** (the DLL only reads `config.json` when the process starts). The status bar then shows `Proxy <port>`; hover it for egress IP, Gemini and update details.
+5. Every action is also in the Command Palette — type `Antigravity Proxy`.
+
+## Conversation summary in the Agent chat
+
+With the bundled `version.dll`, the Agent chat shows live figures for the current conversation (restart the IDE once after installing the DLL):
+
+- **Title row** — beside the conversation title; shows input · output · context usage by default. Click it to open the *Session overview*: token mix, per-turn usage, context window, cache hit, time to first token and a cost estimate.
+- **Beside the model picker** — shows the 5-hour quota · weekly quota · output speed · tokens today by default. Click it to open *Quota & usage*: quota per model group with reset times, usage for today / this session / the last 3, 7 and 30 days, and the share by model.
+- **Make it yours** — in either panel use the tune button to choose a style (A text, B pills, C icons, D meters), switch the number unit (万 / 亿 or K / M) and tick or reorder the fields. When the chat is narrow, the last fields fold first.
+
+Except for the opt-in MCP call details below, only numbers are read from your local session database (never prompts or replies); quota comes from the IDE's own quota API. Cost is an estimate in USD per million tokens; Antigravity bills by quota, so treat it as a reference.
+
+| Setting | Default | Meaning |
+|:--|:--|:--|
+| `antigravityProxy.summary.enabled` | `true` | Show the summary in the Agent chat |
+| `antigravityProxy.summary.style` | `a` | `a` text, `b` pills, `c` icons, `d` meters |
+| `antigravityProxy.summary.unit` | `cn` | `cn` = 万 / 亿, `en` = K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | Any of `io` `ctx` `tps` `hit` `total` `ttft` `cost`, in priority order |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | Any of `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | Sync model prices from models.dev once a day |
+| `antigravityProxy.summary.prices` | `{}` | Your own prices (USD per million tokens), e.g. `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
+
+**Model prices.** Priority: your own `summary.prices` > prices synced from models.dev > built-in defaults. The sync runs at most once a day, only reads the official Google and Anthropic entries, goes through your configured proxy when there is one, and fails silently — the cached or built-in prices are used instead. Models without a matching price show no cost. Set `summary.priceSync` to `false` to turn the sync off.
+
+**Antigravity desktop client.** The same summary can appear in `Antigravity.exe` (the desktop monitor plugin must be connected). Its settings are separate and live in the panel's tune button: placement (title bar, beside the model, input box or docked on the right), floating panels, auto-show progress and subagents, pinned progress, daily price sync and *MCP call details*.
+
+**MCP call details** (desktop client, off by default). When on, the *Activity* section of the Session overview lists recent MCP calls; click one to see its parameters and return value. This reads the step content from the local session database, only on demand; nothing is cached or written to disk, secret-looking fields (API keys, tokens, passwords) are masked and long values are truncated.
+
 ## Screenshots
+
+**Conversation summary panels** (shown with the Chinese UI; the panels follow your language setting)
+
+| Session overview (title row) | Quota & usage (beside the model picker) |
+|:--:|:--:|
+| ![Session overview panel](https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/docs/images/ide-extension/ide_title_up.png) | ![Quota and usage panel](https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/docs/images/ide-extension/ide_title_down.png) |
+
+**Live log window**
 
 | English | 简体中文 | Русский |
 |:--:|:--:|:--:|
@@ -31,11 +88,11 @@ If the IDE search index has not caught up yet, download the VSIX from the Open V
 
 ### From VSIX
 
-Download `antigravity-proxy-2.6.3.vsix` from [GitHub Releases](https://github.com/yuaotian/antigravity-proxy/releases)
-or the Open VSX page, then:
+Download `antigravity-proxy-v<version>-ide-extension-win-x64.vsix` (or `…-win-x86.vsix`, matching your IDE's architecture) from [GitHub Releases](https://github.com/yuaotian/antigravity-proxy/releases),
+or `yuaotian.antigravity-proxy-<version>.vsix` from the Open VSX page, then:
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\Antigravity IDE\bin\antigravity-ide.cmd" --install-extension .\antigravity-proxy-2.6.3.vsix --force
+& "$env:LOCALAPPDATA\Programs\Antigravity IDE\bin\antigravity-ide.cmd" --install-extension .\<downloaded-file>.vsix --force
 ```
 
 Reload the IDE window after installation.
@@ -49,6 +106,29 @@ Reload the IDE window after installation.
 `agy acp` 与 ACP Registry 版 `agy_acp_server.exe`，部署 `agy-acp-proxy.exe` 并一键写入（JetBrains）或复制（Zed / VS Code）
 Agent 配置，让这些编辑器里的 Antigravity 也走代理，全程无需终端。
 
+**主要功能**
+
+- **状态栏与侧栏**：状态栏只显示当前最需要处理的一项（补丁缺失、配置异常、待重启、端口、连通），悬浮卡片里还有出口 IP / 运营商、Gemini 状态和更新信息；活动栏「Antigravity 代理」视图提供状态卡片、快捷操作和紧凑日志。
+- **可视化代理设置**：用表单编辑 `config.json`，保存前用与 `config-web.html` 相同的规则校验，原子写入并先备份；「测试连接」会完整走一遍隧道（握手 → 认证 → CONNECT）。
+- **本机代理扫描**：从当前配置、IDE `http.proxy`、系统代理、`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` 与常用端口里找出 SOCKS5 / HTTP 代理。
+- **补丁守护**：IDE 更新清掉 `version.dll` / `config.json` 后，下次启动自动从插件内置副本补回缺失文件（已存在的文件绝不覆盖），之后重启 IDE 生效。
+- **出口 IP 与 Gemini / Antigravity 检测**：网络、Gemini API 区域、Antigravity 会话三层判定，不会把「Gemini API 可用」当成「Antigravity 可用」。
+- **实时日志**：底部面板日志窗口，支持级别筛选、搜索、暂停与复制。
+- **会话监控**：「打开会话监控面板」查看会话的 Token 用量、折算费用、价目和摘要设置（只读）。
+- **Agent 聊天框会话摘要**：在聊天标题行与模型选择旁直接显示 Token、上下文、速度和额度（见下文）。
+- **外部编辑器 ACP 代理**：让 JetBrains / Zed / VS Code 里的 `agy acp` 也走代理。
+- **其它**：带代理的 agy 终端、PowerShell 7 安装、桌面客户端（Antigravity.exe）补丁检查、桌面界面翻译（简体中文 / 俄文）与桌面快捷方式助手。
+- **自更新**：从 GitHub Release 检查新版本，安装前用 `SHA256SUMS.txt` 校验。
+- 中文 / English / Русский 三语界面。
+
+**启用与配置**
+
+1. 安装插件后执行 `Reload Window`。插件要与同一发行包里的 `version.dll` 配合使用；DLL 或 `config.json` 缺失时，插件会提示一键从内置副本恢复。
+2. 点击活动栏的「Antigravity 代理」图标，再点视图标题栏的「打开代理设置」。首次运行会出现引导卡片并自动扫描本机代理，只帮你填入候选，不会自动保存。
+3. 填写代理地址和端口，点「测试连接」，再点「保存」。
+4. 执行「重启 IDE 使代理配置生效」（DLL 只在进程启动时读取 `config.json`）。之后状态栏显示 `代理 <端口>`，悬浮可看出口 IP、Gemini 与更新详情。
+5. 所有操作都在命令面板里，输入 `Antigravity Proxy` 即可。
+
 **安装（Open VSX）：**
 
 ```powershell
@@ -57,6 +137,32 @@ Agent 配置，让这些编辑器里的 Antigravity 也走代理，全程无需�
 
 也可以打开 [Open VSX 页面](https://open-vsx.org/extension/yuaotian/antigravity-proxy) 下载 VSIX，在扩展视图右上角
 `…` → 「从 VSIX 安装」。安装后执行 `Reload Window`。
+
+**Agent 聊天框会话摘要**
+
+配套的 `version.dll` 会让 Agent 聊天框实时显示当前会话的数据（安装 DLL 后重启一次 IDE）：
+
+- **标题行**：紧跟会话标题，默认显示 输入 · 输出 · 上下文占用。点开是「会话概览」：Token 构成、逐轮用量、上下文窗口、缓存命中、首字时长和折算费用。
+- **模型选择旁**：默认显示 5 小时额度 · 每周额度 · 吐字速度 · 今日 Token。点开是「额度与用量」：各模型分组的额度与重置时间，今日 / 本会话 / 近 3、7、30 天的用量，以及各模型占比。
+- **自定义**：在任一面板点调节按钮，可切换风格（A 文字、B 胶囊、C 图标、D 进度条）、切换数字单位（万 / 亿 或 K / M），并勾选、排序常显字段；聊天区变窄时从末尾开始收起。
+
+除下文需要主动开启的 MCP 调用详情外，插件只从本地会话库读取数值（不读提示词和回复）；额度来自 IDE 自身的额度接口。折算费用按 美元 / 百万 Token 估算，Antigravity 实际按额度计费，仅供参考。
+
+| 设置项 | 默认 | 说明 |
+|:--|:--|:--|
+| `antigravityProxy.summary.enabled` | `true` | 在 Agent 聊天框显示摘要 |
+| `antigravityProxy.summary.style` | `a` | `a` 文字、`b` 胶囊、`c` 图标、`d` 进度条 |
+| `antigravityProxy.summary.unit` | `cn` | `cn` = 万 / 亿，`en` = K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | 可选 `io` `ctx` `tps` `hit` `total` `ttft` `cost`，顺序即保留优先级 |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | 可选 `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | 每天从 models.dev 同步一次模型价目 |
+| `antigravityProxy.summary.prices` | `{}` | 你自己的价目（美元 / 百万 Token），例如 `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
+
+**模型价目**：优先级为 你手填的 `summary.prices` > 从 models.dev 同步的价目 > 内置默认价目。同步每天最多一次，只采用 Google 与 Anthropic 官方条目，有配置代理时走代理，失败静默并继续使用缓存或内置价目；没有匹配价目的模型不显示费用。把 `summary.priceSync` 设为 `false` 即可关闭同步。
+
+**桌面客户端**：同样的摘要也可以显示在 `Antigravity.exe` 里（需要桌面监控插件已连接）。它的设置独立于 IDE，在面板的调节按钮里修改：显示位置（标题栏、模型旁、输入框或右侧固定）、悬浮面板、AI 调用时自动显示进度与子智能体、固定显示进度、每日价目同步，以及「MCP 调用详情」。
+
+**MCP 调用详情**（桌面客户端，默认关闭）：开启后，「会话概览」的「当前会话活动」里会列出最近的 MCP 调用，点开某一条可查看参数与返回值。这会按需读取本地会话库里的步骤内容；不缓存、不写盘，疑似凭据的字段（API Key、令牌、密码）会被遮蔽，过长内容会被截断。
 
 ## Русский
 
@@ -68,6 +174,29 @@ Agent 配置，让这些编辑器里的 Antigravity 也走代理，全程无需�
 на боковой панели: расширение найдёт `agy acp` / `agy_acp_server.exe` из ACP Registry, развернёт обёртку
 `agy-acp-proxy.exe` и запишет (JetBrains) или скопирует (Zed / VS Code) настройки агента, чтобы он тоже шёл через прокси.
 
+**Основные возможности**
+
+- **Строка состояния и боковая панель** — в строке состояния всегда показано самое срочное состояние (патч отсутствует, ошибка конфигурации, нужен перезапуск, порт прокси, доступность); во всплывающей карточке — внешний IP / провайдер, состояние Gemini и сведения об обновлении. Вид «Antigravity Proxy» на панели активности содержит карточки состояния, быстрые действия и компактный живой журнал.
+- **Визуальные настройки прокси** — правьте `config.json` в форме, а не вручную. Перед сохранением значения проверяются теми же правилами, что и в `config-web.html`, запись атомарная, с предварительной резервной копией. Проверка соединения проходит туннель целиком (рукопожатие → аутентификация → CONNECT).
+- **Поиск локальных прокси** — находит SOCKS5 / HTTP-прокси в текущей конфигурации, `http.proxy` IDE, системном прокси, `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` и на типичных портах.
+- **Защита патча** — если обновление IDE удалило `version.dll` / `config.json`, при следующем запуске расширение вернёт недостающие файлы из встроенной копии (существующие файлы никогда не перезаписываются). После этого перезапустите IDE.
+- **Внешний IP и проверка Gemini / Antigravity** — трёхуровневая проверка (сеть, регион Gemini API, сессия Antigravity): доступный Gemini API не выдаётся за доступный Antigravity.
+- **Живой журнал** — окно журнала в нижней панели с фильтром по уровню, поиском, паузой и копированием.
+- **Монитор сессий** — команда «Open Session Monitor» показывает расход токенов, оценку стоимости, цены и настройки сводки для ваших бесед (только чтение).
+- **Сводка беседы в чате Agent** — токены, контекст, скорость и квоты прямо в строке заголовка чата и рядом с выбором модели (см. ниже).
+- **ACP-прокси для других редакторов** — направляет `agy acp` из JetBrains, Zed или VS Code через прокси.
+- **Прочее** — терминал agy с прокси, установщик PowerShell 7, проверка патча настольного клиента (Antigravity.exe), перевод интерфейса настольного клиента (китайский / русский) и помощники для ярлыков рабочего стола.
+- **Самообновление** из GitHub Releases с проверкой по `SHA256SUMS.txt` перед установкой.
+- Интерфейс на английском, китайском и русском.
+
+**Включение и настройка**
+
+1. Установите расширение и выполните `Reload Window`. Оно работает вместе с `version.dll` из того же релиза; если DLL или `config.json` отсутствуют, расширение предложит восстановить их одним щелчком из встроенной копии.
+2. Нажмите значок **Antigravity Proxy** на панели активности, затем значок настроек прокси в заголовке вида. При первом запуске карточка приветствия просканирует локальные прокси и подставит кандидата (автоматически он не сохраняется).
+3. Укажите адрес и порт прокси, нажмите проверку соединения, затем сохраните.
+4. Перезапустите IDE командой «Restart IDE to Apply Proxy Settings» (DLL читает `config.json` только при запуске процесса). После этого в строке состояния отобразится `Proxy <порт>`; наведите курсор, чтобы увидеть внешний IP, Gemini и сведения об обновлении.
+5. Все действия доступны и в палитре команд — введите `Antigravity Proxy`.
+
 **Установка из Open VSX:**
 
 ```powershell
@@ -76,6 +205,32 @@ Agent 配置，让这些编辑器里的 Antigravity 也走代理，全程无需�
 
 Либо скачайте VSIX со [страницы Open VSX](https://open-vsx.org/extension/yuaotian/antigravity-proxy) и выберите
 **Extensions → … → Install from VSIX**. После установки выполните `Reload Window`.
+
+**Сводка беседы в чате Agent**
+
+С входящей в комплект `version.dll` чат Agent в реальном времени показывает данные текущей беседы (после установки DLL один раз перезапустите IDE):
+
+- **Строка заголовка** — рядом с названием беседы; по умолчанию: ввод · вывод · занятость контекста. По клику открывается «Обзор сессии»: состав токенов, расход по ходам, окно контекста, попадания в кэш, время до первого токена и оценка стоимости.
+- **Рядом с выбором модели** — по умолчанию: квота 5 часов · недельная квота · скорость вывода · токены за сегодня. По клику открывается «Квоты и использование»: квоты по группам моделей со временем сброса, расход за сегодня / за сессию / за последние 3, 7 и 30 дней и доля по моделям.
+- **Настройка под себя** — в любой из панелей кнопка настроек позволяет выбрать стиль (A текст, B капсулы, C значки, D шкалы), переключить единицы чисел (万 / 亿 или K / M) и отметить или переупорядочить поля. Когда чат узкий, поля с конца скрываются первыми.
+
+Кроме описанных ниже подробностей вызовов MCP (включаются отдельно), из локальной базы сессий читаются только числа (не запросы и не ответы); квоты берутся из собственного API квот IDE. Стоимость — оценка в долларах за миллион токенов; Antigravity тарифицирует по квотам, поэтому используйте её как ориентир.
+
+| Настройка | По умолчанию | Значение |
+|:--|:--|:--|
+| `antigravityProxy.summary.enabled` | `true` | Показывать сводку в чате Agent |
+| `antigravityProxy.summary.style` | `a` | `a` текст, `b` капсулы, `c` значки, `d` шкалы |
+| `antigravityProxy.summary.unit` | `cn` | `cn` = 万 / 亿, `en` = K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | Любые из `io` `ctx` `tps` `hit` `total` `ttft` `cost`, порядок задаёт приоритет |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | Любые из `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | Раз в сутки синхронизировать цены моделей с models.dev |
+| `antigravityProxy.summary.prices` | `{}` | Ваши цены (доллары за миллион токенов), например `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
+
+**Цены моделей.** Приоритет: ваши `summary.prices` > цены, синхронизированные с models.dev > встроенные цены. Синхронизация выполняется не чаще раза в сутки, использует только официальные записи Google и Anthropic, идёт через настроенный прокси (если он есть) и при сбое молча откатывается к кэшу или встроенным ценам. Для моделей без подходящей цены стоимость не показывается. Чтобы отключить синхронизацию, задайте `summary.priceSync` = `false`.
+
+**Настольный клиент Antigravity.** Та же сводка может отображаться в `Antigravity.exe` (должен быть подключён плагин монитора для настольного клиента). Его настройки отдельные и находятся в кнопке настроек панели: расположение (строка заголовка, рядом с моделью, поле ввода или закрепление справа), плавающие панели, автопоказ прогресса и субагентов при вызовах ИИ, закреплённый прогресс, ежедневная синхронизация цен и «Подробности вызовов MCP».
+
+**Подробности вызовов MCP** (настольный клиент, по умолчанию выключено). Когда опция включена, в разделе «Активность» обзора сессии перечислены последние вызовы MCP; по клику на вызов видны его параметры и возвращаемое значение. Для этого по требованию читается содержимое шагов из локальной базы сессий; ничего не кэшируется и не записывается на диск, поля, похожие на секреты (ключи API, токены, пароли), маскируются, слишком длинные значения обрезаются.
 
 ## Links
 

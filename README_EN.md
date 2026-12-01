@@ -164,6 +164,10 @@ Restart the app after deployment.
 - **Gemini check**: three layers (network / Gemini API region / Antigravity session), configurable interval, mirrored in the sidebar;
 - **Patch guard**: if an IDE update deletes the patch, it is restored on the next start (you will be asked to restart);
 - **Self-update**: local proxy → GitHub mirror → direct, SHA256 verified before install;
+- **Conversation summary in the Agent chat**: with the bundled `version.dll`, the chat title row and the spot beside the model picker show input / output / context usage, 5-hour and weekly quota, output speed and tokens today; click either one to open the "Session overview" or "Quota & usage" panel. Four styles (A text / B pills / C icons / D meters); fields can be ticked and reordered;
+- **Session monitor**: the "Open Session Monitor" command shows token usage, cost estimates, prices and summary settings (read-only);
+- **Model prices**: priority is your own prices > official Google / Anthropic prices synced from models.dev once a day > built-in defaults; a failed sync falls back silently and can be turned off with `antigravityProxy.summary.priceSync`;
+- **MCP call details** (desktop client, off by default): once enabled, click an MCP call under "Session activity" to see its parameters and return value; step content is read on demand from the session database, never cached or written to disk, secret-looking fields are masked and long values are truncated;
 - UI in Chinese / English / Russian, following the IDE language by default.
 
 ### Install the extension (recommended: Open VSX)
@@ -211,6 +215,13 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 | `antigravityProxy.patchGuard.autoRestore` | `true` | Restore a patch removed by an update at startup |
 | `antigravityProxy.statusBar.enabled` | `true` | Show the status bar item |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | Proxy reachability check interval (seconds); `0` = check only at startup and after saving |
+| `antigravityProxy.summary.enabled` | `true` | Show the conversation summary in the Agent chat (needs the bundled `version.dll`; restart the IDE once after installing it) |
+| `antigravityProxy.summary.style` | `a` | Summary style: `a` text / `b` pills / `c` icons / `d` meters |
+| `antigravityProxy.summary.unit` | `cn` | Token number units: `cn` = 万 / 亿, `en` = K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | Title-row fields; any of `io` `ctx` `tps` `hit` `total` `ttft` `cost`, order = priority |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | Fields beside the model picker; any of `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | Sync model prices from models.dev once a day (official Google / Anthropic entries only); your own prices win |
+| `antigravityProxy.summary.prices` | `{}` | Your own prices (USD per million tokens), e.g. `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
 
 ### Preview
 

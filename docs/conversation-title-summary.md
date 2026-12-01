@@ -56,7 +56,7 @@ version.dll（DllMain，IDE 主进程）
 | 数据桥：随机端口 + 24 字节令牌 + Host / Origin 校验 | 只给本机聊天页用；令牌只写在当前用户目录的登记文件里，读完即从页面全局删除；Host 校验防 DNS 重绑定 |
 | 操作（打开监控、编辑价目）发给全部数据桥，只有获得焦点的窗口执行 | 每个 IDE 窗口有自己的扩展宿主，主进程无法把聊天页对应到扩展宿主；用户点击时所在窗口一定是焦点窗口 |
 | 会话库缓存指纹包含 `<id>.db-wal` | 宿主先写 WAL，检查点前主库 mtime 与大小都不变；不算 WAL 时刚结束的一轮要几十秒后才出现 |
-| 不读正文 | 与 `session-reader.js` 一致：只读 `gen_metadata` 数值与 `steps.metadata` 时间戳，绝不读 `step_payload` |
+| 默认不读正文 | 与 `session-reader.js` 一致：只读 `gen_metadata` 数值与 `steps.metadata` 时间戳，不读 `step_payload`；唯一例外是用户主动开启的「步骤内 MCP 调用详情」（见第 4 节），默认关闭 |
 | 设置只写改动项，改回默认值时删除该项 | 切换风格时不顺带写入字段清单，`settings.json` 保持干净 |
 
 ## 3. 数据来源
@@ -68,7 +68,7 @@ version.dll（DllMain，IDE 主进程）
 | 上下文占用与上限 | 本地 `gen_metadata`（宿主记录的上下文窗口） |
 | 今日 Token、今日各模型占比 | 本地：今天修改过的会话库里、时间戳落在今天的生成记录（本机所有客户端） |
 | 5 小时 / 每周额度（所有分组）与重置时间 | 宿主 `retrieveUserQuotaSummary` |
-| 折算费用 | 估算：默认使用内置 Gemini 价目（`resources/shared/summary-core.js` 的 `DEFAULT_PRICES`，美元 / 百万 Token，Standard 档文本口径，2026-11-30 对照 https://aistudio.google.com/docs/pricing），设置里 `prices` 的同名项覆盖内置；未收录的模型不计入并标记 partial，仅供参考 |
+| 折算费用 | 估算：默认使用内置 Gemini 价目（`resources/shared/summary-core.js` 的 `DEFAULT_PRICES`，美元 / 百万 Token，Standard 档文本口径，2026-11-30 对照 https://aistudio.google.com/docs/pricing），设置里 `prices` 的同名项覆盖内置；开启 `priceSync`（默认开）后，每天从 models.dev 同步一次 Google / Anthropic 官方价目，优先级为 用户 `prices` > 同步价目 > 内置默认，同步失败静默回退；未收录的模型不计入并标记 partial，仅供参考 |
 
 没有做的：上下文按类别（系统提示 / 工具定义 / 工具返回 / 对话）拆分、子 Agent 上下文行。本地没有不读正文就能得到的数据源。
 
@@ -83,7 +83,8 @@ version.dll（DllMain，IDE 主进程）
 | `antigravityProxy.summary.unit` | `"cn"` | `cn` 万/亿，`en` K/M/B |
 | `antigravityProxy.summary.titleFields` | `["io","ctx"]` | 可选 `io ctx tps hit total ttft cost`，顺序即窄宽度下的保留优先级 |
 | `antigravityProxy.summary.usageFields` | `["q5","qw","tps","today"]` | 可选 `q5 qw tps today todayCost qOther` |
-| `antigravityProxy.summary.prices` | `{}`（实际生效的是内置默认价目与此项合并，同名以此项为准） | 例：`{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
+| `antigravityProxy.summary.priceSync` | `true` | 每天从 models.dev 同步一次模型价目（只采用 Google / Anthropic 官方条目）；关闭后不联网，也不使用已缓存的同步价目 |
+| `antigravityProxy.summary.prices` | `{}`（实际生效的是内置默认价目、同步价目与此项合并，同名以此项为准） | 例：`{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
 
 DLL 设置（IDE 目录下的 `config.json`）：
 
@@ -92,6 +93,17 @@ DLL 设置（IDE 目录下的 `config.json`）：
 ```
 
 设为 `false` 后重启 IDE：DLL 把 `main` 还原为原入口并删除两段脚本。默认 `true`。
+
+### 步骤内 MCP 调用详情（桌面客户端，默认关闭）
+
+桌面客户端的摘要面板里有独立开关 `clientMcpDetail`（存于桌面插件的 `summary-settings.json`，不在 IDE 的 `settings.json`），默认关闭。开启后，「会话概览」的「当前会话活动」里会列出最近的 MCP 调用，点开某条才显示参数与返回值。
+
+- 数据通道：桌面数据桥的 `GET /v1/mcp-calls?id=<会话 ID>`，仅桌面桥提供；开关关闭返回 403，会话 ID 非法返回 400，IDE 桥返回 404；固定按 desktop 根读取。
+- 读取范围：会话库 `steps` 表里 `step_type=132` 且工具名为 `call_mcp_tool` 的步骤，回看最近 96 个工具步骤，最多返回 24 条；单步正文超过 1 MB 直接跳过。
+- 字段位置（来自对真实会话库的只读探查，未见宿主文档，宿主升级后需复核）：`step_payload` 为 protobuf，`5.4.3` 是含 `ServerName` / `ToolName` / `Arguments` 的 JSON，`140.2.6.2.3` 是返回文本。
+- 隐私：即读即用，不缓存、不落盘；键名像凭据（apiKey、token、password、secret、authorization、cookie 等）的值整体遮蔽，文本里形如 `key=value` 的凭据与 Bearer 令牌也会遮蔽；参数与返回值各自最多 8000 字符，超出截断并标注。
+- 未验证：探查的会话库里没有失败调用样本，`errored` 目前只按 `error_details` 列是否非空判断。
+- 界面只用 DOM API 构建（`textContent`），不使用 `innerHTML`；切换会话时同步清空，避免上一会话内容残留。
 
 ### 设置页界面翻译
 

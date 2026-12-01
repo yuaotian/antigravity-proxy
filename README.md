@@ -166,6 +166,10 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 - **Gemini 检测**：网络 / Gemini API 区域 / Antigravity 会话三层判定，可自定义定时并联动左侧栏；
 - **补丁守护**：IDE 更新删掉补丁后，下次启动自动恢复（会提示重启）；
 - **自更新**：本地代理 → GitHub 镜像 → 直连检查新版本，下载后校验 SHA256 再安装；
+- **Agent 聊天框会话摘要**：配套 `version.dll` 后，在聊天标题行与模型选择旁显示 输入 / 输出 / 上下文占用、5 小时与每周额度、吐字速度、今日 Token；点开是「会话概览」与「额度与用量」两个面板，支持 A 文字 / B 胶囊 / C 图标 / D 进度条四种风格，字段可勾选、排序；
+- **会话监控**：命令「打开会话监控面板」查看会话的 Token 用量、折算费用、价目与摘要设置（只读）；
+- **模型价目**：优先级为 你手填的价目 > 每天从 models.dev 同步一次的 Google / Anthropic 官方价目 > 内置默认价目；同步失败静默回退，可用 `antigravityProxy.summary.priceSync` 关闭；
+- **MCP 调用详情**（桌面客户端，默认关闭）：开启后在「当前会话活动」里点开某次 MCP 调用，查看参数与返回值；按需读取会话库的步骤内容，不缓存、不落盘，疑似凭据的字段会被遮蔽，过长内容会被截断；
 - 界面支持中文 / English / Русский，默认跟随 IDE 语言。
 
 ### 安装插件（推荐：Open VSX 市场）
@@ -213,6 +217,13 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 | `antigravityProxy.patchGuard.autoRestore` | `true` | 启动时自动恢复被更新清除的补丁 |
 | `antigravityProxy.statusBar.enabled` | `true` | 是否显示状态栏 |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | 代理连通检测间隔（秒）；`0` 只在启动和保存后检测 |
+| `antigravityProxy.summary.enabled` | `true` | 在 Agent 聊天框显示会话摘要（需要配套 `version.dll`，安装后重启一次 IDE） |
+| `antigravityProxy.summary.style` | `a` | 摘要风格：`a` 文字 / `b` 胶囊 / `c` 图标 / `d` 进度条 |
+| `antigravityProxy.summary.unit` | `cn` | Token 数字单位：`cn` 万 / 亿，`en` K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | 标题行字段，可选 `io` `ctx` `tps` `hit` `total` `ttft` `cost`，顺序即保留优先级 |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | 模型选择旁字段，可选 `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | 每天从 models.dev 同步一次模型价目（只采用 Google / Anthropic 官方条目），手填价目优先 |
+| `antigravityProxy.summary.prices` | `{}` | 你自己的价目（美元 / 百万 Token），例如 `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
 
 ### 界面预览
 
