@@ -262,10 +262,18 @@ class SummaryBridge {
     // 步骤内 MCP 调用详情（只读，仅桌面桥）：会读取会话库的步骤正文列，必须先由用户开启 clientMcpDetail；IDE 桥没有该接口
     if (req.method === "GET" && url.pathname === "/v1/mcp-calls") {
       if (this.host !== "desktop" || typeof this.deps.data?.mcpCalls !== "function") return this.send(res, req, 404, { error: "mcp-calls" });
-      if (cfg.clientMcpDetail !== true) return this.send(res, req, 403, { error: "disabled" });
+      // 开关默认开启；只有用户在设置里显式关闭（false）时才拒绝
+      if (cfg.clientMcpDetail === false) return this.send(res, req, 403, { error: "disabled" });
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
       return this.send(res, req, 200, { mcpCalls: this.deps.data.mcpCalls(id, "desktop") });
+    }
+    // 会话 Token 统计（只读，仅桌面桥）：只读 gen_metadata 与步骤元数据，不读步骤正文列，因此不受 clientMcpDetail 开关限制；IDE 桥没有该接口
+    if (req.method === "GET" && url.pathname === "/v1/token-breakdown") {
+      if (this.host !== "desktop" || typeof this.deps.data?.tokenBreakdown !== "function") return this.send(res, req, 404, { error: "token-breakdown" });
+      const id = String(url.searchParams.get("id") || "");
+      if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, "desktop") });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });

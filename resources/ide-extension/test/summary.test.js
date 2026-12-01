@@ -989,7 +989,7 @@ test("摘要数据桥：/v1/mcp-calls 仅桌面桥提供，未开启 clientMcpDe
   await ide.start();
   const get = (b, p, token = b.token) => request(b.port, { path: p, headers: { host: `127.0.0.1:${b.port}`, ...(token ? { "x-agp-token": token } : {}) } });
   try {
-    // 开关默认关闭：桥不得读取步骤正文，数据层也不应被调用
+    // 用户显式关闭（false）时：桥不得读取步骤正文，数据层也不应被调用（默认值是开启，见 token-breakdown 桥测试）
     assert.equal((await get(off, "/v1/mcp-calls?id=0a1b2c3d-1111")).status, 403);
     assert.deepEqual(calls, []);
     const ok = await get(on, "/v1/mcp-calls?id=0a1b2c3d-1111");

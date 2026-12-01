@@ -56,7 +56,7 @@ version.dll（DllMain，IDE 主进程）
 | 数据桥：随机端口 + 24 字节令牌 + Host / Origin 校验 | 只给本机聊天页用；令牌只写在当前用户目录的登记文件里，读完即从页面全局删除；Host 校验防 DNS 重绑定 |
 | 操作（打开监控、编辑价目）发给全部数据桥，只有获得焦点的窗口执行 | 每个 IDE 窗口有自己的扩展宿主，主进程无法把聊天页对应到扩展宿主；用户点击时所在窗口一定是焦点窗口 |
 | 会话库缓存指纹包含 `<id>.db-wal` | 宿主先写 WAL，检查点前主库 mtime 与大小都不变；不算 WAL 时刚结束的一轮要几十秒后才出现 |
-| 默认不读正文 | 与 `session-reader.js` 一致：只读 `gen_metadata` 数值与 `steps.metadata` 时间戳，不读 `step_payload`；唯一例外是用户主动开启的「步骤内 MCP 调用详情」（见第 4 节），默认关闭 |
+| 默认不读正文 | 与 `session-reader.js` 一致：只读 `gen_metadata` 数值与 `steps.metadata` 时间戳，不读 `step_payload`；唯一例外是「步骤内 MCP 调用详情」（见第 4 节；默认开启，可在设置里关闭） |
 | 设置只写改动项，改回默认值时删除该项 | 切换风格时不顺带写入字段清单，`settings.json` 保持干净 |
 
 ## 3. 数据来源
@@ -94,9 +94,9 @@ DLL 设置（IDE 目录下的 `config.json`）：
 
 设为 `false` 后重启 IDE：DLL 把 `main` 还原为原入口并删除两段脚本。默认 `true`。
 
-### 步骤内 MCP 调用详情（桌面客户端，默认关闭）
+### 步骤内 MCP 调用详情（桌面客户端，默认开启）
 
-桌面客户端的摘要面板里有独立开关 `clientMcpDetail`（存于桌面插件的 `summary-settings.json`，不在 IDE 的 `settings.json`），默认关闭。开启后，「会话概览」的「当前会话活动」里会列出最近的 MCP 调用，点开某条才显示参数与返回值。
+桌面客户端的摘要面板里有独立开关 `clientMcpDetail`（存于桌面插件的 `summary-settings.json`，不在 IDE 的 `settings.json`），默认开启（可在设置里关闭）。开启时，「会话概览」的「当前会话活动」里会列出最近的 MCP 调用，点开某条才显示参数与返回值。
 
 - 数据通道：桌面数据桥的 `GET /v1/mcp-calls?id=<会话 ID>`，仅桌面桥提供；开关关闭返回 403，会话 ID 非法返回 400，IDE 桥返回 404；固定按 desktop 根读取。
 - 读取范围：会话库 `steps` 表里 `step_type=132` 且工具名为 `call_mcp_tool` 的步骤，回看最近 96 个工具步骤，最多返回 24 条；单步正文超过 1 MB 直接跳过。

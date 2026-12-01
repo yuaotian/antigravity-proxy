@@ -315,7 +315,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-activity{display:flex;gap:4px 8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .agp-fold-btn{display:flex;align-items:center;gap:6px;min-height:30px;width:100%;border:0;padding:0;background:none;color:var(--agp-fg);font-weight:600;cursor:pointer;text-align:start}
 .agp-event-list{margin:0;padding-inline-start:18px;color:var(--agp-fg2);overflow-wrap:anywhere}
-.agp-mcp{margin-top:8px}.agp-mcp-h{font-weight:600;margin-bottom:4px}.agp-mcp-list{list-style:none;margin:0;padding:0}.agp-mcp-btn{width:100%;text-align:start}.agp-mcp-body{padding:4px 0 8px}.agp-mcp-t{font-size:11px;opacity:.75;margin:6px 0 2px}.agp-mcp-pre{margin:0;padding:6px 8px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.45 ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.35);border-radius:6px;user-select:text}
+.agp-mcp{margin-top:8px}.agp-mcp-h{font-weight:600;margin-bottom:4px}.agp-mcp-list{list-style:none;margin:0;padding:0}.agp-mcp-btn{width:100%;text-align:start}.agp-mcp-body{padding:4px 0 8px}.agp-mcp-t{font-size:11px;opacity:.75;margin:6px 0 2px}.agp-mcp-pre{margin:0;padding:6px 8px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.45 ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.35);border-radius:6px;user-select:text}.agp-tk{display:flex;align-items:center;gap:14px}.agp-tk-ring{position:relative;flex:none;width:96px;height:96px}.agp-tk-ring svg{display:block;width:96px;height:96px}.agp-tk-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;line-height:1.25;pointer-events:none}.agp-tk-c b{font-size:14px;font-variant-numeric:tabular-nums}.agp-tk-c span{font-size:10px;opacity:.7}.agp-tk-leg{flex:1;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.agp-tk-col{display:flex;flex-direction:column;gap:6px;min-width:0}.agp-tk-it{min-width:0}.agp-tk-it-t{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}.agp-tk-it-t .agp-nm{min-width:0;overflow:hidden;text-overflow:ellipsis}.agp-tk-it-t b{margin-left:auto;font-variant-numeric:tabular-nums}.agp-tk-it-v{padding-left:12px;font-size:11px;opacity:.7;font-variant-numeric:tabular-nums}.agp-tk-types{margin-top:8px}.agp-tk-chips{display:flex;flex-wrap:wrap;gap:4px}.agp-tk-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid rgba(128,128,128,.35);border-radius:10px;font-size:11px}.agp-tk-chip em{font-style:normal;opacity:.7;font-variant-numeric:tabular-nums}
 .agp-fields{border-top:1px solid var(--agp-line);padding-top:10px}
 .agp-pop-f .agp-manual{white-space:normal}
 .agp-stack{display:flex;gap:2px;height:8px;overflow:hidden;border-radius:4px;background:var(--agp-track)}
@@ -413,7 +413,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-step .agp-vl{flex:0 0 auto;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-stdot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--agp-track)}
 .agp-step[data-st="done"] .agp-stdot{background:var(--agp-q)}
-.agp-step[data-st="run"] .agp-stdot{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}
+.agp-step[data-st="run"] .agp-stdot{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}.agp-step.agp-has-sub{flex-wrap:wrap;row-gap:0;padding-bottom:3px}.agp-sub-s{flex:1 0 100%;padding-left:16px;font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-rail:focus{outline:none}
 .agp-slot.agp-k-rail{gap:2px;margin:0 2px}
 .agp-slot.agp-k-rail .agp-rail-btn{margin-left:0}
@@ -1229,6 +1229,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 只在展开的当前概览取活动；切会话、关窗或替换数据桥后丢弃晚到结果。
   let activitySeq = 0;
   async function loadActivity() {
+    // 每次刷新活动数据时顺带刷新 Token 统计（内部自带去抖，只在桌面端会话概览打开时才请求）
+    void loadBreakdown();
     const o = state.open;
     if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
     const id = o.pane.id;
@@ -1271,6 +1273,73 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function activityView(o) {
     return Core.overviewActivity(state.client ? "desktop" : "ide", o.pane.id, o.activity, o.direct);
+  }
+
+  /** Token 统计（仅桌面端会话概览）：环形图 + 分类图例。分类明细来自 /v1/token-breakdown（只读 gen_metadata 与步骤元数据，不读正文），数值是按请求累计的估算，界面一律标 ≈；配色固定，不随主题变化 */
+  const TK_CATS = [["system", "tkSystem", "#5b6cf0"], ["user", "tkUser", "#12b76a"], ["skills", "tkSkills", "#f97316"], ["thinking", "tkThinking", "#8b5cf6"], ["toolDefs", "tkToolDefs", "#f59e0b"], ["injected", "tkInjected", "#a855f7"], ["toolCalls", "tkToolCalls", "#14b8a6"], ["reply", "tkReply", "#ec4899"]];
+  const svgEl = (tag, attrs) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  let breakdownSeq = 0;
+  async function loadBreakdown() {
+    const o = state.open;
+    // 只在桌面端、会话概览（或合并面板）打开且已绑定会话时请求；新对话没有会话库，不请求
+    if (!state.client || !o || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
+    const id = o.pane.id;
+    // 去抖：同一会话 8 秒内只请求一次
+    if (o.breakdownKey === id && Date.now() - o.breakdownAt < 8000) return;
+    o.breakdownKey = id; o.breakdownAt = Date.now();
+    if (state.bridges.length !== 1) { o.breakdown = null; return; }
+    const seq = ++breakdownSeq;
+    const json = await bridgeFetch("/v1/token-breakdown?id=" + encodeURIComponent(id), undefined, true);
+    // 切会话、关窗或替换数据桥后丢弃晚到结果
+    if (seq !== breakdownSeq || state.open !== o || o.pane.id !== id || state.destroyed) return;
+    const b = json && json.tokenBreakdown;
+    // 取不到记为 null（未知），不当作 0
+    o.breakdown = b && b.categories ? b : null;
+    renderPop();
+  }
+  /** 步骤类型分布（只数 step_type 个数，不读正文）：14 用户输入、15 模型响应、101 系统消息、132 通用步骤，其余显示类型号；对应关系来自对真实会话库的探查，宿主没有公开文档 */
+  const STEP_TYPE_KEY = { 14: "stTypeUser", 15: "stTypeModel", 101: "stTypeSystem", 132: "stTypeGeneric" };
+  function stepTypesView(list) {
+    if (!Array.isArray(list) || list.length === 0) return null;
+    return h("div", { class: "agp-tk-types" }, h("div", { class: "agp-mcp-t", text: L("stepTypes") }),
+      h("div", { class: "agp-tk-chips" }, list.map((x) => h("span", { class: "agp-tk-chip" }, STEP_TYPE_KEY[x.type] ? L(STEP_TYPE_KEY[x.type]) : L("stTypeN", { n: x.type }), h("em", { text: String(x.count) })))));
+  }
+  function tokenStatsView(o) {
+    if (!state.client || !o) return null;
+    const b = o.breakdown && o.breakdown.categories ? o.breakdown : null;
+    if (!b || !isNum(b.total) || b.total <= 0) {
+      return h("div", { class: "agp-sec" }, secH("data", L("tokenStats")), h("p", { class: "agp-note", text: state.bridgeDown ? bridgeDownText() : (o.breakdown === undefined ? L("loading") : L("noData")) }));
+    }
+    const items = TK_CATS.map(([k, key, color]) => ({ name: L(key), color, v: b.categories[k] || 0 }));
+    if ((b.categories.other || 0) > 0) items.push({ name: L("tkOther"), color: "#94a3b8", v: b.categories.other });
+    const total = b.total;
+    const pct = (v) => { const p = (v / total) * 100; return p > 0 && p < 0.1 ? "<0.1%" : `${p.toFixed(1)}%`; };
+    // 环形图：每项一段圆弧（stroke-dasharray），段间留 1.5 的缝；全部用 DOM API 构造，不拼 HTML
+    const R = 40, C = 2 * Math.PI * R;
+    const svg = svgEl("svg", { viewBox: "0 0 100 100", role: "img", "aria-label": L("tokenStats") });
+    svg.appendChild(svgEl("circle", { cx: 50, cy: 50, r: R, fill: "none", stroke: "rgba(128,128,128,.18)", "stroke-width": 14 }));
+    let acc = 0;
+    for (const it of items) {
+      if (it.v <= 0) continue;
+      const len = (it.v / total) * C;
+      const draw = len > 3 ? len - 1.5 : len;
+      svg.appendChild(svgEl("circle", { cx: 50, cy: 50, r: R, fill: "none", stroke: it.color, "stroke-width": 14, "stroke-dasharray": `${draw.toFixed(2)} ${(C - draw).toFixed(2)}`, "stroke-dashoffset": (-acc).toFixed(2), transform: "rotate(-90 50 50)" }));
+      acc += len;
+    }
+    const ring = h("div", { class: "agp-tk-ring" }, svg, h("div", { class: "agp-tk-c" }, h("b", { text: tok(total) }), h("span", { text: L("tkTotal") })));
+    // 图例分两列：先排满左列再排右列
+    const half = Math.ceil(items.length / 2);
+    const col = (list) => h("div", { class: "agp-tk-col" }, list.map((it) => h("div", { class: "agp-tk-it" },
+      h("div", { class: "agp-tk-it-t" }, h("i", { class: "agp-dot", style: { background: it.color } }), h("span", { class: "agp-nm", text: it.name, title: it.name }), h("b", { text: pct(it.v) })),
+      h("div", { class: "agp-tk-it-v", text: `≈${tok(it.v)}` }))));
+    return h("div", { class: "agp-sec" }, secH("data", L("tokenStats"), `${L("cacheHit")} ${isNum(b.hitRate) ? Number(b.hitRate.toFixed(2)) + "%" : "—"}`),
+      h("div", { class: "agp-tk" }, ring, h("div", { class: "agp-tk-leg" }, col(items.slice(0, half)), col(items.slice(half)))),
+      h("p", { class: "agp-note", text: L("tkHint") }),
+      stepTypesView(b.stepTypes));
   }
 
   /** 步骤内 MCP 调用详情：仅桌面端显示；开关关闭时只给一行提示（不发请求），展开某条才显示参数与返回值。全部用 textContent 构造，不拼 HTML */
@@ -1391,7 +1460,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: s && s.sampledAt ? Core.formatClock(s.sampledAt) : "—" }) }),
       state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
-    return { body: h("div", { class: "agp-pop-b" }, hero, activity, comp, turns, ctx, live), foot };
+    // 桌面端：Token 统计放在概览卡片之后（IDE 端返回 null，不渲染）
+    const tkStats = tokenStatsView(state.open);
+    return { body: h("div", { class: "agp-pop-b" }, hero, tkStats, activity, comp, turns, ctx, live), foot };
   }
 
   // ============================================================
@@ -1572,7 +1643,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const t = state.today;
     const c = state.config;
     return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placementOf("title"), placementOf("usage"),
-      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, o.mcpCalls ? [o.mcpCalls.sampledAt, o.mcpCalls.rows.length] : null, state.config.clientMcpDetail,
+      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, o.mcpCalls ? [o.mcpCalls.sampledAt, o.mcpCalls.rows.length] : null, state.config.clientMcpDetail, o.breakdown ? [o.breakdown.sampledAt, o.breakdown.total] : String(o.breakdown),
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage")]);
   }
 
@@ -1996,6 +2067,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const calls = meta && meta.hostMeta && meta.hostMeta.subagentCalls;
     r.calls.set(id, calls && calls.hostSource === "desktop" && calls.sessionId === id && Array.isArray(calls.rows) ? calls : null);
     if (r.calls.size > 16) r.calls.delete(r.calls.keys().next().value);
+    // 子智能体各自的 Token 与费用：逐个读它自己会话库里的数值（/v1/session，只读数值列，不读正文）；最多 8 个，单个失败不影响进度显示
+    await Promise.all(railKids(id).map((k) => loadSession(k).catch(() => {})));
   }
 
   /** 宿主侧栏里已渲染的子智能体名称（仅在宿主右侧栏展开时存在）；只取文本，最多 8 个 */
@@ -2016,6 +2089,23 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (x.status === "stopping") return "stopping";
     if (x.status === "stopped") return "stopped";
     return x.raw === 1 ? "done" : "unknown";
+  }
+
+  /** 当前会话的子智能体 id（最多 8 个，顺序与侧卡显示一致：宿主状态仓库按创建时间倒序，数据桥给出的按原序） */
+  function railKids(id) {
+    const r = state.rail;
+    const local = id && r.local && r.local.id === id ? r.local : null;
+    const calls = id ? r.calls.get(id) : null;
+    const rows = local ? local.rows.slice().sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0)) : calls ? calls.rows : [];
+    return rows.slice(0, 8).map((x) => (x && typeof x.id === "string" ? x.id : "")).filter(Boolean);
+  }
+
+  /** 子智能体自己的 Token 与折算费用（取自它自己会话库的数值，估算）；取不到返回 null，不用 0 充数 */
+  function subStats(id) {
+    const c = state.sessions.get(String(id));
+    const s = c && c.data;
+    if (!s || !s.found || !s.totals || !isNum(s.totals.total)) return null;
+    return [`${tok(s.totals.total)} Token`, isNum(s.cost) ? `≈${Core.formatUsd(s.cost)}` : ""].filter(Boolean).join(" · ");
   }
 
   /** 宿主状态仓库（带 trajectorySummaries，适配器读的就是它）：不依赖适配器和宿主右侧栏，找到后缓存，失效时重找；找不到时 30 秒内不重复遍历 React 树 */
@@ -2118,19 +2208,26 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         const st = subState(x);
         const stText = st === "run" ? L("running") : st === "done" ? L("railStepDone") : st === "stopped" ? L("subStopped") : st === "stopping" ? L("subStopping") : L("unknown");
         const steps = Number.isFinite(x.stepCount) ? ` · ${L("railSteps", { n: x.stepCount })}` : "";
-        return h("li", { class: "agp-step", "data-st": st === "run" ? "run" : st === "done" ? "done" : "wait" },
+        const li = h("li", { class: "agp-step agp-has-sub", "data-st": st === "run" ? "run" : st === "done" ? "done" : "wait" },
           h("i", { class: "agp-stdot" }),
           h("span", { class: "agp-nm", text: String(x.id).slice(0, 8) }),
           h("span", { class: "agp-vl", text: stText + steps }));
+        // 第二行：该子智能体自己的 Token 与折算费用（估算）；取不到就不显示
+        const ss = subStats(x.id);
+        if (ss) li.appendChild(h("span", { class: "agp-sub-s", text: ss }));
+        return li;
       })) : note(L("railNoSubs"));
     } else if (calls) {
       subs = calls.rows.length ? h("ul", { class: "agp-st" }, calls.rows.slice(0, 8).map((x) => {
         const stText = x.status === "running" ? L("running") : x.status === "stopped" ? L("subStopped") : x.status === "stopping" ? L("subStopping") : L("unknown");
         const steps = Number.isFinite(x.stepCount) ? ` · ${L("railSteps", { n: x.stepCount })}` : "";
-        return h("li", { class: "agp-step", "data-st": x.status === "running" ? "run" : "wait" },
+        const li = h("li", { class: "agp-step agp-has-sub", "data-st": x.status === "running" ? "run" : "wait" },
           h("i", { class: "agp-stdot" }),
           h("span", { class: "agp-nm", text: String(x.id).slice(0, 8) }),
           h("span", { class: "agp-vl", text: stText + steps }));
+        const ss = subStats(x.id);
+        if (ss) li.appendChild(h("span", { class: "agp-sub-s", text: ss }));
+        return li;
       })) : note(L("railNoSubs"));
     } else {
       const names = domSubagents();
@@ -2143,9 +2240,12 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon("side", 16)),
       h("div", { class: "agp-pop-t" }, h("b", { text: L("railTitle") }), h("span", { class: "agp-pop-sub" }, live ? [h("span", { class: "agp-run", "aria-hidden": "true" }), L("running")] : L("idle"))),
       h("button", { type: "button", class: "agp-ib", "data-act": "railClose", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
+    // 子智能体合计 Token（只汇总已取到数值的子智能体；一个都没取到就不显示）
+    const kidTok = railKids(id).map((k) => { const c = state.sessions.get(k); const t = c && c.data && c.data.totals; return t && isNum(t.total) ? t.total : null; }).filter((v) => v !== null);
+    const subTotal = kidTok.length ? note(L("railSubTotal", { v: tok(kidTok.reduce((a, b) => a + b, 0)) })) : null;
     const body = h("div", { class: "agp-pop-b" },
       r.show.p ? h("section", { class: "agp-sec" }, secH("history", L("railProgress")), progress) : null,
-      r.show.s ? h("section", { class: "agp-sec" }, secH("stacks", L("railSubagents")), subs) : null);
+      r.show.s ? h("section", { class: "agp-sec" }, secH("stacks", L("railSubagents")), subs, subTotal) : null);
     const foot = h("footer", { class: "agp-pop-f" }, h("span", { text: L("railHint") }));
     return [head, h("div", { class: "agp-pop-scroll" }, body), foot];
   }
@@ -2257,7 +2357,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const c = id ? r.calls.get(id) : null;
       const lc = id && r.local && r.local.id === id ? r.local : null;
       const names = c || lc ? [] : domSubagents();
-      const key = JSON.stringify([id, live, state.lang, isLight(), r.show.p, r.show.s, p ? [p.at, p.data === undefined ? -1 : p.data && Array.isArray(p.data.rows) ? p.data.rows.length : -2] : null, c ? c.rows.map((x) => [x.id, x.status, x.stepCount]) : null, lc ? [lc.active, lc.rows.map((x) => [x.id, x.status, x.raw, x.stepCount])] : null, names, live ? Math.floor(Date.now() / 1000) : 0]);
+      const key = JSON.stringify([id, live, state.lang, isLight(), r.show.p, r.show.s, p ? [p.at, p.data === undefined ? -1 : p.data && Array.isArray(p.data.rows) ? p.data.rows.length : -2] : null, c ? c.rows.map((x) => [x.id, x.status, x.stepCount]) : null, lc ? [lc.active, lc.rows.map((x) => [x.id, x.status, x.raw, x.stepCount])] : null, /* 子智能体自己的 Token 数值取回后，侧卡也要跟着重建 */ railKids(id).map((k) => { const s = state.sessions.get(k); return s ? s.at : 0; }), names, live ? Math.floor(Date.now() / 1000) : 0]);
       if (railEl.dataset.key !== key) {
         const scroller = railEl.querySelector(".agp-pop-scroll");
         const keep = scroller ? scroller.scrollTop : 0;
@@ -2286,7 +2386,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       if (id !== pane.id) {
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
-        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; void loadActivity(); }
+        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.breakdownKey = ""; void loadActivity(); }
         pane.needFit = true;
         if (id) {
           loadSession(id).then(renderAll);
@@ -2393,7 +2493,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       return;
     }
     state.bridgeDown = clean.length === 0;
-    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.activityReadKey = ""; }
+    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.breakdown = undefined; state.open.breakdownKey = ""; state.open.activityReadKey = ""; }
     activitySeq++;
     if (state.client) {
       // 解绑作废待写、过期响应和按旧价格计算的缓存。页面本身读取的账户额度不属于桥，保留。
