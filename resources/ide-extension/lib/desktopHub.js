@@ -8,6 +8,8 @@ const { isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop } = requ
 const defaults = { findClientDirs, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin, isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop };
 const DIR_KEY = "antigravityProxy.client.desktopDir";
 const NEVER_KEY = "antigravityProxy.client.pluginNeverAsk";
+// 升级提示的「不再提醒」独立记录（值为被忽略的安装包版本）：与缺插件提示的 NEVER_KEY 分开，选过一次「不再提醒」也不会永远看不到升级；安装包版本变化后会重新提示
+const UPGRADE_IGNORE_KEY = "antigravityProxy.client.upgradeIgnoredVersion";
 // 冲突自动修复失败时引导用户到这里提交，并附上已复制的日志
 const ISSUE_URL = "https://github.com/yuaotian/antigravity-proxy/issues/new";
 
@@ -214,17 +216,22 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
    * @param {boolean} [upgradeOnly] 启动自检专用：只提示「已安装版本落后于安装包」的升级；缺失 / 不完整等其它状态不在此提示（沿用原有的静默状态刷新）。
    */
   async function check(manual = false, upgradeOnly = false) {
-    if (!manual && (!vscode.workspace.getConfiguration("antigravityProxy").get("client.detectOnStartup", true) || context.globalState.get(NEVER_KEY))) return;
+    if (!manual && !vscode.workspace.getConfiguration("antigravityProxy").get("client.detectOnStartup", true)) return;
+    // 缺插件 / 不完整提示的「不再提醒」只屏蔽这类提示；升级提示用自己的忽略记录（见 UPGRADE_IGNORE_KEY），启动自检的升级检测不受它影响
+    if (!manual && !upgradeOnly && context.globalState.get(NEVER_KEY)) return;
     if (!await exclusive(detect)) return;
     const target = dir;
     // 仅版本落后（已安装版本早于安装包）：给出升级提示，点按钮才执行；升级复用冲突修复流程（客户端在运行时先模态确认再关闭，备份后覆盖，重开并复检）
     if (state === "conflict" && outdated) {
-      const key = target + ":outdated:" + outdated.packaged;
+      const packaged = outdated.packaged; // 弹窗等待期间 outdated 可能被后台复检改写，先取出再用
+      // 用户对这个安装包版本选过「不再提醒」：启动 / 定时自检不再弹；手动检测不受限；安装包版本变了会重新提示
+      if (!manual && context.globalState.get(UPGRADE_IGNORE_KEY, "") === packaged) return;
+      const key = target + ":outdated:" + packaged;
       if (!manual && key === lastPrompt) return;
       lastPrompt = key;
       const upgrade = t("client.hubUpgrade"), never = t("client.neverAsk");
       const choice = await ui.showWarningMessage(t("client.hubUpgradeAvailable", { from: outdated.installed, to: outdated.packaged }), upgrade, t("common.later"), never);
-      if (choice === never) await context.globalState.update(NEVER_KEY, true);
+      if (choice === never) await context.globalState.update(UPGRADE_IGNORE_KEY, packaged);
       if (choice === upgrade) await exclusive(() => repairWithRestart(target));
       return;
     }

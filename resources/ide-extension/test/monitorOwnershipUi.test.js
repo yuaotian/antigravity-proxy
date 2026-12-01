@@ -111,6 +111,8 @@ test("旧桌面加载器遗留的 IDE 桥与设置被忽略；只有标识的桌
   await settle();
   assert.equal(requests.length, oldCount);
   assert.equal(window.__agpSummary.debug().bridgeAmbiguous, true);
+  // 歧义时桥被清空并标记不可用：侧卡进度与 Token 统计据此显示具体原因，而不是一直「加载中」
+  assert.equal(window.__agpSummary.debug().bridgeDown, true);
   assert.equal(window.__agpSummary.debug().bridges, 0);
   assert.equal(window.__agpSummary.debug().config.style, "a");
   assert.equal(window.__agpSummary.debug().today, null);

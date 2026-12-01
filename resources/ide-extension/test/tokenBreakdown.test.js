@@ -111,7 +111,7 @@ test("Token 统计：同一生成序号对应多个步骤（压缩时重复）�
   } finally { db.close(); }
 });
 
-test("摘要数据桥：/v1/token-breakdown 仅桌面桥提供，只读元数据不受 clientMcpDetail 限制；/v1/mcp-calls 默认开启，显式关闭才拒绝", async () => {
+test("摘要数据桥：/v1/token-breakdown 桌面桥与 IDE 桥都提供，关闭 clientMcpDetail 时路由仍可用（仅技能读取次数受控）；/v1/mcp-calls 默认开启，显式关闭才拒绝", async () => {
   const http = require("node:http");
   const fs = require("node:fs");
   const os = require("node:os");
@@ -170,8 +170,8 @@ test("摘要数据桥：/v1/token-breakdown 仅桌面桥提供，只读元数据
     // 显式关闭 MCP 详情：mcp-calls 拒绝，但 Token 统计不读正文列，不受开关限制
     assert.equal((await get(off, "/v1/mcp-calls?id=0a1b2c3d-1111")).status, 403);
     assert.equal((await get(off, "/v1/token-breakdown?id=0a1b2c3d-1111")).status, 200);
-    // IDE 桥没有该接口
-    assert.equal((await get(ide, "/v1/token-breakdown?id=0a1b2c3d-1111")).status, 404);
+    // IDE 桥同样提供该路由（不传范围、恒不读正文，见 tokenBreakdownBridge.test.js）
+    assert.equal((await get(ide, "/v1/token-breakdown?id=0a1b2c3d-1111")).status, 200);
   } finally {
     dflt.dispose();
     off.dispose();
@@ -227,4 +227,25 @@ test("Token 统计：压缩次数数 step_type=23 的步骤，技能读取次数
   // 固定部分没有 Rules 项：占用未知，不当作 0
   const noRules = mkDb([gen({ ctx: 100, entries: [entry("System Prompt", 100)] })], [[1, 0]]);
   try { assert.equal(readTokenBreakdown(noRules, ID).rulesTokens, null); } finally { noRules.close(); }
+});
+
+test("Token 统计：readBodies=false（对应关闭 clientMcpDetail）时不查询 step_payload，技能读取次数为未知，其余统计不受影响", () => {
+  const db = mkDb([gen({ ctx: 150, entries: [entry("Rules", 50), entry("System Prompt", 100)] })], [[1, 0]]);
+  try {
+    db.exec("ALTER TABLE steps ADD COLUMN step_type INTEGER");
+    db.exec("ALTER TABLE steps ADD COLUMN step_payload BLOB");
+    db.exec("INSERT INTO steps (idx, step_type, step_payload) VALUES (10, 23, NULL)");
+    // 包一层记录所有 SQL：关闭时不得出现对 step_payload 的查询
+    const sqls = [];
+    const spy = { prepare: (sql) => { sqls.push(sql); return db.prepare(sql); } };
+    const off = readTokenBreakdown(spy, ID, { readBodies: false });
+    assert.ok(!sqls.some((s) => /step_payload/.test(s)));
+    assert.equal(off.skillReads, null);
+    assert.equal(off.compactions, 1);
+    assert.equal(off.total, 150);
+    sqls.length = 0;
+    const on = readTokenBreakdown(spy, ID, { readBodies: true });
+    assert.ok(sqls.some((s) => /step_payload/.test(s)));
+    assert.equal(on.skillReads, 0);
+  } finally { db.close(); }
 });

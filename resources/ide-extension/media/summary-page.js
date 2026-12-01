@@ -25,7 +25,7 @@
   // 版本 10：客户端右侧「进度与子智能体」侧卡（标题栏图标手动开关，运行时自动显示，边缘淡光与星粒子）；自动展开改为显示该侧卡。
   // 版本 11：右侧侧卡的子智能体改为直接读宿主状态仓库（不依赖适配器与宿主侧栏是否展开），并用父会话的 hasRunningSubagents 判断有无进行中的子智能体。
   // 版本 12：进度与子智能体拆成标题栏「Open IDE」旁的两个图标（各自开关侧卡区块）；新增「固定显示」；Esc 隐藏侧卡；右缘光效加强；新对话摘要的输入输出加「今日」前缀；右侧固定模式下新对话默认打开额度与用量。
-  const VERSION = "12";
+  const VERSION = "13"; // 界面有较大改动（Token 统计页、位置拆分、侧卡子智能体用量）：版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -1285,18 +1285,18 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   let breakdownSeq = 0;
   async function loadBreakdown() {
     const o = state.open;
-    // 只在桌面端、会话概览（或合并面板）打开且已绑定会话时请求；新对话没有会话库，不请求
-    if (!state.client || !o || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
+    // 只在会话概览（或合并面板）打开且已绑定会话时请求（桌面端与 IDE 端都显示 Token 统计）；新对话没有会话库，不请求
+    if (!o || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
     const id = o.pane.id;
     // 去抖：同一会话 8 秒内只请求一次
     if (o.breakdownKey === id && Date.now() - o.breakdownAt < 8000) return;
     o.breakdownKey = id; o.breakdownAt = Date.now();
-    if (state.bridges.length !== 1) { o.breakdown = null; return; }
+    if (state.bridges.length !== 1) { o.breakdown = null; o.breakdownMissing = false; return; }
     const seq = ++breakdownSeq;
     const [json, meta] = await Promise.all([
       bridgeFetch("/v1/token-breakdown?id=" + encodeURIComponent(id), undefined, true),
       // 子智能体列表（宿主采样里的直系子调用），用来汇总它们各自的 Token
-      bridgeFetch("/v1/host-meta?id=" + encodeURIComponent(id), undefined, true),
+      state.client ? bridgeFetch("/v1/host-meta?id=" + encodeURIComponent(id), undefined, true) : null,
     ]);
     const calls = meta && meta.hostMeta && meta.hostMeta.subagentCalls;
     const kids = calls && calls.hostSource === "desktop" && calls.sessionId === id && Array.isArray(calls.rows) ? calls.rows.slice(0, 8).map((x) => (x && typeof x.id === "string" ? x.id : "")).filter(Boolean) : [];
@@ -1307,6 +1307,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const b = json && json.tokenBreakdown;
     // 取不到记为 null（未知），不当作 0
     o.breakdown = b && b.categories ? b : null;
+    // 取不到响应（旧版数据桥没有该接口返回 404、或网络失败）：IDE 端据此隐藏整个区块；桌面端仍显示「无数据」
+    o.breakdownMissing = !json;
     o.kids = kids;
     renderPop();
   }
@@ -1318,10 +1320,12 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("div", { class: "agp-tk-chips" }, list.map((x) => h("span", { class: "agp-tk-chip" }, STEP_TYPE_KEY[x.type] ? L(STEP_TYPE_KEY[x.type]) : L("stTypeN", { n: x.type }), h("em", { text: String(x.count) })))));
   }
   function tokenStatsView(o) {
-    if (!state.client || !o) return null;
+    if (!o) return null;
+    // IDE 端：数据桥不提供该接口（旧版本）或取不到响应时整块隐藏，避免一个永远是「无数据」的区块
+    if (!state.client && o.breakdown === null && o.breakdownMissing === true) return null;
     const b = o.breakdown && o.breakdown.categories ? o.breakdown : null;
     if (!b || !isNum(b.total) || b.total <= 0) {
-      return h("div", { class: "agp-sec" }, secH("data", L("tokenStats")), h("p", { class: "agp-note", text: state.bridgeDown ? bridgeDownText() : (o.breakdown === undefined ? L("loading") : L("noData")) }));
+      return h("div", { class: "agp-sec" }, secH("data", L("tokenStats")), h("p", { class: "agp-note", text: state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : (o.breakdown === undefined ? L("loading") : L("noData")) }));
     }
     const items = TK_CATS.map(([k, key, color]) => ({ name: L(key), color, v: b.categories[k] || 0 }));
     if ((b.categories.other || 0) > 0) items.push({ name: L("tkOther"), color: "#94a3b8", v: b.categories.other });
@@ -1461,8 +1465,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       tile({ ic: "history", cls: "agp-k-mut", label: L("reqs"), value: s && isNum(s.reqs) ? String(s.reqs) : "—", sub: L("failed", { n: s ? s.errors || 0 : 0 }), sm: true }),
       tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: costOk ? Core.formatUsd(s.cost) : "—", sub: costOk ? L(s.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true })));
 
-    // 技能 / Rules / 压缩：IDE 端没有这些数据（保持未知）；桌面端取自 Token 统计（技能是读取过 SKILL.md 的次数，Rules 是固定占用的 Token 数，压缩是上下文压缩次数）
-    const bk = state.client && state.open && state.open.breakdown && state.open.breakdown.categories ? state.open.breakdown : null;
+    // 技能 / Rules / 压缩：取自 Token 统计（IDE 端不读步骤正文，技能读取次数保持未知；技能是读取过 SKILL.md 的次数，Rules 是固定占用的 Token 数，压缩是上下文压缩次数）
+    const bk = state.open && state.open.breakdown && state.open.breakdown.categories ? state.open.breakdown : null;
     const sig = { skills: bk && isNum(bk.skillReads) ? bk.skillReads : null, rules: bk && isNum(bk.rulesTokens) ? `≈${tok(bk.rulesTokens)}` : null, compression: bk && isNum(bk.compactions) ? bk.compactions : null };
     const sample = activityView(state.open);
     const expanded = Boolean(pane.activityExpanded);
@@ -1659,7 +1663,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const t = state.today;
     const c = state.config;
     return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placementOf("title"), placementOf("usage"),
-      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, o.mcpCalls ? [o.mcpCalls.sampledAt, o.mcpCalls.rows.length] : null, state.config.clientMcpDetail, o.breakdown ? [o.breakdown.sampledAt, o.breakdown.total] : String(o.breakdown),
+      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, /* 指纹只用内容、不含采样时间：采样时间每次轮询都会变，放进来会让弹层每 10 秒整体重建，悬停提示与滚动位置会丢 */ o.mcpCalls ? o.mcpCalls.rows.map((x) => [x.index, x.errored === true, x.result ? x.result.length : -1, x.args ? x.args.length : 0]) : null, state.config.clientMcpDetail, o.breakdown ? [o.breakdown.total, o.breakdown.reqs, o.breakdown.hitRate, o.breakdown.compactions, o.breakdown.skillReads, o.breakdown.rulesTokens, o.breakdown.categories ? Object.values(o.breakdown.categories) : null, Array.isArray(o.breakdown.stepTypes) ? o.breakdown.stepTypes.map((x) => [x.type, x.count]) : null] : String(o.breakdown), /* 概览里「其中子智能体」卡片依赖各子会话的 Token */ (o.kids || []).map((k) => { const c = state.sessions.get(k); return c && c.data && c.data.totals ? c.data.totals.total : null; }),
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage")]);
   }
 
@@ -2191,7 +2195,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     // 运行进度：数据来自会话库里的步骤元数据；取不到显示未知，不用 0 充数
     let progress;
     if (!id || (p && data && Array.isArray(data.rows) && data.rows.length === 0)) progress = note(L("railNone"));
-    else if (!p) progress = note(L("loading"));
+    else if (!p) progress = note(state.bridgeDown ? bridgeDownText() : L("loading")); // 数据桥不可用（含多个桌面服务无法归属：setBridges 会清空 bridges）时 loadRail 不取数，p 永远为空，显示具体原因而不是一直「加载中」
     else if (!data || !Array.isArray(data.rows)) progress = note(L("railUnknown"));
     else {
       const rows = data.rows.slice().sort((a, b) => b.index - a.index);

@@ -5,6 +5,18 @@
 <h1 align="center">Antigravity-Proxy</h1>
 
 <p align="center">
+  <a href="#简介">简介</a> ·
+  <a href="#安装">安装</a> ·
+  <a href="#antigravity-ide-插件">IDE 插件</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#配置">配置</a> ·
+  <a href="#其它编辑器acp">其它编辑器（ACP）</a> ·
+  <a href="#常见问题">常见问题</a> ·
+  <a href="#文档">文档</a> ·
+  <a href="#编译">编译</a>
+</p>
+
+<p align="center">
   <b>🚀 让 Antigravity 不开 TUN 模式也能稳定走代理</b>
 </p>
 
@@ -31,6 +43,41 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 - 支持 **Antigravity IDE**、**Antigravity**（桌面版）与 **Antigravity CLI**（`agy`）；
 - 支持在 **JetBrains / Zed / VS Code** 等编辑器里经 ACP 使用 Antigravity（`agy acp` 与 ACP Registry 的 `agy_acp_server`）时走代理；
 - Antigravity IDE 附带配套插件：状态栏代理状态、可视化设置、实时日志、出口 IP/Gemini 检测、插件自更新，IDE 更新后自动恢复补丁。
+
+### 聊天框会话摘要
+
+在 Agent 聊天框里直接看到 Token、上下文、速度和额度。需要配套的 `version.dll`，安装后重启一次 IDE；截图为中文界面，面板文案随语言设置切换。
+
+<table>
+  <tr><td colspan="3"><b>Antigravity IDE</b></td></tr>
+  <tr>
+    <td align="center" width="25%"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE 会话概览" width="220"/><br/><sub>会话概览（点标题行）</sub></td>
+    <td align="center" width="20%"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE 额度与用量" width="170"/><br/><sub>额度与用量（点模型旁）</sub></td>
+    <td valign="top">
+      <ul>
+        <li><b>标题行</b>：输入 · 输出 · 上下文占用；点开是「会话概览」，含 Token 构成（环形图）、逐轮用量、上下文窗口、缓存命中、首字时长和折算费用；</li>
+        <li><b>模型选择旁</b>：5 小时 / 每周额度、吐字速度、今日 Token；点开是「额度与用量」，含各模型分组额度与重置时间、今日 / 本会话 / 近 3、7、30 天用量和模型占比；</li>
+        <li><b>可自定义</b>：4 种风格（文字 / 胶囊 / 图标 / 进度条）、万 / 亿或 K / M 单位、字段勾选与排序；</li>
+        <li><b>折算费用</b>：内置价目，每天从 models.dev 同步一次，可手填覆盖。</li>
+      </ul>
+    </td>
+  </tr>
+  <tr><td colspan="3"><b>桌面客户端（Antigravity.exe）</b></td></tr>
+  <tr>
+    <td align="center" width="25%"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="桌面客户端会话概览" width="190"/><br/><sub>会话概览</sub></td>
+    <td align="center" width="20%"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="桌面客户端额度与用量" width="190"/><br/><sub>额度与用量</sub></td>
+    <td valign="top">
+      <ul>
+        <li><b>同一套摘要</b>：也能显示在桌面客户端里（需要桌面监控插件已连接）；「会话概览」与「额度与用量」可各自放在标题栏、模型旁、输入框或右侧固定；</li>
+        <li><b>悬浮与侧栏</b>：支持悬浮面板，AI 开始调用时自动展开右侧栏；侧卡显示运行进度和子智能体，含各自的 Token 与费用；</li>
+        <li><b>Token 统计</b>：环形图拆分系统提示词、技能、工具定义、工具调用等占用，并统计压缩次数、技能读取次数和子智能体占比；</li>
+        <li><b>MCP 调用详情</b>：点开可看参数与返回值，默认开启，可在设置里关闭。</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+详细设置与更多说明见 [Antigravity IDE 插件](#antigravity-ide-插件) 与 [界面预览](#界面预览)。
 
 ## 赞助商
 
@@ -91,6 +138,33 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 </table>
 
 ## 安装
+
+### 方式零：让 AI 帮你安装（小白推荐）
+
+不熟悉命令行？把下面整段提示词复制，发给你平时用的 AI 助手（ChatGPT、Claude、Gemini、豆包、Kimi 等）。能执行命令的 AI 客户端会直接帮你装；只能聊天的 AI 会一步步告诉你怎么做。`____` 处填你自己的信息，不知道就保留，让 AI 帮你查。
+
+```text
+你是我的 Windows 安装助手。请帮我安装 Antigravity-Proxy（让 Antigravity 不开 TUN 模式也能走代理的补丁），一步一步做，做完告诉我结果。
+
+【项目】https://github.com/yuaotian/antigravity-proxy （仅 Windows；支持 Antigravity IDE / 桌面版 / CLI）
+【我的情况】已安装的产品：IDE / 桌面版 / CLI（不确定就帮我检测）；我的代理地址和端口：____（不知道就帮我查本机代理软件的端口）
+
+【步骤】
+1. 打开 PowerShell（普通权限即可），运行在线安装脚本：
+[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+   只装某个产品：在命令末尾加 -Product ide（或 desktop / cli）；不想被询问：加 -Yes。
+2. 脚本会自动检测已安装的 Antigravity 产品，下载发布包并校验后部署，下载顺序是 本地代理 → 镜像 → 直连。镜像地址：https://wget.la/ 、https://rapidgit.jjda.de5.net/ 、https://fastgit.cc/ 、https://gitproxy.mrhjx.cn/ 、https://github.boki.moe/ 、https://github.ednovas.xyz/
+3. 脚本失败时：打开 https://github.com/yuaotian/antigravity-proxy/releases ，下载最新发布包（按系统架构选 x64 或 x86），解压后在 PowerShell 里运行包内的 doctor.ps1 -Action Setup。
+4. 只需要 IDE 插件时：在 Antigravity IDE 的扩展里搜索 Antigravity Proxy，或打开 https://open-vsx.org/extension/yuaotian/antigravity-proxy 安装；也可以在第 1 步的命令末尾加 -ExtensionOnly -Yes。
+5. 重启 Antigravity；在插件里点「打开代理设置」，填入我的代理地址和端口，先点「测试连接」再保存，保存后再重启一次。
+
+【规则】
+- 每一步先用一句话告诉我要做什么，再执行；不要改与本项目无关的文件；需要关闭或重启我正在用的程序时，先问我。
+- 某一步失败：把完整报错原文给我，并改用上面的备选继续，不要自己编造命令。
+- 全部完成后用一句话告诉我：装了哪些产品、代理地址、是否已重启。
+```
+
+> 提示词按本仓库的在线安装脚本整理，镜像可用性会变化，脚本会依次尝试。如果 AI 说不清楚，请看下面的方式一到方式三。
 
 ### 方式一：Antigravity IDE 插件市场（推荐）
 
@@ -170,6 +244,9 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 - **会话监控**：命令「打开会话监控面板」查看会话的 Token 用量、折算费用、价目与摘要设置（只读）；
 - **模型价目**：优先级为 你手填的价目 > 每天从 models.dev 同步一次的 Google / Anthropic 官方价目 > 内置默认价目；同步失败静默回退，可用 `antigravityProxy.summary.priceSync` 关闭；
 - **MCP 调用详情**（桌面客户端，默认开启，可在设置里关闭）：在「当前会话活动」里点开某次 MCP 调用，查看参数与返回值；按需读取会话库的步骤内容，不缓存、不落盘，疑似凭据的字段会被遮蔽，过长内容会被截断；
+- **Token 统计**（IDE 与桌面客户端）：「会话概览」里用环形图展示本会话的 Token 构成（系统提示词、用户消息、技能注入、模型思考、工具定义、注入内容、工具调用、模型回复），并显示缓存命中率和步骤类型分布；各项为按请求累计的估算，压缩过上下文的长会话里早期消息归入「其他」；主体只读会话库里的数值与步骤元数据，不读提示词和回复正文（桌面端的「技能读取次数」是例外，随「MCP 调用详情」开关）；
+- **位置独立设置**（桌面客户端）：「会话概览」与「额度与用量」的显示位置各自独立，监控页和面板里都能改，聊天页最迟约 5 秒跟上；
+- **桌面插件升级提示**：桌面监控插件版本落后于安装包时，IDE 启动后会提示「升级桌面插件」，点了才执行（客户端在运行会先确认再关闭，备份后覆盖并重开）；更新 DLL 后可一键重启客户端；
 - 界面支持中文 / English / Русский，默认跟随 IDE 语言。
 
 ### 安装插件（推荐：Open VSX 市场）
@@ -227,9 +304,13 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 ### 界面预览
 
+聊天框会话摘要的截图与功能说明见上方 [简介](#简介)。
+
+**代理日志窗口**
+
 | 简体中文 | English | Русский |
 |:--:|:--:|:--:|
-| ![简体中文界面](docs/images/ide-extension/logview.zh-cn.png) | ![English UI](docs/images/ide-extension/logview.png) | ![Русский интерфейс](docs/images/ide-extension/logview.ru.png) |
+| ![简体中文界面](images/ide-extension/logview.zh-cn.png) | ![English UI](images/ide-extension/logview.png) | ![Русский интерфейс](images/ide-extension/logview.ru.png) |
 
 > 截图来自 Antigravity IDE 1.107.0（Windows），左侧栏与底部「代理日志」面板；IDE 自身的菜单语言跟随 IDE 安装，插件文案由 `antigravityProxy.language` 控制。
 

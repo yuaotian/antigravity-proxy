@@ -697,7 +697,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "12", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "13", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -708,7 +708,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "12", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "13", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };

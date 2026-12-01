@@ -557,7 +557,13 @@ function activate(context) {
     const r = updateClientDll(dir, guard.payloadDll, tr);
     if (!r.ok) { reportClientDeployFailure(r); return; }
     log("info", `桌面客户端 DLL 已更新：${dir}${r.backupPath ? `（旧文件：${r.backupPath}）` : ""}`);
-    void vscode.window.showInformationMessage(tr(r.changed ? "client.dllUpdated" : "client.dllUpToDate"));
+    if (r.changed) {
+      // DLL 已更换：给出「重启客户端」按钮，点击后复用桌面入口的重启流程（先模态确认，只请求正常关闭，不强杀；取消则什么都不动）
+      const restartLabel = tr("client.hubRestart");
+      void vscode.window.showInformationMessage(tr("client.dllUpdated"), restartLabel).then((choice) => { if (choice === restartLabel) void desktopHub.restart(); });
+    } else {
+      void vscode.window.showInformationMessage(tr("client.dllUpToDate"));
+    }
   };
 
   /** 复制来源：DLL 优先插件内置副本，其次 IDE 目录；config 优先 IDE 目录（沿用用户端口与规则），其次内置默认模板 */

@@ -6,7 +6,7 @@
  *
  * 隐私边界与 session-reader.js 一致：
  * - 只读 conversations/<id>.db 的 gen_metadata（数值、模型名、耗时、上下文占用）与 steps.metadata（时间戳）；
- * - 除 readMcpCalls 外，绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容；
+ * - 除 readMcpCalls 与 readTokenBreakdown 里的技能读取次数外（二者都只在 clientMcpDetail 开启时读取正文列，默认开启、可在设置里关闭），绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容；
  * - readMcpCalls 是例外之一：由桌面桥按需调用（clientMcpDetail 默认开启，用户可在设置里关闭），只取 MCP 调用的参数与返回值，即读即用、不缓存，先脱敏再限长。
  *
  * 口径：
@@ -509,15 +509,16 @@ class SummaryData {
    * 读不到库、没有 SQLite 支持或旧库缺列时返回 null（未知，不当作空）。
    * @param {string} sessionId
    * @param {string} [hostSource]
+   * @param {{ readBodies?: boolean }} [opts] 由桌面桥按 clientMcpDetail 传入；false 时不读步骤正文列
    */
-  tokenBreakdown(sessionId, hostSource) {
+  tokenBreakdown(sessionId, hostSource, opts) {
     const dbPath = this.findDb(sessionId, hostSource);
     const DatabaseSync = getDatabaseSync();
     if (!dbPath || !DatabaseSync) return null;
     let db = null;
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
-      return readTokenBreakdown(db, sessionId);
+      return readTokenBreakdown(db, sessionId, opts);
     } catch {
       return null;
     } finally {
@@ -890,7 +891,7 @@ function readMcpCalls(db, sessionId) {
 // ============================================================
 // Token 统计（会话概览的完整统计页）
 // ============================================================
-// 只读 gen_metadata（逐请求的上下文构成）、steps.metadata（哪些步骤是模型请求）与 steps.step_type（只数个数），不读 step_payload 正文列。
+// 只读 gen_metadata（逐请求的上下文构成）、steps.metadata（哪些步骤是模型请求）与 steps.step_type（只数个数），不读 step_payload 正文列；唯一例外是技能读取次数（只在内存里比对工具名与是否含 SKILL.md，不返回、不缓存任何正文），它受 clientMcpDetail 控制，关闭时不查询正文列，技能读取次数记为 null（未知）。
 // 口径（估算）：每次请求的上下文 = 固定部分（系统提示词、规则、技能、工具定义等，取最近一次请求的明细并视为每次相同）
 // + 当时已存在的消息（消息所属步骤序号小于该请求的步骤序号即视为已存在）。逐条消息的 Token 数由宿主给出；
 // 一条助手消息里的正文 / 工具调用 / 思考只能按字节占比拆分，所以各项都是近似值。分类名归到哪个统计项是按名称推断的，宿主没有公开文档。
@@ -939,8 +940,9 @@ const bdIsUser = (sub) => Boolean(sub) && Buffer.from(sub.buffer, sub.byteOffset
  * 读取本会话的 Token 统计。旧库缺表或解不出明细时 categories 为 null（未知，不当作 0）。
  * @param {any} db 已按绑定 ID 只读打开的会话库
  * @param {string} sessionId
+ * @param {{ readBodies?: boolean }} [opts] readBodies 为 false 时不读步骤正文列（技能读取次数记为 null）；默认 true
  */
-function readTokenBreakdown(db, sessionId) {
+function readTokenBreakdown(db, sessionId, opts = {}) {
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
   try {
     const target = sessionId.toLowerCase();
@@ -979,7 +981,8 @@ function readTokenBreakdown(db, sessionId) {
     const compactions = stepTypes ? (stepTypes.find((x) => x.type === 23) || { count: 0 }).count : null;
     // 技能文件读取次数：工具名为读 / 查看文件、参数里含 SKILL.md 的步骤个数。只在内存里比对，不返回、不缓存任何正文；缺列或读取失败记为 null（未知）
     let skillReads = null;
-    try {
+    // 关闭 clientMcpDetail 时不查询正文列，技能读取次数保持未知
+    if (opts.readBodies !== false) try {
       let n = 0;
       const sr = db.prepare("SELECT step_payload AS p FROM steps WHERE step_type = ? AND length(step_payload) <= ? ORDER BY idx DESC LIMIT ?").all(MCP_STEP_TYPE, MCP_MAX_PAYLOAD, 1500);
       for (const r of sr) {
@@ -1033,7 +1036,7 @@ function readTokenBreakdown(db, sessionId) {
       } else cat.other += w;
     }
     // 校正：宿主压缩过上下文的长会话里，压缩前的请求带的消息已不在最后一次请求的消息列表里，上面的累计会偏低。
-    // 以每次请求实测的上下文占用为准，估算缺的部分记入「其他」，不按比例硬摊到别的分类上；差距很小（不足 2%，且不到 64）时视为误差忽略。
+    // 以每次请求实测的上下文占用为准，估算缺的部分记入「其他」，不按比例硬摊到别的分类上；差距不超过实测上下文的 2% 与 64 Token 中较大者时视为误差忽略。
     gens.forEach((g, i) => {
       const measured = ctxByGen.get(genOf[i]);
       if (!measured) return;

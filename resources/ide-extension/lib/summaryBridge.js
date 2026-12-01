@@ -268,12 +268,14 @@ class SummaryBridge {
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
       return this.send(res, req, 200, { mcpCalls: this.deps.data.mcpCalls(id, "desktop") });
     }
-    // 会话 Token 统计（只读，仅桌面桥）：只读 gen_metadata 与步骤元数据，不读步骤正文列，因此不受 clientMcpDetail 开关限制；IDE 桥没有该接口
+    // 会话 Token 统计（只读；桌面桥与 IDE 桥都提供）：主体只读 gen_metadata、步骤元数据与步骤类型个数；其中「技能读取次数」要查询步骤正文列，受 clientMcpDetail 控制，关闭时该项为未知、其余统计照常返回；IDE 桥没有该开关，恒不读正文列
     if (req.method === "GET" && url.pathname === "/v1/token-breakdown") {
-      if (this.host !== "desktop" || typeof this.deps.data?.tokenBreakdown !== "function") return this.send(res, req, 404, { error: "token-breakdown" });
+      if (typeof this.deps.data?.tokenBreakdown !== "function") return this.send(res, req, 404, { error: "token-breakdown" });
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
-      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, "desktop") });
+      // 桌面桥固定按 desktop 根读取；IDE 桥不传范围（取各根里最新的一份，与 /v1/session 同口径：IDE 会话常落在桌面根）。IDE 没有「MCP 调用详情」开关，所以 IDE 恒不读步骤正文（技能读取次数为未知）
+      const desktop = this.host === "desktop";
+      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, desktop ? "desktop" : undefined, { readBodies: desktop && cfg.clientMcpDetail !== false }) });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });

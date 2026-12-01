@@ -35,7 +35,7 @@ function fixture(options = {}) {
     context: { globalState: { get: (k, d) => global.get(k) ?? d, update: async (k, v) => { global.set(k,v); } } },
     ideInstallDir: "IDE", srcDir: "PAYLOAD", t: k => k, log: () => {}, publish: s => calls.states.push(s), ops,
   });
-  return { hub, calls, change: value => { status = value; } };
+  return { hub, calls, global, change: value => { status = value; } };
 }
 
 test("侧栏缺插件只安装一次；客户端在运行时先确认并关闭先前识别的窗口，装完再重开", async () => {
@@ -185,4 +185,37 @@ test("启动自检 upgradeOnly：只提示版本落后的升级；缺失状态�
   await other.hub.check(false, true);
   assert.deepEqual(other.calls.prompts, []);
   assert.equal(other.calls.repairs, 0);
+});
+
+test("升级提示的「不再提醒」独立记录：只忽略该安装包版本，不受缺插件提示的「不再提醒」影响，安装包版本变化后重新提示", async () => {
+  const mismatch = { installed: "2.6.8", packaged: "2.6.10", outdated: true };
+  const opts = { status: "conflict", versionMismatch: mismatch, respond: (k) => (k === "client.hubUpgradeAvailable" ? "client.neverAsk" : undefined) };
+  const f = fixture(opts);
+  const upgradeCount = (x) => x.calls.prompts.filter((p) => p === "client.hubUpgradeAvailable").length;
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 1);
+  assert.equal(f.global.get("antigravityProxy.client.upgradeIgnoredVersion"), "2.6.10");
+  // 缺插件提示用的「不再提醒」键没有被写入
+  assert.equal(f.global.has("antigravityProxy.client.pluginNeverAsk"), false);
+  assert.equal(f.calls.repairs, 0);
+  // 同一安装包版本：启动自检不再弹
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 1);
+  // 手动检测不受忽略限制
+  await f.hub.check(true);
+  assert.equal(upgradeCount(f), 2);
+  // 安装包版本变化：重新提示
+  opts.versionMismatch = { installed: "2.6.8", packaged: "2.6.11", outdated: true };
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 3);
+  // 缺插件提示选过「不再提醒」：升级提示仍会出现
+  const g = fixture({ status: "conflict", versionMismatch: mismatch });
+  g.global.set("antigravityProxy.client.pluginNeverAsk", true);
+  await g.hub.check(false, true);
+  assert.equal(upgradeCount(g), 1);
+  // 常规（非升级专用）的自检仍被它屏蔽
+  const blocked = fixture({ status: "missing" });
+  blocked.global.set("antigravityProxy.client.pluginNeverAsk", true);
+  await blocked.hub.check(false);
+  assert.deepEqual(blocked.calls.prompts, []);
 });

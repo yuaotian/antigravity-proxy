@@ -73,7 +73,7 @@
     zh: {
       switchLanguage: "切换语言", langName: "中文",
       floatTitle: "会话概览：悬浮", floatUsage: "额度与用量：悬浮", autoSide: "有 AI 调用时自动显示进度与子智能体", railPinned: "固定显示进度与子智能体", optOn: "开", optOff: "关", editFields: "编辑字段",
-      railTitle: "进度与子智能体", railProgress: "运行进度", railSubagents: "子智能体", railStepN: "步骤 {n}", railStepDone: "已完成", railStepWait: "已记录", railCount: "已完成 {done} / {total}", railSteps: "{n} 步", railSubTotal: "子智能体合计 {v} Token（估算）", subTokens: "其中子智能体", subTokensSub: "{n} 个 · 占本会话 {p}", railNone: "暂无步骤记录", railNoSubs: "暂无子智能体调用",
+      railTitle: "进度与子智能体", railProgress: "运行进度", railSubagents: "子智能体", railStepN: "步骤 {n}", railStepDone: "已完成", railStepWait: "已记录", railCount: "已完成 {done} / {total}", railSteps: "{n} 步", railSubTotal: "子智能体合计 {v} Token（估算）", subTokens: "其中子智能体", subTokensSub: "{n} 个 · 占本会话 {p}", bridgeAmbiguous: "检测到多个数据桥，无法确定归属，暂不显示（关闭多余的窗口后重试）", railNone: "暂无步骤记录", railNoSubs: "暂无子智能体调用",
       railUnknown: "未取得进度数据（需要较新的桌面插件）", railSubUnknown: "未取得子智能体数据：适配器未启用；展开宿主右侧栏后可读取名称。", railFromHost: "名称来自宿主界面，状态未知。", railHint: "只读取会话库中的步骤元数据，不含内容。", subStopped: "已停止", subStopping: "停止中",
       todayConvs: "{n} 个会话", todayHint: "新对话：显示今日所有会话的合计；开始对话或选择旧对话后，自动切换为本会话。",
       ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
@@ -110,7 +110,7 @@
     en: {
       switchLanguage: "Switch language", langName: "English",
       floatTitle: "Overview: floating", floatUsage: "Quota & usage: floating", autoSide: "Show progress & subagents when the AI runs", railPinned: "Pin progress & subagents", optOn: "On", optOff: "Off", editFields: "Edit fields",
-      railTitle: "Progress & subagents", railProgress: "Run progress", railSubagents: "Subagents", railStepN: "Step {n}", railStepDone: "Done", railStepWait: "Recorded", railCount: "{done} / {total} done", railSteps: "{n} steps", railSubTotal: "Subagents total {v} tokens (estimate)", subTokens: "Of which subagents", subTokensSub: "{n} · {p} of session", railNone: "No step records", railNoSubs: "No subagent calls",
+      railTitle: "Progress & subagents", railProgress: "Run progress", railSubagents: "Subagents", railStepN: "Step {n}", railStepDone: "Done", railStepWait: "Recorded", railCount: "{done} / {total} done", railSteps: "{n} steps", railSubTotal: "Subagents total {v} tokens (estimate)", subTokens: "Of which subagents", subTokensSub: "{n} · {p} of session", bridgeAmbiguous: "Multiple data bridges detected; ownership can't be determined, so nothing is shown (close the extra windows and retry)", railNone: "No step records", railNoSubs: "No subagent calls",
       railUnknown: "Progress data unavailable (needs a newer desktop plugin)", railSubUnknown: "Subagent data unavailable: the adapter is off; names can be read while the host's right panel is open.", railFromHost: "Names come from the host UI; state unknown.", railHint: "Reads step metadata only from the session database, never content.", subStopped: "Stopped", subStopping: "Stopping",
       todayConvs: "{n} conversations", todayHint: "New chat: totals across all conversations today. Switches to this conversation once you send a message or pick an older one.",
       ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
@@ -147,7 +147,7 @@
     ru: {
       switchLanguage: "Сменить язык", langName: "Русский",
       floatTitle: "Обзор сессии: плавающий", floatUsage: "Квоты и использование: плавающий", autoSide: "Показывать прогресс и субагентов при вызовах ИИ", railPinned: "Закрепить прогресс и субагентов", optOn: "Вкл", optOff: "Выкл", editFields: "Изменить поля",
-      railTitle: "Прогресс и субагенты", railProgress: "Ход выполнения", railSubagents: "Субагенты", railStepN: "Шаг {n}", railStepDone: "Готово", railStepWait: "Записан", railCount: "Готово {done} из {total}", railSteps: "шагов: {n}", railSubTotal: "Всего у субагентов: {v} токенов (оценка)", subTokens: "Из них субагенты", subTokensSub: "{n} · {p} сессии", railNone: "Записей о шагах нет", railNoSubs: "Вызовов субагентов нет",
+      railTitle: "Прогресс и субагенты", railProgress: "Ход выполнения", railSubagents: "Субагенты", railStepN: "Шаг {n}", railStepDone: "Готово", railStepWait: "Записан", railCount: "Готово {done} из {total}", railSteps: "шагов: {n}", railSubTotal: "Всего у субагентов: {v} токенов (оценка)", subTokens: "Из них субагенты", subTokensSub: "{n} · {p} сессии", bridgeAmbiguous: "Обнаружено несколько каналов данных; принадлежность определить нельзя, поэтому данные не показываются (закройте лишние окна и повторите)", railNone: "Записей о шагах нет", railNoSubs: "Вызовов субагентов нет",
       railUnknown: "Данные о ходе выполнения недоступны (нужен более новый плагин)", railSubUnknown: "Данные о субагентах недоступны: адаптер не включён; имена можно прочитать при открытой правой панели хоста.", railFromHost: "Имена взяты из интерфейса хоста, состояние неизвестно.", railHint: "Читаются только метаданные шагов из базы сессии, без содержимого.", subStopped: "Остановлен", subStopping: "Останавливается",
       todayConvs: "Сессий: {n}", todayHint: "Новый чат: сумма по всем сессиям за сегодня. После первого сообщения или выбора прежней сессии переключится на неё.",
       ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
