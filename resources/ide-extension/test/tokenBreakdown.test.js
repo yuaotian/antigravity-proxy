@@ -196,3 +196,35 @@ test("Token 统计：缓存命中率保留两位小数；步骤类型只数 step
     assert.deepEqual(Object.fromEntries(after.stepTypes.map((x) => [x.type, x.count])), { 132: 2, 15: 1, 14: 1 });
   } finally { db.close(); }
 });
+
+test("Token 统计：压缩次数数 step_type=23 的步骤，技能读取次数数读 / 查看 SKILL.md 的工具步骤，Rules 取固定占用；缺列或缺项时为未知", () => {
+  const db = mkDb([gen({ ctx: 150, entries: [entry("Rules", 50), entry("System Prompt", 100)] })], [[1, 0]]);
+  try {
+    // 夹具的 steps 表没有 step_type / step_payload 列：压缩次数与技能读取次数是未知（null），不当作 0
+    const before = readTokenBreakdown(db, ID);
+    assert.equal(before.compactions, null);
+    assert.equal(before.skillReads, null);
+    assert.equal(before.rulesTokens, 50);
+    db.exec("ALTER TABLE steps ADD COLUMN step_type INTEGER");
+    db.exec("ALTER TABLE steps ADD COLUMN step_payload BLOB");
+    // 工具步骤的载荷：5.4.2 = 工具名，5.4.3 = 参数 JSON
+    const tool = (name, args) => fb(5, fb(4, cat(fb(2, name), fb(3, args))));
+    const ins = db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)");
+    ins.run(10, 23, null);
+    ins.run(11, 132, tool("read_file", '{"path":"skills/a/SKILL.md"}'));
+    ins.run(12, 132, tool("view_file", '{"path":"skills/b/SKILL.md"}'));
+    // 读的不是技能文件、或工具不是读 / 查看：都不计入
+    ins.run(13, 132, tool("read_file", '{"path":"src/index.js"}'));
+    ins.run(14, 132, tool("edit_file", '{"path":"skills/a/SKILL.md"}'));
+    ins.run(15, 15, null);
+    const after = readTokenBreakdown(db, ID);
+    assert.equal(after.compactions, 1);
+    assert.equal(after.skillReads, 2);
+    // 只有计数，不返回任何步骤正文
+    assert.ok(!JSON.stringify(after).includes("SKILL.md"));
+    assert.ok(!JSON.stringify(after).includes("index.js"));
+  } finally { db.close(); }
+  // 固定部分没有 Rules 项：占用未知，不当作 0
+  const noRules = mkDb([gen({ ctx: 100, entries: [entry("System Prompt", 100)] })], [[1, 0]]);
+  try { assert.equal(readTokenBreakdown(noRules, ID).rulesTokens, null); } finally { noRules.close(); }
+});

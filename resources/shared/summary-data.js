@@ -975,9 +975,24 @@ function readTokenBreakdown(db, sessionId) {
     // 步骤类型分布：只数 step_type 这一列（不读正文列）；旧库缺这一列时记为 null（未知）
     let stepTypes = null;
     try { stepTypes = db.prepare("SELECT step_type AS t, COUNT(*) AS n FROM steps GROUP BY step_type ORDER BY n DESC LIMIT 32").all().map((r) => ({ type: Number(r.t), count: Number(r.n) })); } catch { /* 旧库没有 step_type 列 */ }
+    // 上下文压缩次数：类型 23 的步骤。对真实会话库的探查里它出现在上下文骤降之处，紧邻的消息带压缩摘要标记（宿主没有公开文档，属推断）；缺 step_type 列时为 null（未知）
+    const compactions = stepTypes ? (stepTypes.find((x) => x.type === 23) || { count: 0 }).count : null;
+    // 技能文件读取次数：工具名为读 / 查看文件、参数里含 SKILL.md 的步骤个数。只在内存里比对，不返回、不缓存任何正文；缺列或读取失败记为 null（未知）
+    let skillReads = null;
+    try {
+      let n = 0;
+      const sr = db.prepare("SELECT step_payload AS p FROM steps WHERE step_type = ? AND length(step_payload) <= ? ORDER BY idx DESC LIMIT ?").all(MCP_STEP_TYPE, MCP_MAX_PAYLOAD, 1500);
+      for (const r of sr) {
+        const b = r && r.p instanceof Uint8Array ? r.p : null;
+        if (!b) continue;
+        const tool = mcpText(b, [5, 4, 2]);
+        if (tool && /^(read|view)[_-]/i.test(tool) && (mcpText(b, [5, 4, 3]) || "").includes("SKILL.md")) n++;
+      }
+      skillReads = n;
+    } catch { skillReads = null; }
     // 缓存命中率保留两位小数，与统计页展示一致（无数据时为 null，不当作 0）
     const hit2 = cache !== null && input !== null && cache + input > 0 ? Math.round((cache / (cache + input)) * 10000) / 100 : null;
-    const base = { sampledAt: Date.now(), reqs: gens.length, total: null, measuredContext: ctxTotal || null, categories: null, hitRate: hit2, stepTypes };
+    const base = { sampledAt: Date.now(), reqs: gens.length, total: null, measuredContext: ctxTotal || null, categories: null, hitRate: hit2, stepTypes, compactions, skillReads, rulesTokens: null };
     const m = bdSub(last ? bdParse(last) : null, 1);
     const bd = bdSub(bdSub(bdSub(m, 9), 10), 3);
     if (!m || !bd || gens.length === 0) return base;
@@ -985,6 +1000,8 @@ function readTokenBreakdown(db, sessionId) {
     // 每次请求的固定部分之和，以及每条消息的（所属步骤序号, Token 数），后面用来估算每次请求的上下文
     let fixedSum = 0;
     const msgTok = [];
+    // 固定部分里各项的 Token 数（按分类名），用于给 Rules 单独取数
+    const fixedBy = Object.create(null);
     // 固定部分：每次请求都带，乘以请求数
     for (const e of bdAll(bd, 1)) {
       const q = e.sub ? bdParse(e.sub) : null;
@@ -993,6 +1010,7 @@ function readTokenBreakdown(db, sessionId) {
       if (name === "Chat Messages") continue;
       const n = bdNum(q, 4);
       fixedSum += n;
+      fixedBy[name] = n;
       cat[BD_GROUP[name] || "other"] += n * gens.length;
     }
     // 消息部分：每条消息计入它存在期间的每一次请求
@@ -1026,7 +1044,7 @@ function readTokenBreakdown(db, sessionId) {
     });
     let total = 0;
     for (const k of BD_KEYS) { cat[k] = Math.round(cat[k]); total += cat[k]; }
-    return { ...base, total, categories: cat };
+    return { ...base, total, categories: cat, rulesTokens: Number.isFinite(fixedBy.Rules) ? fixedBy.Rules : null };
   } catch { return null; }
 }
 

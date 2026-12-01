@@ -1293,12 +1293,21 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     o.breakdownKey = id; o.breakdownAt = Date.now();
     if (state.bridges.length !== 1) { o.breakdown = null; return; }
     const seq = ++breakdownSeq;
-    const json = await bridgeFetch("/v1/token-breakdown?id=" + encodeURIComponent(id), undefined, true);
+    const [json, meta] = await Promise.all([
+      bridgeFetch("/v1/token-breakdown?id=" + encodeURIComponent(id), undefined, true),
+      // 子智能体列表（宿主采样里的直系子调用），用来汇总它们各自的 Token
+      bridgeFetch("/v1/host-meta?id=" + encodeURIComponent(id), undefined, true),
+    ]);
+    const calls = meta && meta.hostMeta && meta.hostMeta.subagentCalls;
+    const kids = calls && calls.hostSource === "desktop" && calls.sessionId === id && Array.isArray(calls.rows) ? calls.rows.slice(0, 8).map((x) => (x && typeof x.id === "string" ? x.id : "")).filter(Boolean) : [];
+    // 子智能体各自会话库里的数值（/v1/session，只读数值列）；单个失败不影响统计页
+    await Promise.all(kids.map((k) => loadSession(k).catch(() => {})));
     // 切会话、关窗或替换数据桥后丢弃晚到结果
     if (seq !== breakdownSeq || state.open !== o || o.pane.id !== id || state.destroyed) return;
     const b = json && json.tokenBreakdown;
     // 取不到记为 null（未知），不当作 0
     o.breakdown = b && b.categories ? b : null;
+    o.kids = kids;
     renderPop();
   }
   /** 步骤类型分布（只数 step_type 个数，不读正文）：14 用户输入、15 模型响应、101 系统消息、132 通用步骤，其余显示类型号；对应关系来自对真实会话库的探查，宿主没有公开文档 */
@@ -1414,10 +1423,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const avg = s && s.avg;
     const nd = !t;
     const emptyText = state.bridgeDown ? bridgeDownText() : L("noData");
+    // 其中子智能体：直系子智能体各自会话库里的 Token 合计（只汇总已取到数值的；一个都没取到就不显示该卡片）
+    const kidTotals = (state.client && state.open && Array.isArray(state.open.kids) ? state.open.kids : []).map((k) => { const c = state.sessions.get(k); const kt = c && c.data && c.data.totals; return kt && isNum(kt.total) ? kt.total : null; }).filter((v) => v !== null);
+    const kidSum = kidTotals.reduce((a, b) => a + b, 0);
+    const kidTile = kidTotals.length ? tile({ ic: "stacks", label: L("subTokens"), value: tok(kidSum), sub: L("subTokensSub", { n: kidTotals.length, p: nd || !t.total ? "—" : `${((kidSum / t.total) * 100).toFixed(1)}%` }) }) : null;
 
     const hero = h("div", { class: "agp-tiles" },
       tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) }),
-      tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }));
+      tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }), kidTile);
 
     const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(t, L("composition")),
       t && isNum(t.thinking) && t.thinking > 0 ? h("p", { class: "agp-note", text: L("thinkingOf", { v: tok(t.thinking) }) }) : null);
@@ -1448,12 +1461,15 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       tile({ ic: "history", cls: "agp-k-mut", label: L("reqs"), value: s && isNum(s.reqs) ? String(s.reqs) : "—", sub: L("failed", { n: s ? s.errors || 0 : 0 }), sm: true }),
       tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: costOk ? Core.formatUsd(s.cost) : "—", sub: costOk ? L(s.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true })));
 
+    // 技能 / Rules / 压缩：IDE 端没有这些数据（保持未知）；桌面端取自 Token 统计（技能是读取过 SKILL.md 的次数，Rules 是固定占用的 Token 数，压缩是上下文压缩次数）
+    const bk = state.client && state.open && state.open.breakdown && state.open.breakdown.categories ? state.open.breakdown : null;
+    const sig = { skills: bk && isNum(bk.skillReads) ? bk.skillReads : null, rules: bk && isNum(bk.rulesTokens) ? `≈${tok(bk.rulesTokens)}` : null, compression: bk && isNum(bk.compactions) ? bk.compactions : null };
     const sample = activityView(state.open);
     const expanded = Boolean(pane.activityExpanded);
     // 原生 button 可用 Enter/Space；折叠时不轮询，重绘后仍维持展开和控制焦点。
     const activity = h("section", { class: "agp-sec" }, h("button", { type: "button", class: "agp-fold-btn", "data-act": "activity", "data-fkey": "activity", "aria-expanded": String(expanded) },
       icon("history", 14), L("activity"), h("span", { class: "agp-grow" }), icon(expanded ? "chevUp" : "chevDown", 14)), expanded ? [
-      h("div", { class: "agp-activity" }, [["MCP", sample.mcp], [L("delegations"), sample.delegates], ...(state.client ? [[L("directChildren"), sample.direct]] : []), [L("skills"), null], ["Rules", null], [L("compression"), null]].map(([label, v]) => h("span", { text: label + " · " + (v ?? L("unknown")) }))),
+      h("div", { class: "agp-activity" }, [["MCP", sample.mcp], [L("delegations"), sample.delegates], ...(state.client ? [[L("directChildren"), sample.direct]] : []), [L("skills"), sig.skills], ["Rules", sig.rules], [L("compression"), sig.compression]].map(([label, v]) => h("span", { text: label + " · " + (v ?? L("unknown")) }))),
       sample.events.length ? h("ul", { class: "agp-event-list" }, sample.events.map((e) => h("li", { text: [e.tool === "mcp" ? L("otherMcp") : e.tool, L(e.ok === true ? "eventOk" : e.ok === false ? "eventFailed" : "unknown"), Core.formatClock(e.at)].join(" · ") }))) : null,
       mcpDetailView(state.open),
       h("p", { class: "agp-note", text: L("activityScope") })] : null);
@@ -2386,7 +2402,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       if (id !== pane.id) {
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
-        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.breakdownKey = ""; void loadActivity(); }
+        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; void loadActivity(); }
         pane.needFit = true;
         if (id) {
           loadSession(id).then(renderAll);
@@ -2493,7 +2509,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       return;
     }
     state.bridgeDown = clean.length === 0;
-    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.breakdown = undefined; state.open.breakdownKey = ""; state.open.activityReadKey = ""; }
+    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; state.open.activityReadKey = ""; }
     activitySeq++;
     if (state.client) {
       // 解绑作废待写、过期响应和按旧价格计算的缓存。页面本身读取的账户额度不属于桥，保留。
