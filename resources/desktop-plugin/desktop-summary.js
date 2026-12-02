@@ -18,7 +18,7 @@ const { readSessionActivity } = shared("session-activity.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
 
-const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "prices"];
+const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "prices"];
 const own = (v, key) => Object.prototype.hasOwnProperty.call(v, key);
 const root = (home) => path.join(home, ".gemini", "antigravity-proxy");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,7 +65,7 @@ function validate(patch) {
   const out = {};
   for (const k of Object.keys(patch)) {
     const v = patch[k];
-    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : k === "clientPlacement" ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
+    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : ["clientPlacement", "clientTitlePlacement", "clientUsagePlacement"].includes(k) ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
     if (k === "clientTitleFields" || k === "clientUsageFields") {
       const kind = k === "clientTitleFields" ? "title" : "usage";
       if (!Array.isArray(v) || v.length > 16 || v.some((x) => !own(Core.FIELDS[kind], typeof x === "string" ? x : x?.id))) throw new Error("invalid_setting");

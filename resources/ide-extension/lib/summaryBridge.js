@@ -262,10 +262,20 @@ class SummaryBridge {
     // 步骤内 MCP 调用详情（只读，仅桌面桥）：会读取会话库的步骤正文列，必须先由用户开启 clientMcpDetail；IDE 桥没有该接口
     if (req.method === "GET" && url.pathname === "/v1/mcp-calls") {
       if (this.host !== "desktop" || typeof this.deps.data?.mcpCalls !== "function") return this.send(res, req, 404, { error: "mcp-calls" });
-      if (cfg.clientMcpDetail !== true) return this.send(res, req, 403, { error: "disabled" });
+      // 开关默认开启；只有用户在设置里显式关闭（false）时才拒绝
+      if (cfg.clientMcpDetail === false) return this.send(res, req, 403, { error: "disabled" });
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
       return this.send(res, req, 200, { mcpCalls: this.deps.data.mcpCalls(id, "desktop") });
+    }
+    // 会话 Token 统计（只读；桌面桥与 IDE 桥都提供）：主体只读 gen_metadata、步骤元数据与步骤类型个数；其中「技能读取次数」要查询步骤正文列，受 clientMcpDetail 控制，关闭时该项为未知、其余统计照常返回；IDE 桥没有该开关，恒不读正文列
+    if (req.method === "GET" && url.pathname === "/v1/token-breakdown") {
+      if (typeof this.deps.data?.tokenBreakdown !== "function") return this.send(res, req, 404, { error: "token-breakdown" });
+      const id = String(url.searchParams.get("id") || "");
+      if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+      // 桌面桥固定按 desktop 根读取；IDE 桥不传范围（取各根里最新的一份，与 /v1/session 同口径：IDE 会话常落在桌面根）。IDE 没有「MCP 调用详情」开关，所以 IDE 恒不读步骤正文（技能读取次数为未知）
+      const desktop = this.host === "desktop";
+      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, desktop ? "desktop" : undefined, { readBodies: desktop && cfg.clientMcpDetail !== false }) });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });
@@ -281,7 +291,7 @@ class SummaryBridge {
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
-      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"];
+      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"];
       // 混入越界字段时拒绝整次提交，不能部分写入另一组或伪报保存成功。
       if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => ![...allowed, "enabled", "style", "unit", "prices"].includes(k))) return this.send(res, req, 400, { error: "scope" });
       /** @type {any} */
@@ -292,6 +302,9 @@ class SummaryBridge {
       if (Array.isArray(body.usageFields)) patch.usageFields = body.usageFields.filter((x) => typeof x === "string").slice(0, 16);
       // 桌面客户端的放置位置与字段（取值由 updateConfig 再按注册表校验）
       if (typeof body.clientPlacement === "string") patch.clientPlacement = body.clientPlacement;
+      // 会话概览与额度与用量各自的放置位置（取值由桌面设置层再按注册表校验）
+      if (typeof body.clientTitlePlacement === "string") patch.clientTitlePlacement = body.clientTitlePlacement;
+      if (typeof body.clientUsagePlacement === "string") patch.clientUsagePlacement = body.clientUsagePlacement;
       // 桌面客户端的悬浮与自动展开右侧栏开关（布尔，非布尔值由桌面设置层整笔拒绝）
       for (const k of ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"]) if (k in body) patch[k] = body[k];
       if (Array.isArray(body.clientTitleFields)) patch.clientTitleFields = body.clientTitleFields.filter((x) => typeof x === "string").slice(0, 16);

@@ -697,7 +697,7 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   // 已有同版本实例时只调用 setBridges，不重复创建界面
   let got = null;
   // 同版本的实例只刷新桥登记，不创建第二个采样器。
-  const win = { __agpSummary: { version: "12", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
+  const win = { __agpSummary: { version: "13", setBridges: (b) => { got = b; } }, __AGP_SUMMARY_BRIDGES: [{ port: 1, token: "x" }] };
   vm.runInNewContext(code, { window: win });
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
@@ -708,7 +708,7 @@ test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快
   let bridges = null;
   const hostInfo = { kind: "client", config: { clientPlacement: "dock" } };
   const win = {
-    __agpSummary: { version: "12", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
+    __agpSummary: { version: "13", setHost: (h) => { host = h; }, setBridges: (b) => { bridges = b; } },
     __AGP_SUMMARY_HOST: hostInfo,
     __AGP_SUMMARY_BRIDGES: [],
   };
@@ -989,7 +989,7 @@ test("摘要数据桥：/v1/mcp-calls 仅桌面桥提供，未开启 clientMcpDe
   await ide.start();
   const get = (b, p, token = b.token) => request(b.port, { path: p, headers: { host: `127.0.0.1:${b.port}`, ...(token ? { "x-agp-token": token } : {}) } });
   try {
-    // 开关默认关闭：桥不得读取步骤正文，数据层也不应被调用
+    // 用户显式关闭（false）时：桥不得读取步骤正文，数据层也不应被调用（默认值是开启，见 token-breakdown 桥测试）
     assert.equal((await get(off, "/v1/mcp-calls?id=0a1b2c3d-1111")).status, 403);
     assert.deepEqual(calls, []);
     const ok = await get(on, "/v1/mcp-calls?id=0a1b2c3d-1111");
@@ -1032,4 +1032,34 @@ test("价目合并：用户价目 > 同步价目 > 内置默认；priceSync 关�
   const count = (prices) => Object.keys(prices).filter((k) => k.startsWith("zz-model-")).length;
   assert.equal(count(Core.sanitizeConfig({ syncedPrices: many }).prices), 200);
   assert.equal(count(Core.sanitizeConfig({ prices: many }).prices), 64);
+});
+
+test("桌面客户端摘要设置：会话概览与额度与用量的放置位置各自独立，旧的单一 clientPlacement 只作兜底", async () => {
+  const d0 = Core.sanitizeConfig({});
+  assert.deepEqual([d0.clientTitlePlacement, d0.clientUsagePlacement], ["titlebar", "titlebar"]);
+  // 旧配置只有 clientPlacement：两者都沿用它（迁移兜底）
+  const legacy = Core.sanitizeConfig({ clientPlacement: "dock" });
+  assert.deepEqual([legacy.clientTitlePlacement, legacy.clientUsagePlacement], ["dock", "dock"]);
+  // 新字段各自生效、互不影响，并优先于旧字段
+  const mixed = Core.sanitizeConfig({ clientPlacement: "dock", clientTitlePlacement: "model", clientUsagePlacement: "composer" });
+  assert.deepEqual([mixed.clientTitlePlacement, mixed.clientUsagePlacement], ["model", "composer"]);
+  // 只设一个：另一个回到默认
+  const onlyUsage = Core.sanitizeConfig({ clientUsagePlacement: "composer" });
+  assert.deepEqual([onlyUsage.clientTitlePlacement, onlyUsage.clientUsagePlacement], ["titlebar", "composer"]);
+  // 非法值回退到标题栏
+  const bad = Core.sanitizeConfig({ clientTitlePlacement: "bogus", clientUsagePlacement: 3 });
+  assert.deepEqual([bad.clientTitlePlacement, bad.clientUsagePlacement], ["titlebar", "titlebar"]);
+  // 桌面设置层：分别保存两个键、互不覆盖；非法值整笔拒绝
+  const { createDesktopSummary } = require("../../desktop-plugin/desktop-summary.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-place-"));
+  try {
+    const d = createDesktopSummary({ home, dataDir: path.join(home, "data") });
+    assert.equal((await d.saveConfig({ clientTitlePlacement: "model" })).ok, true);
+    assert.equal((await d.saveConfig({ clientUsagePlacement: "dock" })).ok, true);
+    let c = d.getConfig();
+    assert.deepEqual([c.clientTitlePlacement, c.clientUsagePlacement], ["model", "dock"]);
+    assert.equal((await d.saveConfig({ clientUsagePlacement: "bogus" })).reason, "invalid_setting");
+    c = d.getConfig();
+    assert.deepEqual([c.clientTitlePlacement, c.clientUsagePlacement], ["model", "dock"]);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

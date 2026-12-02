@@ -16,7 +16,7 @@ function fixture(options = {}) {
   const ops = {
     findClientDirs: () => options.noDefault ? [] : ["DESKTOP"],
     isDesktopClientDir: p => ["DESKTOP", "CUSTOM"].includes(p),
-    detectDesktopPlugin: async () => ({ status, via: status === "unconfirmed" ? "dir" : "", error: "" }),
+    detectDesktopPlugin: async () => ({ status, via: status === "unconfirmed" ? "dir" : "", error: "", ...(options.versionMismatch && status === "conflict" ? { versionMismatch: options.versionMismatch } : {}) }),
     installDesktopPlugin: async () => {
       calls.installs++; calls.order.push("install");
       status = options.after || "installed";
@@ -35,7 +35,7 @@ function fixture(options = {}) {
     context: { globalState: { get: (k, d) => global.get(k) ?? d, update: async (k, v) => { global.set(k,v); } } },
     ideInstallDir: "IDE", srcDir: "PAYLOAD", t: k => k, log: () => {}, publish: s => calls.states.push(s), ops,
   });
-  return { hub, calls, change: value => { status = value; } };
+  return { hub, calls, global, change: value => { status = value; } };
 }
 
 test("侧栏缺插件只安装一次；客户端在运行时先确认并关闭先前识别的窗口，装完再重开", async () => {
@@ -136,4 +136,86 @@ test("冲突修复失败：给出日志，先前在运行的客户端被恢复�
   assert.ok(bad.calls.prompts.some(p => p.startsWith("client.hubConflictFailed")));
   assert.deepEqual(bad.calls.opens, [{ dir: "DESKTOP", allowClose: false }]);
   assert.ok(!bad.calls.prompts.includes("client.hubVerified"));
+});
+
+test("启动自检：仅版本落后的冲突给出升级提示，点升级才先确认再关闭、备份修复、重开；不自动执行", async () => {
+  const yes = (k) => (k === "client.hubUpgradeAvailable" ? "client.hubUpgrade" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined);
+  const mismatch = { installed: "2.6.8", packaged: "2.6.10", outdated: true };
+  const ok = fixture({ status: "conflict", versionMismatch: mismatch, respond: yes });
+  await ok.hub.check(false);
+  assert.ok(ok.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.equal(ok.calls.repairs, 1);
+  assert.deepEqual(ok.calls.order, ["close", "repair", "open"]);
+  // 选「稍后」：只提示，不关闭、不修复、不重开
+  const later = fixture({ status: "conflict", versionMismatch: mismatch, respond: (k) => (k === "client.hubUpgradeAvailable" ? "common.later" : undefined) });
+  await later.hub.check(false);
+  assert.ok(later.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.equal(later.calls.repairs, 0);
+  assert.deepEqual(later.calls.closes, []);
+  assert.deepEqual(later.calls.opens, []);
+  // 同一目标、同一安装包版本的启动提示不重复弹
+  await later.hub.check(false);
+  assert.equal(later.calls.prompts.filter((p) => p === "client.hubUpgradeAvailable").length, 1);
+  // 已安装版本更新（非落后）或没有版本信息的冲突：不出升级提示，也不修复
+  for (const versionMismatch of [{ installed: "2.7.0", packaged: "2.6.10", outdated: false }, undefined]) {
+    const other = fixture({ status: "conflict", versionMismatch, respond: yes });
+    await other.hub.check(false);
+    assert.ok(!other.calls.prompts.includes("client.hubUpgradeAvailable"));
+    assert.equal(other.calls.repairs, 0);
+  }
+});
+
+test("启动自检 upgradeOnly：只提示版本落后的升级；缺失状态不弹窗（常规 check 才提示）；点升级仍先确认再修复", async () => {
+  // 缺插件：启动自检不弹安装提示，保持原有的静默状态刷新
+  const missing = fixture({ status: "missing" });
+  await missing.hub.check(false, true);
+  assert.deepEqual(missing.calls.prompts, []);
+  assert.equal(missing.calls.installs, 0);
+  const normal = fixture({ status: "missing" });
+  await normal.hub.check(false);
+  assert.ok(normal.calls.prompts.includes("client.pluginMissing"));
+  // 版本落后：启动自检给出升级提示，选升级后先确认关闭客户端，再备份修复并重开
+  const yes = (k) => (k === "client.hubUpgradeAvailable" ? "client.hubUpgrade" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined);
+  const up = fixture({ status: "conflict", versionMismatch: { installed: "2.6.8", packaged: "2.6.10", outdated: true }, respond: yes });
+  await up.hub.check(false, true);
+  assert.ok(up.calls.prompts.includes("client.hubUpgradeAvailable"));
+  assert.deepEqual(up.calls.order, ["close", "repair", "open"]);
+  // 冲突但不是版本落后（内容被改动、没有版本信息）：启动自检不弹窗
+  const other = fixture({ status: "conflict", respond: yes });
+  await other.hub.check(false, true);
+  assert.deepEqual(other.calls.prompts, []);
+  assert.equal(other.calls.repairs, 0);
+});
+
+test("升级提示的「不再提醒」独立记录：只忽略该安装包版本，不受缺插件提示的「不再提醒」影响，安装包版本变化后重新提示", async () => {
+  const mismatch = { installed: "2.6.8", packaged: "2.6.10", outdated: true };
+  const opts = { status: "conflict", versionMismatch: mismatch, respond: (k) => (k === "client.hubUpgradeAvailable" ? "client.neverAsk" : undefined) };
+  const f = fixture(opts);
+  const upgradeCount = (x) => x.calls.prompts.filter((p) => p === "client.hubUpgradeAvailable").length;
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 1);
+  assert.equal(f.global.get("antigravityProxy.client.upgradeIgnoredVersion"), "2.6.10");
+  // 缺插件提示用的「不再提醒」键没有被写入
+  assert.equal(f.global.has("antigravityProxy.client.pluginNeverAsk"), false);
+  assert.equal(f.calls.repairs, 0);
+  // 同一安装包版本：启动自检不再弹
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 1);
+  // 手动检测不受忽略限制
+  await f.hub.check(true);
+  assert.equal(upgradeCount(f), 2);
+  // 安装包版本变化：重新提示
+  opts.versionMismatch = { installed: "2.6.8", packaged: "2.6.11", outdated: true };
+  await f.hub.check(false, true);
+  assert.equal(upgradeCount(f), 3);
+  // 缺插件提示选过「不再提醒」：升级提示仍会出现
+  const g = fixture({ status: "conflict", versionMismatch: mismatch });
+  g.global.set("antigravityProxy.client.pluginNeverAsk", true);
+  await g.hub.check(false, true);
+  assert.equal(upgradeCount(g), 1);
+  // 常规（非升级专用）的自检仍被它屏蔽
+  const blocked = fixture({ status: "missing" });
+  blocked.global.set("antigravityProxy.client.pluginNeverAsk", true);
+  await blocked.hub.check(false);
+  assert.deepEqual(blocked.calls.prompts, []);
 });
