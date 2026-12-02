@@ -34,8 +34,13 @@ const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 /**
  * @typedef {{ host: string, port: number, type?: string, username?: string, password?: string }} ProxySettings
  * @typedef {{ status: number, headers: Record<string, string | string[] | undefined>, body: Buffer, viaProxy: boolean, url: string }} HttpResponse
- * @typedef {{ timeoutMs?: number, proxy?: ProxySettings | null, maxBytes?: number, allowHttp?: boolean }} RequestOptions
+ * @typedef {{ timeoutMs?: number, proxy?: ProxySettings | null, maxBytes?: number, allowHttp?: boolean, signal?: AbortSignal }} RequestOptions
  */
+
+/** 取消错误：code 固定为 aborted，便于上层区分“用户取消”与网络失败 */
+function abortedError() {
+  return Object.assign(new Error("request aborted"), { code: "aborted" });
+}
 
 /** 规范化代理对象：端口为 0 / 空地址视为未配置 */
 function normalizeProxy(proxy) {
@@ -104,9 +109,11 @@ function buildHeaders(opts, body) {
 /**
  * 发一次请求（不跟随重定向），返回可读流。
  * @param {URL} urlObj
- * @param {{ method: string, body?: string | Buffer, proxy?: ProxySettings | null, timeoutMs: number, headers?: Record<string, string> }} opts
+ * @param {{ method: string, body?: string | Buffer, proxy?: ProxySettings | null, timeoutMs: number, headers?: Record<string, string>, signal?: AbortSignal }} opts
  */
 async function send(urlObj, opts) {
+  // 提示词优化等长请求支持取消：已取消的不再发出
+  if (opts.signal && opts.signal.aborted) throw abortedError();
   const isHttps = urlObj.protocol === "https:";
   const host = urlObj.hostname;
   const port = Number(urlObj.port || (isHttps ? 443 : 80));
@@ -163,6 +170,16 @@ async function send(urlObj, opts) {
       if (socket) socket.destroy();
       reject(e);
     });
+    // 取消：销毁请求（响应已返回时连带销毁响应流，readAll 随之抛错）；请求结束后移除监听，避免泄漏
+    const signal = opts.signal;
+    if (signal) {
+      const onAbort = () => {
+        req.destroy(abortedError());
+        if (socket) socket.destroy();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      req.once("close", () => signal.removeEventListener("abort", onAbort));
+    }
     if (opts.body !== undefined && opts.body !== null) req.write(opts.body);
     req.end();
   });
@@ -205,7 +222,7 @@ async function request(url, opts = {}) {
     if (current.protocol !== "https:" && !opts.allowHttp) {
       throw Object.assign(new Error(`refusing non-https URL: ${current.toString()}`), { code: "insecure_url" });
     }
-    const res = await send(current, { method, body, proxy: opts.proxy, timeoutMs, headers: opts.headers });
+    const res = await send(current, { method, body, proxy: opts.proxy, timeoutMs, headers: opts.headers, signal: opts.signal });
     if (REDIRECT_STATUS.has(res.status) && res.headers.location) {
       res.destroy();
       const next = new URL(String(res.headers.location), current);

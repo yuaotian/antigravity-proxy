@@ -1,0 +1,132 @@
+// @ts-check
+"use strict";
+
+/**
+ * 数据桥 · 提示词优化路由（/v1/optimizer/*）。
+ *
+ * 由 SummaryBridge 在 Host / Origin / 令牌三项校验通过后委托调用（IDE 桥与桌面桥共用；桌面插件打包时与 summaryBridge.js 同放 shared/）。
+ * 约定：
+ * - 只有 GET /v1/optimizer/config 可读；其余都是写操作或会触发外部请求，只接受带 Origin 的页面 POST JSON；
+ * - 请求体上限 256 KB（输入正文可能较长），其余数据桥接口仍是 16 KB；
+ * - 业务失败返回 422 { ok:false, error:{ code, detail } }，code 为稳定标识，由页面翻译；
+ * - /v1/optimizer/run 以 NDJSON 逐行推送步骤事件，页面断开即视为取消（中止后续模型调用）；
+ * - API Key 与语言服务器令牌只留在宿主进程，返回给页面的配置一律打码。
+ */
+
+const MAX_OPT_BODY = 256 * 1024;
+/** 同时进行的优化上限：防止页面重复点击把模型请求叠起来 */
+const MAX_CONCURRENT_RUNS = 2;
+let runningCount = 0;
+
+/**
+ * @typedef {{
+ *   getConfig: () => any,
+ *   saveConfig: (patch: any) => any,
+ *   listModels: (o: any) => Promise<any>,
+ *   probe: (o: any) => Promise<any>,
+ *   test: (o: any) => Promise<any>,
+ *   testProxy: (o: any) => Promise<any>,
+ *   run: (req: any, emit: (ev: any) => void, signal?: AbortSignal) => Promise<any>,
+ * }} OptimizerService
+ * @typedef {{
+ *   send: (res: import("http").ServerResponse, req: import("http").IncomingMessage, status: number, body: any) => void,
+ *   readJson: (req: import("http").IncomingMessage, max?: number) => Promise<any>,
+ *   corsHeaders: (req: import("http").IncomingMessage) => Record<string, string>,
+ *   deps: { log: (level: "debug" | "info" | "warn" | "error", text: string) => void },
+ * }} BridgeLike
+ */
+
+/** 错误 → 页面可翻译的结构 @param {any} e */
+function errorBody(e) {
+  const code = typeof (e && e.code) === "string" && /^[a-zA-Z_]{2,40}$/.test(e.code) ? e.code : "internal";
+  return { ok: false, error: { code, detail: String((e && e.detail) || "").slice(0, 300) } };
+}
+
+/** 页面断开（ServerResponse 在写完前关闭）即中止 @param {import("http").ServerResponse} res */
+function abortOnClose(res) {
+  const ac = new AbortController();
+  res.on("close", () => { if (!res.writableFinished) ac.abort(); });
+  return ac;
+}
+
+/**
+ * @param {BridgeLike} bridge
+ * @param {import("http").IncomingMessage} req
+ * @param {import("http").ServerResponse} res
+ * @param {URL} url
+ * @param {OptimizerService} service
+ */
+async function handleOptimizerRoute(bridge, req, res, url, service) {
+  const p = url.pathname;
+  const origin = String(req.headers.origin || "");
+  if (req.method === "GET" && p === "/v1/optimizer/config") return bridge.send(res, req, 200, { ok: true, config: service.getConfig() });
+  if (req.method !== "POST" || !origin) return bridge.send(res, req, 403, { error: "origin" });
+  if (!String(req.headers["content-type"] || "").startsWith("application/json")) return bridge.send(res, req, 415, { error: "type" });
+  /** @type {any} */
+  let body;
+  try {
+    body = await bridge.readJson(req, MAX_OPT_BODY);
+  } catch {
+    return bridge.send(res, req, 400, { error: "body" });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return bridge.send(res, req, 400, { error: "body" });
+  const hubPort = Number.isInteger(body.hubPort) && body.hubPort > 0 && body.hubPort < 65536 ? body.hubPort : 0;
+  const composerModelLabel = typeof body.composerModelLabel === "string" ? body.composerModelLabel.slice(0, 120) : "";
+
+  if (p === "/v1/optimizer/run") return runStream(bridge, req, res, service, { ...body, hubPort, composerModelLabel });
+
+  const ac = abortOnClose(res);
+  try {
+    /** @type {any} */
+    let out;
+    switch (p) {
+      case "/v1/optimizer/config": out = { config: service.saveConfig(body.patch) }; break;
+      case "/v1/optimizer/models": out = await service.listModels({ hubPort, source: body.source, signal: ac.signal }); break;
+      case "/v1/optimizer/probe": out = await service.probe({ signal: ac.signal }); break;
+      case "/v1/optimizer/test": out = await service.test({ hubPort, composerModelLabel, signal: ac.signal }); break;
+      case "/v1/optimizer/proxy-test": out = await service.testProxy({ url: typeof body.url === "string" ? body.url.slice(0, 300) : "" }); break;
+      default: return bridge.send(res, req, 404, { error: "not found" });
+    }
+    return bridge.send(res, req, 200, { ok: true, ...out });
+  } catch (e) {
+    if (!res.writableEnded) bridge.send(res, req, 422, errorBody(e));
+  }
+}
+
+/**
+ * NDJSON 流式执行一次优化：每个步骤一行，最后一行是 done 或 error。
+ * @param {BridgeLike} bridge
+ * @param {import("http").IncomingMessage} req
+ * @param {import("http").ServerResponse} res
+ * @param {OptimizerService} service
+ * @param {any} body
+ */
+async function runStream(bridge, req, res, service, body) {
+  if (runningCount >= MAX_CONCURRENT_RUNS) return bridge.send(res, req, 429, errorBody({ code: "busy" }));
+  runningCount++;
+  const ac = abortOnClose(res);
+  res.writeHead(200, { ...bridge.corsHeaders(req), "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  // 先推一行，让页面立刻确认连接已建立
+  const write = (/** @type {any} */ ev) => { if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(ev)}\n`); };
+  write({ type: "accepted" });
+  try {
+    await service.run({
+      mode: body.mode,
+      input: typeof body.input === "string" ? body.input : "",
+      sessionId: typeof body.sessionId === "string" ? body.sessionId : "",
+      hubPort: body.hubPort,
+      composerModelLabel: body.composerModelLabel,
+      // 新对话时输入框选中项目的 file:// URI（宿主会再校验是否为存在的目录）
+      pageRoots: Array.isArray(body.pageRoots) ? body.pageRoots.filter((x) => typeof x === "string" && x.length <= 2048).slice(0, 8) : [],
+    }, write, ac.signal);
+  } catch (e) {
+    const err = errorBody(e).error;
+    if (err.code !== "cancelled") bridge.deps.log("warn", `提示词优化失败：${err.code}${err.detail ? `（${err.detail}）` : ""}`);
+    write({ type: "error", ...err });
+  } finally {
+    runningCount--;
+    if (!res.writableEnded) res.end();
+  }
+}
+
+module.exports = { handleOptimizerRoute, MAX_OPT_BODY, MAX_CONCURRENT_RUNS };

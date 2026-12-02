@@ -11,7 +11,9 @@
  * 安全边界：
  * - 只监听 127.0.0.1 随机端口；每次启动生成 24 字节随机令牌，只写进当前用户目录下的登记文件；
  * - 校验 Host（防 DNS 重绑定）、Origin（只接受 http(s)://127.0.0.1:<端口>，后者为桌面客户端主界面）与令牌（定长比较）；
- * - 只返回数值、模型名与时间戳，不含会话标题、提示词或回复正文；请求体限 16 KB，只接受 JSON。
+ * - 会话类接口只返回数值、模型名与时间戳，不含会话标题、提示词或回复正文；请求体限 16 KB，只接受 JSON。
+ * - 例外：提示词优化（/v1/optimizer/*，见 optimizerRoutes.js）由用户点击触发，会接收输入框正文（上限 256 KB），
+ *   并连同项目结构与检索到的代码片段发给用户选定的模型；返回给页面的配置一律打码。
  */
 
 const http = require("http");
@@ -20,6 +22,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { HostObservations } = require("./hostObservations");
+// 桌面插件打包时与本文件同放 shared/，IDE 插件同放 lib/，同目录引用两种布局都成立
+const { handleOptimizerRoute } = require("./optimizerRoutes");
 
 // IDE 聊天页是 http://127.0.0.1:<端口>，桌面客户端主界面是 https://127.0.0.1:<端口>；两者都只认回环地址
 const ORIGIN_RE = /^https?:\/\/127\.0\.0\.1:\d{2,5}$/;
@@ -57,6 +61,7 @@ class SummaryBridge {
    *   log: (level: "debug" | "info" | "warn" | "error", text: string) => void,
    *   registryDir?: string,
    *   netDoctor?: { health: (o: { fresh?: boolean, lang?: string }) => Promise<any>, plan: (o: { lang?: string }) => Promise<any>, apply: (id: string, o: { lang?: string }) => Promise<any>, restart: () => Promise<any> },
+   *   optimizer?: import("./optimizerRoutes").OptimizerService,
    * }} deps
    */
   constructor(deps) {
@@ -157,23 +162,27 @@ class SummaryBridge {
    * @param {any} body
    */
   send(res, req, status, body) {
-    const origin = String(req.headers.origin || "");
     const headers = {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...this.corsHeaders(req),
     };
-    if (this.acceptsOrigin(origin)) {
-      Object.assign(headers, {
-        "access-control-allow-origin": origin,
-        "access-control-allow-methods": "GET, POST, OPTIONS",
-        "access-control-allow-headers": "content-type, x-agp-token",
-        "access-control-max-age": "600",
-        vary: "Origin",
-      });
-    }
     res.writeHead(status, headers);
     res.end(body === null ? "" : JSON.stringify(body));
+  }
+
+  /** 已接受来源的跨域响应头（普通 JSON 响应与优化的 NDJSON 流共用） @param {http.IncomingMessage} req @returns {Record<string, string>} */
+  corsHeaders(req) {
+    const origin = String(req.headers.origin || "");
+    if (!this.acceptsOrigin(origin)) return {};
+    return {
+      "access-control-allow-origin": origin,
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-allow-headers": "content-type, x-agp-token",
+      "access-control-max-age": "600",
+      vary: "Origin",
+    };
   }
 
   /** 定长比较令牌，避免按字节提前返回带来的时序差异 */
@@ -188,15 +197,15 @@ class SummaryBridge {
     return ORIGIN_RE.test(origin) && origin.startsWith(this.host === "desktop" ? "https:" : "http:");
   }
 
-  /** @param {http.IncomingMessage} req */
-  readJson(req) {
+  /** @param {http.IncomingMessage} req @param {number} [max] 请求体上限，默认 16 KB；提示词优化接口传 256 KB */
+  readJson(req, max = MAX_BODY) {
     return new Promise((resolve, reject) => {
       let size = 0;
       /** @type {Buffer[]} */
       const chunks = [];
       req.on("data", (c) => {
         size += c.length;
-        if (size > MAX_BODY) { reject(new Error("body too large")); req.destroy(); return; }
+        if (size > max) { reject(new Error("body too large")); req.destroy(); return; }
         chunks.push(c);
       });
       req.on("end", () => {
@@ -239,6 +248,11 @@ class SummaryBridge {
       if (action === "apply") return this.send(res, req, 200, { result: await this.deps.netDoctor.apply(typeof body.id === "string" ? body.id : "", { lang }) });
       if (action === "restart") return this.send(res, req, 200, { result: await this.deps.netDoctor.restart() });
       return this.send(res, req, 400, { error: "action" });
+    }
+    // 提示词优化：与会话摘要的开关无关（摘要关闭时优化仍可用），未注入优化服务时视为不支持
+    if (url.pathname.startsWith("/v1/optimizer/")) {
+      if (!this.deps.optimizer) return this.send(res, req, 404, { error: "optimizer" });
+      return handleOptimizerRoute(this, req, res, url, this.deps.optimizer);
     }
     const cfg = this.deps.getConfig();
     if (req.method === "GET" && url.pathname === "/v1/activity") {

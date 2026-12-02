@@ -23,7 +23,7 @@ inline const char* HookScript() {
 //       读取配套插件写在 ~/.gemini/antigravity-proxy/summary-bridge/ 的登记文件，把其中的摘要脚本注入页面。
 //       另：设置页（/settings-standalone）加载后，按 ~/.gemini/antigravity-proxy/i18n-pref.json 的语言注入界面翻译（zh-cn / ru；off 时还原英文），
 //       翻译引擎与词典路径取自插件常驻登记 client-i18n-hook.json（新文件缺失时回退旧版 client-hook.json）；只翻译设置页，聊天页不翻译。
-// 约束：只读登记文件、语言偏好与插件目录里的固定文件名脚本（摘要两个，翻译引擎与词典）；不联网；任何异常都吞掉，绝不影响 IDE 启动。
+// 约束：只读登记文件、语言偏好与插件目录里的固定文件名脚本（摘要两个 + 可选的提示词优化页面，翻译引擎与词典）；不联网；任何异常都吞掉，绝不影响 IDE 启动。
 "use strict";
 (function () {
   let electron = null;
@@ -40,6 +40,8 @@ inline const char* HookScript() {
   // 只注入宿主本机聊天页；其它网页、编辑器、Webview 一律不碰
   const PAGE_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/[^#]*[?&]extensionView=true(?:[&#]|$)/;
   const SCRIPT_NAMES = ["summary-core.js", "summary-page.js"];
+  // 提示词优化页面（可选第三个脚本）：登记里有且文件存在才加载；旧版插件不登记它时照常只注入摘要
+  const OPT_NAME = "prompt-optimizer-page.js";
   const MAX_SCRIPT = 1024 * 1024;
   // 设置页翻译：设置页（路由 /settings-standalone）与聊天页同属本机 hub 页面；翻译只注入设置页，聊天正文里相同的短词不会被改
   const SETTINGS_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/settings-standalone(?:[\/?#]|$)/;
@@ -105,7 +107,23 @@ inline const char* HookScript() {
     return parts.join("\n;\n");
   }
 
-  const DESTROY = "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
+  /** 提示词优化页面：与摘要脚本同一信任规则（插件目录内绝对路径 + 固定文件名）；缺失或不合规返回空串 */
+  function readOptScript(list) {
+    const p = list.find((x) => typeof x === "string" && path.isAbsolute(x) && /antigravity-proxy/i.test(x) && path.basename(x).toLowerCase() === OPT_NAME);
+    if (!p) return "";
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > MAX_SCRIPT) return "";
+      const hit = scriptCache.get(p);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.text;
+      const text = fs.readFileSync(p, "utf8");
+      scriptCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, text });
+      return text;
+    } catch { return ""; }
+  }
+
+  const DESTROY_OPT = "if(window.__agpOptimizer&&typeof window.__agpOptimizer.destroy==='function'){window.__agpOptimizer.destroy();}window.__agpOptimizer=undefined;";
+  const DESTROY = DESTROY_OPT + "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
 
   function readJson(file) {
     try {
@@ -162,7 +180,12 @@ inline const char* HookScript() {
       const scripts = readScripts(bridges[0].scripts);
       if (!scripts) return { code: DESTROY, bridges: bridges.length };
       const list = JSON.stringify(bridges.map((b) => ({ port: b.port, token: b.token, pid: b.pid })));
-      return { code: `window.__AGP_SUMMARY_BRIDGES=${list};\n${scripts}\n;void 0;`, bridges: bridges.length };
+      // 优化页面排在摘要之前、单独 try 包住并使用自己的全局变量（摘要页面启动时会删除摘要的全局变量）；两者出错互不影响
+      // 新旧版本插件窗口并存时，任一在线数据桥登记了优化页面即可加载（页面会自行跳过不支持优化接口的旧桥）
+      let optText = "";
+      for (const b of bridges) { optText = readOptScript(b.scripts); if (optText) break; }
+      const opt = optText ? `window.__AGP_OPT_HOST={"kind":"ide"};window.__AGP_OPT_BRIDGES=${list};try{\n${optText}\n}catch(e){}\n` : DESTROY_OPT;
+      return { code: `${opt}window.__AGP_SUMMARY_BRIDGES=${list};\n${scripts}\n;void 0;`, bridges: bridges.length };
     } catch (e) {
       log(`读取登记失败：${e && e.message}`);
       return { code: "", bridges: 0 };

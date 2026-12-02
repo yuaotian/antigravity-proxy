@@ -52,7 +52,7 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore } = require("./lib/monitorShared");
 const HttpClient = require("./lib/httpClient");
 const { buildUsageView } = require("./lib/usageView");
 
@@ -430,8 +430,23 @@ function activate(context) {
   const summaryScripts = () => {
     const packagedCore = path.join(context.extensionPath, "media", "summary-core.js");
     const core = fs.existsSync(packagedCore) ? packagedCore : path.join(context.extensionPath, "..", "shared", "summary-core.js");
-    return [core, path.join(context.extensionPath, "media", "summary-page.js")];
+    // 第三个为提示词优化页面（主进程钩子按“存在才加载”处理，旧版 DLL 只认前两个、忽略它）
+    return [core, path.join(context.extensionPath, "media", "summary-page.js"), path.join(context.extensionPath, "media", "prompt-optimizer-page.js")];
   };
+  // 提示词优化服务：两端共用 ~/.gemini/antigravity-proxy/prompt-optimizer.json；
+  // “跟随代理配置”取 config.json 的代理；项目路径的最后兜底是当前窗口工作区（先活动编辑器所在文件夹，再其余文件夹）
+  const optimizer = PromptOptimizerCore.createOptimizerService({
+    request: HttpClient.request,
+    probeProxy: (p, o) => probeProxy(p, { ...o, t: tr }),
+    getFollowProxy: getProxy,
+    getFallbackRoots: () => {
+      const editor = vscode.window.activeTextEditor;
+      const active = editor ? vscode.workspace.getWorkspaceFolder(editor.document.uri) : undefined;
+      const folders = (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === "file").map((f) => f.uri.fsPath);
+      return active && active.uri.scheme === "file" ? [active.uri.fsPath, ...folders] : folders;
+    },
+    log,
+  });
   // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
   // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板
   const netDoctor = createNetDoctor({
@@ -463,6 +478,7 @@ function activate(context) {
     data: summaryData,
     host: "ide",
     netDoctor,
+    optimizer,
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     getConfig: summaryConfig,
     updateConfig: updateSummaryConfig,
@@ -488,10 +504,11 @@ function activate(context) {
       return { handled: true };
     },
   });
-  /** 按设置启停数据桥；登记文件每分钟刷新一次，防止被清理后页面找不到数据源 */
+  /** 按设置启停数据桥（会话摘要或提示词优化任一开启即启动）；登记文件每分钟刷新一次，防止被清理后页面找不到数据源 */
   let summaryRegistryTimer;
   const syncSummaryBridge = () => {
-    if (summaryConfig().enabled) {
+    // 摘要关闭而优化开启时桥照常运行：摘要页面读到 enabled=false 会自行隐藏，优化页面不受影响
+    if (summaryConfig().enabled || optimizer.isEnabled()) {
       void summaryBridge.start().catch((e) => log("warn", `会话摘要数据桥启动失败：${String(e && e.message || e)}`));
       if (!summaryRegistryTimer) {
         summaryRegistryTimer = setInterval(() => { if (summaryBridge.server) summaryBridge.writeRegistry(); }, 60000);

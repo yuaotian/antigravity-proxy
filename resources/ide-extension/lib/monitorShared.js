@@ -28,6 +28,9 @@ const SessionActivity = loadModule("./shared/session-activity.js", "../../shared
 // 模型价目同步：从 models.dev 取官方价目并精简缓存（纯逻辑，联网由调用方注入 fetcher）
 const PriceSync = loadModule("./shared/price-sync.js", "../../shared/price-sync.js");
 
+// 提示词优化：流程核心（模型层 optimizer-llm.js 与项目层 optimizer-project.js 由它按同目录引用）
+const PromptOptimizerCore = loadModule("./shared/prompt-optimizer-core.js", "../../shared/prompt-optimizer-core.js");
+
 module.exports = {
   MonitorCore,
   AnnouncementCore,
@@ -36,4 +39,5 @@ module.exports = {
   SummaryCore,
   SessionActivity,
   PriceSync,
+  PromptOptimizerCore,
 };

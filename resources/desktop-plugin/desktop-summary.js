@@ -19,6 +19,9 @@ const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
 // 界面翻译语言偏好（IDE 与桌面共用的 i18n-pref.json）：面板语言为 auto 时据此决定显示语言
 const I18nPref = shared("i18n-pref.js", "../shared");
+// 提示词优化：流程核心与 IDE 共用（配置文件同为 ~/.gemini/antigravity-proxy/prompt-optimizer.json）
+const PromptOptimizerCore = shared("prompt-optimizer-core.js", "../shared");
+const { probeProxy } = shared("proxyProbe.js", "../ide-extension/lib");
 
 // clientUiLang：客户端面板语言（auto / zh / en / ru），与其它设置一起落盘，重启后保留
 const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "clientUiLang", "prices"];
@@ -199,6 +202,10 @@ function createDesktopSummary(opts = {}) {
     await PriceSync.syncIfDue({ file: priceFile, fetcher: opts.fetcher, proxy: opts.getProxy ? opts.getProxy() : null });
   };
   let start, refresh, bridge, priceTimer;
+  // 提示词优化服务：“跟随代理配置”取客户端目录 config.json 的代理（只读）；客户端没有工作区兜底，项目路径只认语言服务器与会话库
+  const optimizer = opts.optimizer || PromptOptimizerCore.createOptimizerService({
+    home, request: opts.fetcher, probeProxy, getFollowProxy: () => (opts.getProxy ? opts.getProxy() : null),
+  });
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";
   let closed = false;
@@ -218,6 +225,8 @@ function createDesktopSummary(opts = {}) {
           getActivity: (id) => readSessionActivity("desktop", id, { home }), scripts: [], log: () => {}, onAction: () => ({ handled: false }),
           // 联网自检与修复（由 server.js 注入；未注入时桥不提供 /v1/net-* 接口）
           netDoctor: opts.netDoctor,
+          // 提示词优化（/v1/optimizer/*）：与摘要开关无关
+          optimizer,
           updateConfig: async (p) => { const r = await saveConfig(p); if (!r.ok) throw new Error(r.reason); } });
         const port = await bridge.start();
         if (closed) { bridge.dispose(); return 0; }

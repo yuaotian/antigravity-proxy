@@ -65,6 +65,8 @@ inline const char* HookScript() {
   const PLUGIN = path.join(os.homedir(), ".gemini", "config", "plugins", "antigravity-proxy-monitor");
   const CORE_FILE = path.join(PLUGIN, "shared", "summary-core.js");
   const PAGE_FILE = path.join(PLUGIN, "media", "summary-page.js");
+  // 提示词优化页面（可选）：存在才加载，缺失时只清理旧界面，不影响摘要
+  const OPT_FILE = path.join(PLUGIN, "media", "prompt-optimizer-page.js");
   const PREF = path.join(ROOT, "i18n-pref.json");
   const BRIDGE_DIR = path.join(ROOT, "desktop-summary-bridge");
   const LOG = path.join(BRIDGE_DIR, "client-hook.log");
@@ -73,7 +75,8 @@ inline const char* HookScript() {
   const LANGS = ["zh-cn", "ru"];
   const MAX_SCRIPT = 1024 * 1024;
   const STOP_I18N = "(function(){try{var e=globalThis.__AGP_I18N_ENGINE__;if(e)e.stopActive(true)}catch(x){}})();";
-  const DESTROY_SUMMARY = "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
+  const DESTROY_OPT = "if(window.__agpOptimizer&&typeof window.__agpOptimizer.destroy==='function'){window.__agpOptimizer.destroy();}window.__agpOptimizer=undefined;";
+  const DESTROY_SUMMARY = DESTROY_OPT + "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
 
   function log(msg) {
     try {
@@ -233,7 +236,9 @@ inline const char* HookScript() {
     // 安装、启用与运行是不同状态；没有活跃的本端桥时不挂残留脚本，也不尝试 IDE 桥。
     if (!bridges.length || !fs.existsSync(CORE_FILE) || !fs.existsSync(PAGE_FILE)) return { code: DESTROY_SUMMARY, bridges: 0 };
     const host = { kind: "client" };
-    const code = `window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(CORE_FILE)}\n;\n${readText(PAGE_FILE)}\n;void 0;`;
+    // 提示词优化页面排在摘要之前、单独 try 包住，并用自己的全局变量（摘要页面启动时会删除摘要的两个全局变量）；两者出错互不影响
+    const opt = fs.existsSync(OPT_FILE) ? `window.__AGP_OPT_HOST=${JSON.stringify(host)};window.__AGP_OPT_BRIDGES=${JSON.stringify(bridges)};try{\n${readText(OPT_FILE)}\n}catch(e){}\n` : DESTROY_OPT;
+    const code = `${opt}window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(CORE_FILE)}\n;\n${readText(PAGE_FILE)}\n;void 0;`;
     return { code, bridges: bridges.length };
   }
 
@@ -323,7 +328,7 @@ inline const char* HookScript() {
   /** 登记、语言偏好与数据桥的指纹（数据桥只看文件名、端口与进程存活，定时刷新登记不会重复下发） */
   function signature() {
     const parts = [];
-    for (const f of [REG, PREF, CORE_FILE, PAGE_FILE]) {
+    for (const f of [REG, PREF, CORE_FILE, PAGE_FILE, OPT_FILE]) {
       try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
     }
     try {

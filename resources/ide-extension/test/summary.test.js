@@ -1082,3 +1082,61 @@ test("桌面客户端摘要设置：会话概览与额度与用量的放置位�
     assert.deepEqual([c.clientTitlePlacement, c.clientUsagePlacement], ["model", "dock"]);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+test("主进程钩子：登记里有提示词优化页面时排在摘要之前加载（单独 try、自己的数据桥变量）；不可信路径与缺失时只清理优化界面", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-hook-opt-"));
+  const reg = path.join(home, ".gemini", "antigravity-proxy", "summary-bridge");
+  const ext = path.join(home, "ext", "yuaotian.antigravity-proxy-9.9.9", "media");
+  fs.mkdirSync(reg, { recursive: true });
+  fs.mkdirSync(ext, { recursive: true });
+  fs.writeFileSync(path.join(ext, "summary-core.js"), "window.CORE_LOADED=1;");
+  fs.writeFileSync(path.join(ext, "summary-page.js"), "window.PAGE_LOADED=1;");
+  fs.writeFileSync(path.join(ext, "prompt-optimizer-page.js"), "window.OPT_LOADED=1;");
+  const write = (scripts) => fs.writeFileSync(path.join(reg, `bridge-${process.pid}.json`), JSON.stringify({ v: 1, pid: process.pid, port: 51234, token: "ab".repeat(24), updatedAt: Date.now(), scripts }));
+  const hook = runHook(home);
+  try {
+    const chat = hook.addFrame("http://127.0.0.1:14826/c/abc?extensionView=true", 1, 2);
+    write([path.join(ext, "summary-core.js"), path.join(ext, "summary-page.js"), path.join(ext, "prompt-optimizer-page.js")]);
+    hook.load(chat);
+    const code = hook.executed.at(-1).code;
+    assert.match(code, /__AGP_OPT_HOST=\{"kind":"ide"\};window\.__AGP_OPT_BRIDGES=\[\{"port":51234/);
+    assert.ok(code.indexOf("OPT_LOADED") < code.indexOf("CORE_LOADED") && code.indexOf("CORE_LOADED") < code.indexOf("PAGE_LOADED"));
+    assert.match(code, /try\{\nwindow\.OPT_LOADED=1;\n\}catch\(e\)\{\}/);
+    // 插件目录之外的同名文件不加载；只登记两个摘要脚本（旧版插件）时照常注入摘要并清理优化界面
+    for (const scripts of [[path.join(ext, "summary-core.js"), path.join(ext, "summary-page.js"), "C:/evil/prompt-optimizer-page.js"], [path.join(ext, "summary-core.js"), path.join(ext, "summary-page.js")]]) {
+      write(scripts);
+      hook.load(chat);
+      const c = hook.executed.at(-1).code;
+      assert.doesNotMatch(c, /OPT_LOADED|__AGP_OPT_BRIDGES/);
+      assert.match(c, /__agpOptimizer\.destroy/);
+      assert.match(c, /CORE_LOADED/);
+    }
+  } finally {
+    hook.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("主进程钩子：新旧插件窗口并存时，任一在线数据桥登记了优化页面即加载", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-hook-opt2-"));
+  const reg = path.join(home, ".gemini", "antigravity-proxy", "summary-bridge");
+  const ext = path.join(home, "ext", "yuaotian.antigravity-proxy-9.9.9", "media");
+  fs.mkdirSync(reg, { recursive: true });
+  fs.mkdirSync(ext, { recursive: true });
+  for (const [n, t] of [["summary-core.js", "window.CORE_LOADED=1;"], ["summary-page.js", "window.PAGE_LOADED=1;"], ["prompt-optimizer-page.js", "window.OPT_LOADED=1;"]]) fs.writeFileSync(path.join(ext, n), t);
+  const base = [path.join(ext, "summary-core.js"), path.join(ext, "summary-page.js")];
+  // 最近更新的是旧版插件（只登记两个脚本），较早的是新版插件
+  fs.writeFileSync(path.join(reg, `bridge-${process.pid}.json`), JSON.stringify({ v: 1, pid: process.pid, port: 51234, token: "ab".repeat(24), updatedAt: Date.now(), scripts: base }));
+  fs.writeFileSync(path.join(reg, `bridge-${process.ppid}.json`), JSON.stringify({ v: 1, pid: process.ppid, port: 51235, token: "cd".repeat(24), updatedAt: Date.now() - 60000, scripts: [...base, path.join(ext, "prompt-optimizer-page.js")] }));
+  const hook = runHook(home);
+  try {
+    const chat = hook.addFrame("http://127.0.0.1:14826/c/abc?extensionView=true", 1, 2);
+    hook.load(chat);
+    const code = hook.executed.at(-1).code;
+    assert.match(code, /OPT_LOADED/);
+    assert.match(code, /__AGP_OPT_BRIDGES=\[\{"port":51234[^\]]*"port":51235/);
+  } finally {
+    hook.stop();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

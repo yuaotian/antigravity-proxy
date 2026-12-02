@@ -349,3 +349,30 @@ test("渲染端代理：路由规则里的直连域名 / CIDR 按 DLL 语义映�
   ] } }));
   assert.deepEqual(r.switches["proxy-bypass-list"].split(";"), ["<local>", "corp.example.com", "*.corp.example.com", "intranet.local", "*.cdn.test", "100.64.0.0/10", "2001:db8::/32"]);
 });
+
+test("客户端钩子：提示词优化页面存在才加载，排在摘要之前、单独 try 包住并下发自己的数据桥变量；缺失时只清理旧界面", () => {
+  const run = (withOpt) => {
+    const home = setup({ bridges: [{ pid: process.pid, port: 51234 }] });
+    const media = path.join(home, ".gemini", "config", "plugins", "antigravity-proxy-monitor", "media");
+    if (withOpt) fs.writeFileSync(path.join(media, "prompt-optimizer-page.js"), "window.DESKTOP_OPT_LOADED=1;");
+    const hook = runHook(home);
+    try {
+      const hub = fakeWc("https://127.0.0.1:14119/");
+      hook.open(hub);
+      hook.domReady(hub);
+      return hub.executed[1];
+    } finally {
+      hook.stop();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  };
+  const code = run(true);
+  assert.match(code, /__AGP_OPT_HOST=\{"kind":"client"\};window\.__AGP_OPT_BRIDGES=\[[^\]]*"port":51234/);
+  assert.ok(code.indexOf("DESKTOP_OPT_LOADED") < code.indexOf("DESKTOP_CORE_LOADED"), "优化页面排在摘要之前");
+  assert.match(code, /try\{\nwindow\.DESKTOP_OPT_LOADED=1;\n\}catch\(e\)\{\}/);
+  const without = run(false);
+  assert.match(without, /__agpOptimizer\.destroy/);
+  assert.doesNotMatch(without, /__AGP_OPT_BRIDGES/);
+  // 没有活跃桌面桥：两个界面都清理
+  assert.match(loadHub({ summary: false })[1], /__agpOptimizer\.destroy[\s\S]*__agpSummary\.destroy/);
+});
