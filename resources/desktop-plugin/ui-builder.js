@@ -44,8 +44,10 @@ function quotedTokens(text) {
 function slimI18n(i18nPath, code) {
   const src = fs.readFileSync(i18nPath, "utf8");
   const start = src.indexOf("const M = {");
-  const end = start < 0 ? -1 : src.indexOf("\n  };\n", start);
-  if (end < 0) return src;
+  // 结尾锚点兼容 CRLF：Windows 上 git 检出（CI 构建发布包）会把 LF 转成 CRLF，只认 "\n  };" 会退回整份词典
+  const tail = start < 0 ? null : /\r?\n {2}\};/.exec(src.slice(start));
+  if (!tail) return src;
+  const end = start + tail.index;
   const all = require(i18nPath).MESSAGES;
   const used = quotedTokens(code);
   const prefixes = Array.from(code.matchAll(/`([a-zA-Z][\w-]*\.[\w.-]*)\$\{|["']([a-zA-Z][\w-]*\.[\w.-]*)["']\s*\+/g), (m) => m[1] || m[2]);
@@ -54,7 +56,7 @@ function slimI18n(i18nPath, code) {
   for (const key of Object.keys(all)) {
     if (used.has(key) || prefixes.some((p) => key.startsWith(p))) keep[key] = all[key];
   }
-  return `${src.slice(0, start)}const M = ${JSON.stringify(keep)};${src.slice(end + "\n  };".length)}`;
+  return `${src.slice(0, start)}const M = ${JSON.stringify(keep)};${src.slice(end + tail[0].length)}`;
 }
 
 /** codicon.css 里的单个图标规则行：.codicon-名称:before { content: "\码位" } */
@@ -271,6 +273,8 @@ module.exports = {
   buildProxyConsoleHtml,
   // 供生成精简图标字体的脚本与单元测试使用：与组装 HTML 时用的是同一份图标清单
   proxyConsoleIcons,
+  // 供单元测试覆盖 CRLF 检出等情况
+  slimI18n,
   CONSOLE_FONT,
   MAX_MCP_APP_HTML_BYTES,
 };

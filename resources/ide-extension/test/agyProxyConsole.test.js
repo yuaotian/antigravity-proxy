@@ -7,7 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { createProxyConsole, toUiLang, toPanelPref } = require("../../desktop-plugin/proxy-console");
-const { buildProxyConsoleHtml, proxyConsoleIcons, CONSOLE_FONT, MAX_MCP_APP_HTML_BYTES } = require("../../desktop-plugin/ui-builder");
+const { buildProxyConsoleHtml, proxyConsoleIcons, slimI18n, CONSOLE_FONT, MAX_MCP_APP_HTML_BYTES } = require("../../desktop-plugin/ui-builder");
 const { createDesktopMcpServer } = require("../../desktop-plugin/server");
 const ConfigCore = require("../../shared/config-core");
 
@@ -249,5 +249,22 @@ test("MCP 工具全名不超过宿主上限：mcp_<插件名>_<服务键>_<工�
   for (const tl of tools) {
     const full = `mcp_${plugin}_${keys[0]}_${tl.name}`;
     assert.match(full, /^[a-zA-Z0-9_-]{1,64}$/, `${full}（${full.length} 字符）`);
+  }
+});
+
+test("词条瘦身兼容 CRLF：Windows 上 git 检出（CI 构建发布包）时 i18n.js 是 CRLF，瘦身仍须生效且产物可独立运行", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-i18n-crlf-"));
+  try {
+    const file = path.join(dir, "i18n.js");
+    fs.writeFileSync(file, fs.readFileSync(path.join(__dirname, "..", "media", "i18n.js"), "utf8").replace(/\r?\n/g, "\r\n"));
+    const out = slimI18n(file, 'T("ui.loading"); T(`scan.source${x}`)');
+    const mod = { exports: /** @type {any} */ ({}) };
+    new Function("module", out)(mod);
+    const keys = Object.keys(mod.exports.MESSAGES);
+    assert.ok(keys.includes("ui.loading") && keys.some((k) => k.startsWith("scan.source")));
+    assert.ok(keys.length < 20, `CRLF 下没有瘦身：${keys.length} 条`);
+    assert.equal(mod.exports.createT("ru")("ui.loading"), "Загрузка конфигурации");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

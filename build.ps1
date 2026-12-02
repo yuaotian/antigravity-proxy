@@ -290,6 +290,14 @@ if ($RunTests) {
         $nodeFailed = ($LASTEXITCODE -ne 0)
         $nodeResult | Select-Object -Last 8 | ForEach-Object { Write-Host $_ }
         if ($nodeFailed) {
+            # 失败时打印每个失败用例及其后的错误详情（TAP 的 not ok 块 / spec 的 ✖ 块），否则 CI 日志里只看得到汇总数字，偶发失败无从排查
+            $nodeLines = @($nodeResult | ForEach-Object { "$_" })
+            for ($i = 0; $i -lt $nodeLines.Count; $i++) {
+                if ($nodeLines[$i] -match '^\s*not ok |^\s*✖ ') {
+                    Write-Host "---- 失败用例 ----"
+                    $nodeLines[$i..([Math]::Min($i + 24, $nodeLines.Count - 1))] | ForEach-Object { Write-Host $_ }
+                }
+            }
             Write-Error "JS 单元测试失败"
             exit 1
         }
