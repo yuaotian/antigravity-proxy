@@ -29,6 +29,10 @@ let runningCount = 0;
  *   run: (req: any, emit: (ev: any) => void, signal?: AbortSignal) => Promise<any>,
  *   usageSummary: (q: { sessionId?: string, prices?: any }) => any,
  *   linkUsage: (ids: string[], sessionId: string, o?: { hubPort?: number }) => Promise<number>,
+ *   historyDays: () => any,
+ *   historyPage: (date: string, cursor: number) => any,
+ *   historyItem: (ref: string, id: string) => any,
+ *   historyOpen: (ref: string) => Promise<any>,
  * }} OptimizerService
  * @typedef {{
  *   send: (res: import("http").ServerResponse, req: import("http").IncomingMessage, status: number, body: any) => void,
@@ -73,6 +77,21 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       return bridge.send(res, req, 422, errorBody(e));
     }
   }
+  // 优化历史（只读）：日期与文件列表 / 某天的一页摘要（单页 ≤ 50 MB）/ 一条完整记录。文件只按 “来源+序号:YYYYMMDD_NN.json” 引用，不接受路径
+  if (req.method === "GET" && p.startsWith("/v1/optimizer/history/")) {
+    try {
+      const q = url.searchParams;
+      if (p === "/v1/optimizer/history/days") return bridge.send(res, req, 200, { ok: true, ...service.historyDays() });
+      if (p === "/v1/optimizer/history/page") return bridge.send(res, req, 200, { ok: true, ...service.historyPage(String(q.get("date") || ""), Number(q.get("cursor") || 0)) });
+      if (p === "/v1/optimizer/history/item") {
+        const item = service.historyItem(String(q.get("ref") || ""), String(q.get("id") || ""));
+        return item ? bridge.send(res, req, 200, { ok: true, item }) : bridge.send(res, req, 422, errorBody({ code: "notFound" }));
+      }
+      return bridge.send(res, req, 404, { error: "not found" });
+    } catch (e) {
+      return bridge.send(res, req, 422, errorBody(e));
+    }
+  }
   if (req.method !== "POST" || !origin) return bridge.send(res, req, 403, { error: "origin" });
   if (!String(req.headers["content-type"] || "").startsWith("application/json")) return bridge.send(res, req, 415, { error: "type" });
   /** @type {any} */
@@ -99,6 +118,8 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       case "/v1/optimizer/test": out = await service.test({ hubPort, composerModelLabel, signal: ac.signal }); break;
       case "/v1/optimizer/proxy-test": out = await service.testProxy({ url: typeof body.url === "string" ? body.url.slice(0, 300) : "" }); break;
       // 新对话先优化后发送：页面拿到会话 ID 后把之前的运行归到该会话（只补会话 ID 为空的记录）
+      // 在资源管理器里打开历史目录（宿主只打开自己登记的两个目录之一）
+      case "/v1/optimizer/history/open": out = await service.historyOpen(typeof body.ref === "string" ? body.ref.slice(0, 80) : ""); break;
       case "/v1/optimizer/link": out = { linked: await service.linkUsage(Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 20) : [], typeof body.sessionId === "string" ? body.sessionId : "", { hubPort }) }; break;
       default: return bridge.send(res, req, 404, { error: "not found" });
     }

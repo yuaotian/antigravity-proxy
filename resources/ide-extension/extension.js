@@ -448,6 +448,13 @@ function activate(context) {
     log,
     // 用量账本的来源：IDE 扩展宿主发起的优化记为 ide（会话概览据此区分 IDE / 客户端）
     source: "ide",
+    // 优化历史：写在 IDE 安装目录的 DLL 日志目录（与 DLL 的 Logger 同一规则：写不进时退到 %TEMP%\antigravity-proxy-logs）；
+    // 「历史优化」页同时读取客户端安装目录下的历史（找得到客户端时）
+    historyDirs: {
+      own: () => [path.join(info.logsDir, "prompt-optimizer"), path.join(require("os").tmpdir(), "antigravity-proxy-logs", "prompt-optimizer")],
+      peer: () => findClientDirs({ ideInstallDir: info.installDir }).slice(0, 1).map((d) => path.join(d, "logs", "prompt-optimizer")),
+    },
+    openPath: (dir) => vscode.env.openExternal(vscode.Uri.file(dir)),
   });
   // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
   // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板

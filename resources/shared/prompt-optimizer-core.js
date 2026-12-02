@@ -20,6 +20,7 @@ const crypto = require("crypto");
 const Llm = require("./optimizer-llm");
 const Project = require("./optimizer-project");
 const Usage = require("./optimizer-usage");
+const History = require("./optimizer-history");
 
 const { optError } = Llm;
 
@@ -37,6 +38,8 @@ const DEFAULT_CONFIG = Object.freeze({
   defaultMode: "normal",
   deepMaxRounds: 5,
   animation: "auto",
+  // 优化历史：完整记录每次流程（写在 DLL 日志目录下，默认保留 7 天）
+  history: Object.freeze({ enabled: true, keepDays: 7 }),
 });
 
 const ENUMS = Object.freeze({
@@ -65,6 +68,7 @@ function sanitizeConfig(raw) {
   const b = r.builtin && typeof r.builtin === "object" ? r.builtin : {};
   const c = r.custom && typeof r.custom === "object" ? r.custom : {};
   const p = r.proxy && typeof r.proxy === "object" ? r.proxy : {};
+  const hi = r.history && typeof r.history === "object" ? r.history : {};
   const res = c.resolved && typeof c.resolved === "object" && Llm.PROTOCOLS.includes(c.resolved.protocol) && /^https?:\/\//.test(String(c.resolved.root || ""))
     ? { fp: String(c.resolved.fp || ""), protocol: c.resolved.protocol, root: String(c.resolved.root), latencyMs: Number(c.resolved.latencyMs) || 0, thinking: c.resolved.thinking === true, at: Number(c.resolved.at) || 0 }
     : null;
@@ -86,6 +90,7 @@ function sanitizeConfig(raw) {
     defaultMode: pick(r.defaultMode, ENUMS.defaultMode, "normal"),
     deepMaxRounds: int(r.deepMaxRounds, 1, 10, 5),
     animation: pick(r.animation, ENUMS.animation, "auto"),
+    history: { enabled: hi.enabled !== false, keepDays: int(hi.keepDays, 1, 30, 7) },
   };
 }
 
@@ -122,7 +127,7 @@ function applyPatch(cfg, patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw optError("badConfig", "patch");
   const next = JSON.parse(JSON.stringify(cfg));
   const bad = (/** @type {string} */ k) => { throw optError("badConfig", k); };
-  const allowed = { enabled: 1, source: 1, builtin: 1, custom: 1, proxy: 1, defaultMode: 1, deepMaxRounds: 1, animation: 1 };
+  const allowed = { enabled: 1, source: 1, builtin: 1, custom: 1, proxy: 1, defaultMode: 1, deepMaxRounds: 1, animation: 1, history: 1 };
   for (const k of Object.keys(patch)) if (!(k in allowed)) bad(k);
   if ("enabled" in patch) { if (typeof patch.enabled !== "boolean") bad("enabled"); next.enabled = patch.enabled; }
   if ("source" in patch) { if (!ENUMS.source.includes(patch.source)) bad("source"); next.source = patch.source; }
@@ -170,6 +175,13 @@ function applyPatch(cfg, patch) {
       if (p.url.trim() && !parseProxyUrl(p.url)) bad("proxy.url");
       next.proxy.url = p.url.trim();
     }
+  }
+  if ("history" in patch) {
+    // 优化历史：开关与保留天数（1–30）
+    const hi = patch.history;
+    if (!hi || typeof hi !== "object" || Object.keys(hi).some((k) => k !== "enabled" && k !== "keepDays")) bad("history");
+    if ("enabled" in hi) { if (typeof hi.enabled !== "boolean") bad("history.enabled"); next.history.enabled = hi.enabled; }
+    if ("keepDays" in hi) { if (!Number.isInteger(hi.keepDays) || hi.keepDays < 1 || hi.keepDays > 30) bad("history.keepDays"); next.history.keepDays = hi.keepDays; }
   }
   return sanitizeConfig(next);
 }
@@ -367,14 +379,39 @@ const CONTEXT_MAX_CHARS = 40000;
  *   signal?: AbortSignal,
  *   emit?: (ev: any) => void,
  *   listFiles?: typeof Project.listProjectFiles,
+ *   trace?: (ev: { kind: "call" | "tree" | "keywords" | "search" | "judge", [k: string]: any }) => void,
  * }} p
  */
 async function runOptimize(p) {
   const started = Date.now();
   const emit = p.emit || (() => {});
+  // 流程记录（优化历史）：只在宿主需要时传入；记录失败不影响优化
+  const trace = (/** @type {any} */ ev) => { if (p.trace) { try { p.trace(ev); } catch { /* ignore */ } } };
   const check = () => { if (p.signal && p.signal.aborted) throw optError("cancelled"); };
   const deep = p.mode === "deep";
   const maxRounds = Math.min(10, Math.max(1, Number(p.maxRounds) || 5));
+  /**
+   * 带记录的模型调用：用途、完整系统提示词与用户消息、原始回复、耗时、本次用量（计量器前后差值）。
+   * @param {"keywords" | "judge" | "final"} purpose
+   */
+  const caller = (purpose) => ({
+    /** @param {string} system @param {string} user */
+    async generate(system, user) {
+      const t0 = Date.now();
+      const m = /** @type {any} */ (p.provider).meter;
+      const before = m ? { input: m.input, output: m.output, thinking: m.thinking, cache: m.cache } : null;
+      const usage = () => (m && before ? { input: m.input - before.input, output: m.output - before.output, thinking: m.thinking - before.thinking, cache: m.cache - before.cache } : null);
+      try {
+        const out = await p.provider.generate(system, user);
+        trace({ kind: "call", purpose, system, prompt: user, response: out, ms: Date.now() - t0, usage: usage() });
+        return out;
+      } catch (e) {
+        const err = /** @type {any} */ (e);
+        trace({ kind: "call", purpose, system, prompt: user, response: "", ms: Date.now() - t0, usage: usage(), error: String(err.code || "internal"), detail: String(err.detail || "").slice(0, 300) });
+        throw e;
+      }
+    },
+  });
 
   emit({ type: "step", step: "connect" });
   const info = await p.provider.connect();
@@ -385,6 +422,7 @@ async function runOptimize(p) {
   const list = await (p.listFiles || Project.listProjectFiles)(p.root);
   const tree = Project.renderTree(list.files, { maxChars: 16000 }).text;
   emit({ type: "info", step: "tree", files: list.total, source: list.source, truncated: list.truncated });
+  trace({ kind: "tree", files: list.total, source: list.source, truncated: list.truncated, chars: tree.length });
 
   let context = "";
   let rounds = 0;
@@ -392,10 +430,12 @@ async function runOptimize(p) {
   if (deep) {
     check();
     emit({ type: "step", step: "keywords" });
-    const kj = await askJson(p.provider, PROMPTS.keywords, buildUserMessage({ root: p.root, tree, input: p.input }), (j) => Array.isArray(j.keywords));
+    const kj = await askJson(caller("keywords"), PROMPTS.keywords, buildUserMessage({ root: p.root, tree, input: p.input }), (j) => Array.isArray(j.keywords));
     let keywords = sanitizeKeywords(kj && kj.keywords);
-    if (!keywords.length) keywords = fallbackKeywords(p.input);
+    const fellBack = !keywords.length;
+    if (fellBack) keywords = fallbackKeywords(p.input);
     emit({ type: "info", step: "keywords", keywords });
+    trace({ kind: "keywords", keywords, fallback: fellBack });
 
     const used = new Set();
     const seen = new Set();
@@ -415,20 +455,27 @@ async function runOptimize(p) {
         chars += sec.length;
       }
       emit({ type: "info", step: "search", round, hits: r.count, totalHits: hits });
+      // 历史里保存本轮命中的文件、行号与代码片段
+      trace({ kind: "search", round, keywords, count: r.count, partial: r.partial, hits: r.hits });
       // 最后一轮或上下文预算已满：不再判断，直接进入生成
       if (round === maxRounds || chars >= CONTEXT_MAX_CHARS - 500) break;
       check();
-      const jj = await askJson(p.provider, PROMPTS.judge, buildUserMessage({ root: p.root, tree, input: p.input, used: [...used], context: sections.join("\n\n") }), (j) => typeof j.sufficient === "boolean");
+      const jj = await askJson(caller("judge"), PROMPTS.judge, buildUserMessage({ root: p.root, tree, input: p.input, used: [...used], context: sections.join("\n\n") }), (j) => typeof j.sufficient === "boolean");
       // 判断失败按“充分”处理，避免卡在检索环节
-      if (!jj || jj.sufficient) { emit({ type: "info", step: "search", round, sufficient: true, understanding: jj ? String(jj.understanding || "").slice(0, 300) : "" }); break; }
+      if (!jj || jj.sufficient) {
+        trace({ kind: "judge", round, parsed: Boolean(jj), sufficient: true, understanding: jj ? String(jj.understanding || "").slice(0, 600) : "", keywords: [] });
+        emit({ type: "info", step: "search", round, sufficient: true, understanding: jj ? String(jj.understanding || "").slice(0, 300) : "" });
+        break;
+      }
       keywords = sanitizeKeywords(jj.keywords).filter((k) => !used.has(k.toLowerCase()));
+      trace({ kind: "judge", round, parsed: true, sufficient: false, understanding: String(jj.understanding || "").slice(0, 600), keywords });
     }
     context = sections.join("\n\n");
   }
 
   check();
   emit({ type: "step", step: "thinking", thinking: info.thinking });
-  const result = cleanResult(await p.provider.generate(PROMPTS.final, buildUserMessage({ root: p.root, tree, input: p.input, context })));
+  const result = cleanResult(await caller("final").generate(PROMPTS.final, buildUserMessage({ root: p.root, tree, input: p.input, context })));
   if (!result) throw optError("emptyResult");
   const done = { type: "done", result, model: info.label, elapsedMs: Date.now() - started, rounds, hits };
   emit(done);
@@ -452,6 +499,8 @@ async function runOptimize(p) {
  *   log?: (level: string, text: string) => void,
  *   source?: "ide" | "client",
  *   now?: () => number,
+ *   historyDirs?: { own: () => string[], peer?: () => string[] },
+ *   openPath?: (dir: string) => any,
  * }} deps
  */
 function createOptimizerService(deps = {}) {
@@ -463,6 +512,16 @@ function createOptimizerService(deps = {}) {
   const source = deps.source === "client" ? "client" : "ide";
   const hubs = () => (deps.listHubs || Llm.listHubs)({ home });
   const load = () => readConfig(file);
+  // 优化历史：本端写在自己的 DLL 日志目录；读取时合并对端目录（宿主告诉我们两端的目录）
+  const history = History.createHistory({
+    source,
+    ownDirs: () => (deps.historyDirs && deps.historyDirs.own ? deps.historyDirs.own() : []),
+    peerDirs: () => (deps.historyDirs && deps.historyDirs.peer ? deps.historyDirs.peer() : []),
+    keepDays: () => load().history.keepDays,
+    enabled: () => load().history.enabled,
+    now: deps.now,
+    log,
+  });
   /** 内部写回（试探结果、首次默认模型），不经页面白名单 @param {(cfg: any) => void} fn */
   const mutate = (fn) => {
     try { const cfg = load(); fn(cfg); writeConfig(file, cfg); } catch (e) { log("warn", `提示词优化配置写入失败：${String(/** @type {any} */ (e).message || e)}`); }
@@ -551,6 +610,7 @@ function createOptimizerService(deps = {}) {
       if (!input) throw optError("noInput");
       if (input.length > MAX_INPUT_CHARS) throw optError("inputTooLong");
       emit({ type: "step", step: "project" });
+      const tStart = Date.now();
       const hub = Llm.pickHub(hubs(), req.hubPort);
       const proj = await Project.resolveProjectRoot({
         sessionId: /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(String(req.sessionId || "")) ? String(req.sessionId) : "",
@@ -575,22 +635,64 @@ function createOptimizerService(deps = {}) {
         if (!pv.meter || pv.meter.calls === 0) return;
         book.record({ id: runId, sessionId: String(req.sessionId || ""), source, mode, provider: cfg.source, model, meter: pv.meter, ms: Date.now() - t0, result, code });
       };
+      // 优化历史：完整记录这一次流程（各步骤与耗时、关键字、每轮检索命中的代码片段与判断、每次模型调用的完整提示词与原始回复、结果与用量）
+      const sessionId = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(String(req.sessionId || "")) ? String(req.sessionId) : "";
+      /** @type {any} */
+      const rec = {
+        v: 1, id: runId, at: new Date(tStart).toISOString(), source, mode, sessionId,
+        project: { root: proj.root, source: proj.source }, provider: cfg.source, model: "", protocol: "", thinking: null,
+        input, steps: [{ step: "project", at: 0, ms: t0 - tStart, info: { root: proj.root, source: proj.source } }], calls: [],
+        output: "", result: "", code: "", detail: "", ms: 0, rounds: 0, hits: 0, usage: null,
+      };
+      /** 最近一个同名步骤（检索按轮次区分） @param {string} name @param {number} [round] */
+      const stepOf = (name, round) => {
+        for (let i = rec.steps.length - 1; i >= 0; i--) { const s = rec.steps[i]; if (s.step === name && (round === undefined || s.round === round)) return s; }
+        return null;
+      };
+      /** @param {any} ev */
+      const traceEv = (ev) => {
+        if (ev.kind === "call") { const { kind, ...c } = ev; rec.calls.push(c); return; }
+        if (ev.kind === "judge") { const s = stepOf("search", ev.round); if (s) s.info.judge = { parsed: ev.parsed, sufficient: ev.sufficient, understanding: ev.understanding, keywords: ev.keywords }; return; }
+        const s = stepOf(ev.kind, ev.kind === "search" ? ev.round : undefined);
+        if (s) { const { kind, round, ...info } = ev; Object.assign(s.info, info); }
+      };
       /** @param {any} ev */
       const tap = (ev) => {
         if (ev.type === "info" && ev.step === "connect" && ev.model) model = String(ev.model);
+        if (ev.type === "step" && ev.step !== "project") rec.steps.push({ step: ev.step, ...(ev.step === "search" ? { round: ev.round } : {}), at: Date.now() - tStart, ms: 0, info: {} });
+        if (ev.type === "info") {
+          if (ev.step === "connect") { rec.model = String(ev.model || ""); rec.protocol = String(ev.protocol || ""); rec.thinking = ev.thinking === true; }
+          const s = stepOf(ev.step, ev.step === "search" ? ev.round : undefined);
+          if (s) { const { type, step, round, ...info } = ev; Object.assign(s.info, info); }
+        }
         emit(ev.type === "done" ? { ...ev, runId } : ev);
+      };
+      /** 收尾：补齐各步耗时、结果与用量后写入历史（写入失败只记日志） @param {string} result @param {any} [err] @param {any} [r] */
+      const writeHistory = (result, err, r) => {
+        const end = Date.now() - tStart;
+        for (let i = 1; i < rec.steps.length; i++) rec.steps[i].ms = (i + 1 < rec.steps.length ? rec.steps[i + 1].at : end) - rec.steps[i].at;
+        const m = pv.meter;
+        Object.assign(rec, {
+          model: rec.model || model, result, code: err ? String(err.code || "internal") : "", detail: err ? String(err.detail || "").slice(0, 500) : "",
+          ms: end, output: r ? r.result : "", rounds: r ? r.rounds : rec.steps.filter((s) => s.step === "search").length,
+          hits: r ? r.hits : rec.steps.reduce((a, s) => a + (s.step === "search" && Number(s.info.count) ? Number(s.info.count) : 0), 0),
+          usage: m ? { calls: m.calls, input: m.input, output: m.output, thinking: m.thinking, cache: m.cache, estimated: m.estimated } : null,
+        });
+        history.record(rec);
       };
       let r;
       try {
-        r = await runOptimize({ mode, input, root: proj.root, maxRounds: cfg.deepMaxRounds, signal, emit: tap, listFiles: deps.listFiles, provider: pv });
+        r = await runOptimize({ mode, input, root: proj.root, maxRounds: cfg.deepMaxRounds, signal, emit: tap, listFiles: deps.listFiles, provider: pv, trace: traceEv });
       } catch (e) {
         const err = /** @type {any} */ (e);
         const code = signal && signal.aborted ? "cancelled" : String(err.code || "internal");
         record(code === "cancelled" ? "cancelled" : "error", code);
+        writeHistory(code === "cancelled" ? "cancelled" : "error", { code, detail: err && err.detail });
         if (pv.meter && pv.meter.calls > 0 && err && typeof err === "object") err.runId = runId;
         throw e;
       }
       record("ok");
+      writeHistory("ok", null, r);
       log("info", `提示词优化完成：用时 ${r.elapsedMs} ms，检索 ${r.rounds} 轮、命中 ${r.hits} 处，模型调用 ${pv.meter ? pv.meter.calls : 0} 次`);
       return { ...r, runId };
     },
@@ -613,6 +715,20 @@ function createOptimizerService(deps = {}) {
       if (!Number.isFinite(created)) return 0;
       // 运行记录的 at 是结束时间，开始时间 = at - ms；留 2 秒时钟误差
       return book.link(ids, sessionId, (r) => r.at - r.ms <= created + 2000 && created - r.at <= 30 * 60 * 1000);
+    },
+    /** 优化历史：有记录的日期与文件（两端合并） */
+    historyDays: () => history.days(),
+    /** 优化历史：某天的一页（单页累计 ≤ 50 MB） @param {string} date @param {number} [cursor] */
+    historyPage: (date, cursor) => history.page(date, cursor),
+    /** 优化历史：一条完整记录 @param {string} ref @param {string} id */
+    historyItem: (ref, id) => history.item(ref, id),
+    /** 在资源管理器里打开历史目录（指定文件时打开它所在目录） @param {string} [ref] */
+    async historyOpen(ref) {
+      const dir = history.dirOf(ref);
+      if (!dir) throw optError("noHistoryDir");
+      if (!deps.openPath) throw optError("unsupported", "openPath");
+      await deps.openPath(dir);
+      return { dir };
     },
   };
 }

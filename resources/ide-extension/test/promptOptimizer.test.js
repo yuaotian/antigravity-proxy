@@ -844,3 +844,240 @@ test("页面与配置一致：动画风格清单与配置枚举相同；会话�
   const summary = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   assert.ok(summary.includes('"/v1/optimizer/usage?id="'));
 });
+
+// ============================================================
+// 优化历史（optimizer-history.js / 服务记录 / 数据桥路由 / 页面词条）
+// ============================================================
+
+const History = require("../../shared/optimizer-history.js");
+
+/** 16 位十六进制运行 ID @param {number} n */
+const rid = (n) => n.toString(16).padStart(16, "0");
+/** 测试用记录：pad 控制单条大小 */
+const histRec = (n, at, extra = {}) => ({ v: 1, id: rid(n), at, source: "ide", mode: "deep", input: `输入 ${n}`, model: "m", result: "ok", usage: { calls: 2, input: 10, output: 5, cache: 1, estimated: false },
+  steps: [{ step: "search", round: 1, info: { hits: [{ file: "a.js", line: 3, keyword: "k", snippet: "x" }] } }], calls: [{ purpose: "final", system: "S", prompt: "P", response: "R".repeat(200) }], ...extra });
+
+test("优化历史：追加为标准 JSON 数组（每条一行）、坏尾容错、按大小切分序号、按日期清理、关闭后不写", () => {
+  const dir = tmpDir("agp-opt-hist-");
+  const f = path.join(dir, "20261203_01.json");
+  History.appendLine(f, JSON.stringify({ id: rid(1) }));
+  History.appendLine(f, JSON.stringify({ id: rid(2) }));
+  History.appendLine(f, JSON.stringify({ id: rid(3) }));
+  const text = fs.readFileSync(f, "utf8");
+  assert.deepEqual(JSON.parse(text).map((r) => r.id), [rid(1), rid(2), rid(3)]);
+  assert.equal(text.split("\n").filter((l) => l.startsWith("{")).length, 3);
+  // 写入中断留下的坏尾：继续追加后按行容错读出完整的几条
+  const bad = path.join(dir, "20261203_02.json");
+  fs.writeFileSync(bad, `[\n${JSON.stringify({ id: rid(4) })},\n{"id":"${rid(5)}","at":"x`);
+  History.appendLine(bad, JSON.stringify({ id: rid(6) }));
+  assert.deepEqual(History.scanFile(bad).map((x) => x.rec.id), [rid(4), rid(6)]);
+
+  // 服务写入：单文件超过上限开下一个序号；保留 7 天（今天算第 1 天）
+  const own = tmpDir("agp-opt-hist-own-");
+  const now = new Date(2026, 11, 3, 10, 0, 0).getTime();
+  fs.mkdirSync(path.join(own, "x"), { recursive: true });
+  const logsDir = path.join(own, "x");
+  const hd = History.historyDir(logsDir);
+  fs.mkdirSync(hd, { recursive: true });
+  fs.writeFileSync(path.join(hd, "20261126_01.json"), "[\n]\n");
+  fs.writeFileSync(path.join(hd, "20261127_01.json"), "[\n]\n");
+  fs.writeFileSync(path.join(hd, "notes.txt"), "keep");
+  let enabled = true;
+  const h = History.createHistory({ source: "ide", ownDirs: () => [hd], keepDays: () => 7, enabled: () => enabled, now: () => now, maxFileBytes: 900 });
+  const one = JSON.stringify(histRec(1, "2026-12-03T02:00:00.000Z")).length;
+  assert.ok(one > 300 && one < 800, `单条大小 ${one}`);
+  assert.equal(h.record(histRec(1, "2026-12-03T02:00:00.000Z")), "20261203_01.json");
+  assert.equal(h.record(histRec(2, "2026-12-03T02:01:00.000Z")), "20261203_02.json");
+  assert.equal(h.record(histRec(3, "2026-12-03T02:02:00.000Z")), "20261203_03.json");
+  const names = fs.readdirSync(hd).sort();
+  assert.deepEqual(names, ["20261127_01.json", "20261203_01.json", "20261203_02.json", "20261203_03.json", "notes.txt"]);
+  // 锁文件用完即删
+  assert.ok(!fs.existsSync(path.join(hd, ".lock")));
+  // 关闭记录 / ID 不合法：不写
+  enabled = false;
+  assert.equal(h.record(histRec(4, "2026-12-03T02:03:00.000Z")), "");
+  enabled = true;
+  assert.equal(h.record({ ...histRec(5, "x"), id: "../../evil" }), "");
+  assert.equal(fs.readdirSync(hd).length, 5);
+  // 残留的锁（超过 15 秒）会被清掉，不会卡住写入
+  fs.writeFileSync(path.join(hd, ".lock"), "");
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(path.join(hd, ".lock"), old, old);
+  assert.equal(h.record(histRec(6, "2026-12-03T02:04:00.000Z")), "20261203_04.json");
+});
+
+test("优化历史：两端合并、按天分页（单页上限，至少一个文件）、列表只给摘要、按字节位置取详情、引用只认登记目录", () => {
+  const ideDir = tmpDir("agp-opt-hist-ide-");
+  const cliDir = tmpDir("agp-opt-hist-cli-");
+  const now = new Date(2026, 11, 3, 10, 0, 0).getTime();
+  const ide = History.createHistory({ source: "ide", ownDirs: () => [ideDir], peerDirs: () => [cliDir], now: () => now, maxFileBytes: 900, pageBytes: 500 });
+  const cli = History.createHistory({ source: "client", ownDirs: () => [cliDir], peerDirs: () => [ideDir], now: () => now });
+  ide.record(histRec(1, "2026-12-03T01:00:00.000Z"));
+  ide.record(histRec(2, "2026-12-03T03:00:00.000Z"));
+  cli.record(histRec(3, "2026-12-03T02:00:00.000Z", { source: "client" }));
+  // 前一天的一条
+  const ideY = History.createHistory({ source: "ide", ownDirs: () => [ideDir], now: () => now - 86400000 });
+  ideY.record(histRec(9, "2026-12-02T09:00:00.000Z"));
+
+  const d = ide.days();
+  assert.equal(d.own, "ide");
+  assert.deepEqual(d.days.map((x) => x.date), ["20261203", "20261202"]);
+  // 同一天：新序号在前，同序号本端在前
+  assert.deepEqual(d.days[0].files.map((f) => f.ref), ["ide0:20261203_02.json", "ide0:20261203_01.json", "client0:20261203_01.json"]);
+  assert.ok(d.days[0].bytes > 0);
+
+  // 单页上限 500 字节：每个文件约 470 字节，所以一页一个文件（至少一个）
+  const p1 = ide.page("20261203", 0);
+  assert.equal(p1.files.length, 1);
+  assert.equal(p1.next, 1);
+  assert.equal(p1.total, 3);
+  assert.equal(p1.items[0].id, rid(2));
+  // 摘要不含大字段与内部字节位置
+  for (const k of ["calls", "steps", "output", "offset", "length"]) assert.ok(!(k in p1.items[0]), k);
+  assert.equal(p1.items[0].usage.calls, 2);
+  const p2 = ide.page("20261203", 1);
+  const p3 = ide.page("20261203", 2);
+  assert.equal(p3.next, null);
+  assert.equal(p3.items[0].source, "client");
+  assert.deepEqual([p2.items[0].id, p3.items[0].id], [rid(1), rid(3)]);
+  // 单页上限足够大时合并成一页并按时间倒序
+  const big = History.createHistory({ source: "ide", ownDirs: () => [ideDir], peerDirs: () => [cliDir], now: () => now });
+  assert.deepEqual(big.page("20261203", 0).items.map((x) => x.id), [rid(2), rid(3), rid(1)]);
+
+  // 详情：完整记录（含模型调用与检索命中）；文件追加后缓存失效仍能取到
+  const full = ide.item("client0:20261203_01.json", rid(3));
+  assert.equal(full.calls[0].response.length, 200);
+  assert.equal(full.steps[0].info.hits[0].file, "a.js");
+  cli.record(histRec(4, "2026-12-03T04:00:00.000Z", { source: "client" }));
+  assert.equal(ide.item("client0:20261203_01.json", rid(3)).id, rid(3));
+  // 引用只认 “来源+序号:文件名”，越界、路径穿越、ID 不合法都返回 null
+  assert.equal(ide.item("client5:20261203_01.json", rid(3)), null);
+  assert.equal(ide.item("ide0:../../x.json", rid(3)), null);
+  assert.equal(ide.item("ide0:20261203_01.json", "zz"), null);
+  assert.deepEqual(ide.page("../etc", 0), { items: [], files: [], next: null, total: 0 });
+  assert.equal(ide.dirOf("client0:20261203_01.json"), path.resolve(cliDir));
+  assert.equal(ide.dirOf(""), path.resolve(ideDir));
+  // 两端退到同一个目录时只算本端，不会重复列出
+  const same = History.createHistory({ source: "ide", ownDirs: () => [ideDir], peerDirs: () => [ideDir], now: () => now });
+  assert.equal(same.days().days[0].files.filter((f) => f.source === "client").length, 0);
+});
+
+test("服务历史：完整记录深层流程（步骤耗时、关键字、每轮命中与判断、每次调用的提示词与回复、用量）；取消也记；关闭后不记；配置白名单", async () => {
+  const root = makeProject();
+  const rootUri = new URL(`file:///${root.replace(/\\/g, "/")}`).href;
+  let judged = 0;
+  const ls = await startFakeLs({ reply: (j) => {
+    if (j.prompt.includes(Core.PROMPTS.keywords.slice(0, 60))) return '{"keywords":["user_name"]}';
+    if (j.prompt.includes(Core.PROMPTS.judge.slice(0, 60))) return ++judged === 1 ? '{"sufficient":false,"understanding":"还不够","keywords":["Session Summary"]}' : '{"sufficient":true,"understanding":"够了"}';
+    return "## 目标\n历史";
+  } });
+  try {
+    const own = tmpDir("agp-opt-hist-svc-");
+    const opened = [];
+    const svc = Core.createOptimizerService({ home: ls.home, source: "ide", historyDirs: { own: () => [own] }, openPath: (d) => { opened.push(d); },
+      listFiles: (r2) => Project.listProjectFiles(r2, { useGit: false }) });
+    svc.saveConfig({ builtin: { modelId: "gemini-4-neon-high" } });
+    const r = await svc.run({ mode: "deep", input: "改用户名显示", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, () => {});
+    const days = svc.historyDays();
+    assert.equal(days.days.length, 1);
+    const page = svc.historyPage(days.days[0].date, 0);
+    assert.equal(page.items.length, 1);
+    assert.equal(page.items[0].id, r.runId);
+    const rec = svc.historyItem(page.items[0].ref, r.runId);
+    assert.equal(rec.source, "ide");
+    assert.equal(rec.mode, "deep");
+    assert.equal(rec.result, "ok");
+    assert.equal(rec.output, "## 目标\n历史");
+    assert.equal(rec.model, "Gemini 4 Neon (High)");
+    assert.deepEqual(rec.steps.map((s) => s.step), ["project", "connect", "tree", "keywords", "search", "search", "thinking"]);
+    assert.ok(rec.steps.every((s) => Number.isFinite(s.ms) && s.ms >= 0));
+    assert.deepEqual(rec.steps[3].info.keywords, ["user_name"]);
+    const s1 = rec.steps[4];
+    assert.equal(s1.round, 1);
+    assert.ok(s1.info.hits.length >= 1 && s1.info.hits.some((x) => x.file === "src/userService.js" && x.line > 0 && x.snippet.includes("user_name")));
+    assert.deepEqual(s1.info.judge, { parsed: true, sufficient: false, understanding: "还不够", keywords: ["Session Summary"] });
+    assert.equal(rec.steps[5].info.judge.sufficient, true);
+    assert.deepEqual(rec.calls.map((c) => c.purpose), ["keywords", "judge", "judge", "final"]);
+    assert.ok(rec.calls.every((c) => c.system && c.prompt && typeof c.response === "string" && c.usage && c.usage.input > 0 && c.usage.output > 0));
+    assert.equal(rec.calls[3].response, "## 目标\n历史");
+    assert.equal(rec.usage.calls, 4);
+    assert.equal(rec.usage.estimated, true);
+    assert.equal(rec.rounds, 2);
+    // 文件本身是可直接解析的 JSON 数组
+    const file = path.join(own, page.items[0].ref.split(":")[1]);
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).length, 1);
+
+    // 取消：到第一轮检索时中止，结果记为 cancelled
+    const ac = new AbortController();
+    await assert.rejects(svc.run({ mode: "deep", input: "取消这次", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, (e) => { if (e.type === "step" && e.step === "search") ac.abort(); }, ac.signal), (e) => e.code === "cancelled");
+    const items = svc.historyPage(days.days[0].date, 0).items;
+    assert.equal(items.length, 2);
+    const c = items.find((x) => x.input === "取消这次");
+    assert.equal(c.result, "cancelled");
+    assert.equal(c.code, "cancelled");
+
+    // 关闭记录后不再写
+    svc.saveConfig({ history: { enabled: false } });
+    await svc.run({ mode: "normal", input: "不记", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, () => {});
+    assert.equal(svc.historyPage(days.days[0].date, 0).items.length, 2);
+    // 配置白名单：只认 enabled（布尔）与 keepDays（1–30 的整数）
+    for (const bad of [{ keepDays: 0 }, { keepDays: 31 }, { keepDays: 1.5 }, { enabled: "yes" }, { path: "C:\\x" }]) {
+      assert.throws(() => svc.saveConfig({ history: bad }), (e) => e.code === "badConfig", JSON.stringify(bad));
+    }
+    assert.deepEqual(svc.saveConfig({ history: { enabled: true, keepDays: 14 } }).history, { enabled: true, keepDays: 14 });
+    // 打开目录：不传引用打开本端写入目录，传引用打开该文件所在目录
+    assert.deepEqual(await svc.historyOpen(""), { dir: path.resolve(own) });
+    await svc.historyOpen(page.items[0].ref);
+    assert.deepEqual(opened, [path.resolve(own), path.resolve(own)]);
+  } finally { await ls.close(); }
+});
+
+test("数据桥：历史接口 GET 只读（无需 Origin）、详情找不到返回 422 notFound；打开目录必须 POST + Origin", async () => {
+  const seen = {};
+  const service = {
+    getConfig: () => ({}), saveConfig: () => ({}), listModels: async () => ({}), probe: async () => ({}), test: async () => ({}), testProxy: async () => ({}), run: async () => ({}),
+    historyDays: () => ({ days: [{ date: "20261203", bytes: 10, files: [] }], own: "ide" }),
+    historyPage: (date, cursor) => { seen.page = [date, cursor]; return { items: [], files: [], next: null, total: 0 }; },
+    historyItem: (ref, id) => (id === rid(1) ? { id, ref } : null),
+    historyOpen: async (ref) => { seen.open = ref; return { dir: "D" }; },
+  };
+  const { bridge, port, host, ok } = await startOptimizerBridge(service);
+  try {
+    const get = (p) => rawRequest(port, { path: p, headers: { host, "x-agp-token": bridge.token } });
+    const days = await get("/v1/optimizer/history/days");
+    assert.equal(days.status, 200);
+    assert.equal(days.json.days[0].date, "20261203");
+    assert.equal((await get("/v1/optimizer/history/page?date=20261203&cursor=2")).status, 200);
+    assert.deepEqual(seen.page, ["20261203", 2]);
+    const item = await get(`/v1/optimizer/history/item?ref=${encodeURIComponent("ide0:20261203_01.json")}&id=${rid(1)}`);
+    assert.deepEqual(item.json.item, { id: rid(1), ref: "ide0:20261203_01.json" });
+    const miss = await get(`/v1/optimizer/history/item?ref=x&id=${rid(2)}`);
+    assert.equal(miss.status, 422);
+    assert.equal(miss.json.error.code, "notFound");
+    assert.equal((await get("/v1/optimizer/history/nope")).status, 404);
+    assert.equal((await rawRequest(port, { path: "/v1/optimizer/history/days", headers: { host } })).status, 401);
+    // 打开目录是写操作：没有 Origin 拒绝；带 Origin 的 POST 透传引用
+    assert.equal((await rawRequest(port, { method: "POST", path: "/v1/optimizer/history/open", headers: { host, "x-agp-token": bridge.token, "content-type": "application/json" }, body: { ref: "a" } })).status, 403);
+    const op = await rawRequest(port, { method: "POST", path: "/v1/optimizer/history/open", headers: ok, body: { ref: "ide0:20261203_01.json" } });
+    assert.equal(op.status, 200);
+    assert.equal(seen.open, "ide0:20261203_01.json");
+  } finally { bridge.dispose(); }
+});
+
+test("页面词条：设置与历史页用到的文案键在中 / 英 / 俄三语里都有", () => {
+  const page = fs.readFileSync(path.join(__dirname, "..", "media", "prompt-optimizer-page.js"), "utf8");
+  const a = page.indexOf("const STR = {");
+  const b = page.indexOf("const lang = (");
+  const STR = new Function(`return (${page.slice(a + "const STR = ".length, b).trim().replace(/;$/, "")});`)();
+  const used = new Set();
+  for (const m of page.matchAll(/\bT\(\s*"([^"]+)"/g)) used.add(m[1]);
+  // 三元写法里的键
+  for (const m of page.matchAll(/\bT\(([^()]*\?[^()]*)\)/g)) for (const k of m[1].matchAll(/"([A-Za-z][\w.]*)"/g)) if (k[1] in STR.zh) used.add(k[1]);
+  assert.ok(used.size > 100, `键数 ${used.size}`);
+  for (const lang of ["zh", "en", "ru"]) {
+    const miss = [...used].filter((k) => !(k in STR[lang]));
+    assert.deepEqual(miss, [], lang);
+  }
+  // 历史页用到的错误码有文案
+  for (const code of ["notFound", "noHistoryDir", "unsupported"]) for (const lang of ["zh", "en", "ru"]) assert.ok(STR[lang][`err.${code}`], `${lang}.err.${code}`);
+});

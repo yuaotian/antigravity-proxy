@@ -32,6 +32,10 @@ const uid = () => process.pid + "." + crypto.randomBytes(8).toString("hex");
 function resolveDataDir(arg, env, home) {
   return [arg, env].find((v) => typeof v === "string" && path.isAbsolute(v) && !v.includes("$" + "{")) || path.join(root(home), "desktop-data");
 }
+/** %LOCALAPPDATA%\Programs（客户端与 IDE 的默认安装位置） */
+const programsDir = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Programs");
+/** 客户端安装目录：优先实际找到的，找不到时用默认位置（提示词优化历史写在它的 logs 下） */
+const clientInstallDir = () => findClientDirs()[0] || path.join(programsDir(), "antigravity");
 
 /** 只接受已证实的 Windows 链：本进程 → 同一安装根的 language_server.exe → Antigravity.exe。 */
 function matchDesktopOwner(rows, parentPid, dirs) {
@@ -207,6 +211,18 @@ function createDesktopSummary(opts = {}) {
     home, request: opts.fetcher, probeProxy, getFollowProxy: () => (opts.getProxy ? opts.getProxy() : null),
     // 用量账本的来源：桌面插件宿主发起的优化记为 client
     source: "client",
+    // 优化历史：写在客户端安装目录的 DLL 日志目录（写不进时退到 %TEMP%\antigravity-proxy-logs，与 DLL 的 Logger 同一规则）；
+    // 「历史优化」页同时读取 IDE 默认安装目录下的历史（存在时）
+    historyDirs: {
+      own: () => [path.join(clientInstallDir(), "logs", "prompt-optimizer"), path.join(os.tmpdir(), "antigravity-proxy-logs", "prompt-optimizer")],
+      peer: () => [path.join(programsDir(), "Antigravity IDE", "logs", "prompt-optimizer")].filter((d) => fs.existsSync(path.dirname(path.dirname(d)))),
+    },
+    // 用资源管理器打开目录（只会是上面登记的历史目录）
+    openPath: (dir) => {
+      const child = require("child_process").spawn(path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [dir], { detached: true, stdio: "ignore", windowsHide: false });
+      child.on("error", () => {});
+      child.unref();
+    },
   });
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";

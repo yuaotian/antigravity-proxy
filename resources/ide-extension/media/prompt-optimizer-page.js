@@ -6,7 +6,10 @@
  *   页面启动时读取后立即删除这两个全局变量。同版本重复注入只更新数据桥，版本变化才替换旧实例。
  * 职责：
  * - 在输入框工具栏的模型按钮旁放一个优化图标：单击按默认模式优化，箭头 / 右键弹出菜单（普通 / 深层 / 设置）；
- * - 设置弹层：模型来源（内置 / 自定义）、模型与思考等级、接口地址 / Key / 协议 / 自适应探测 / 拉取与测试模型、代理与代理测试、默认模式、轮数、动画；
+ * - 设置弹层（「设置」页签）：模型来源（内置 / 自定义）、模型与思考等级、接口地址 / Key / 可搜索的模型下拉 / 协议与自适应探测、测试连接，
+ *   默认模式、轮数、动画与预览；高级折叠里是思考识别、超时、代理与代理测试、优化历史开关与保留天数；
+ * - 「历史优化」页签：按天列出 IDE 与客户端两端的优化记录（单页不超过 50 MB，可加载下一个文件），搜索 / 筛选 / ↑↓ Enter Esc 键盘操作，
+ *   详情里能回看完整流程：每步耗时、关键字、每轮检索命中的代码片段与判断、每次模型调用的完整提示词与回复；
  * - 优化过程：输入框上方的步骤浮条 + 与步骤绑定的进度动画（环形描边 / 分段步进 / 水位填充 / 数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志；
  *   都由同一个进度值驱动：完成部分定格，只有当前段在推进，步骤切换时触发各自的过渡效果）；设置里可随机或预览；
  * - 完成后用编辑器自身的输入事件替换内容（进入 Lexical 撤销栈），5 秒内可点红色“撤销”或按 Ctrl+Z 还原；
@@ -18,7 +21,8 @@
 
   // 版本 1：首个版本
   // 版本 2：新增 5 套进度动画（数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志）、随机与预览；新对话的优化用量归属会话
-  const VERSION = "2";
+  // 版本 3：设置弹层重做（分区 + 状态条 + 可搜索的模型下拉 + 高级折叠），新增「历史优化」页签（按天分页、搜索筛选、流程详情）
+  const VERSION = "3";
   const prev = window.__agpOptimizer;
   const bridgesIn = Array.isArray(window.__AGP_OPT_BRIDGES) ? window.__AGP_OPT_BRIDGES : [];
   const hostIn = window.__AGP_OPT_HOST && typeof window.__AGP_OPT_HOST === "object" ? window.__AGP_OPT_HOST : null;
@@ -71,19 +75,42 @@
       emptyInput: "请先在输入框写下需求", changed: "输入框内容已变化，未替换优化结果", copy: "复制结果", copied: "已复制到剪贴板",
       richWarn: "输入框里有 @ 引用等特殊内容，替换后会变成纯文本", replace: "仍然替换", discard: "放弃",
       writeFail: "无法写入输入框，结果已复制到剪贴板", failed: "优化失败：{msg}", openSettings: "设置",
-      title: "提示词优化设置", source: "模型来源", srcBuiltin: "Antigravity 内置", srcCustom: "自定义接口",
-      model: "模型", level: "思考等级", quota: "剩余额度 {p}%", test: "测试模型", testing: "测试中…", testOk: "可用 · {ms} ms · 回复「{r}」",
-      url: "接口地址", urlPh: "https://api.example.com/v1", key: "API Key", keyPh: "sk-…", keySaved: "已保存 {hint}，留空不修改", clearKey: "清除",
+      title: "提示词优化设置", srcBuiltin: "Antigravity 内置", srcCustom: "自定义接口",
+      model: "模型", level: "思考等级", quota: "剩余额度 {p}%", testing: "测试中…", testOk: "可用 · {ms} ms · 回复「{r}」",
+      url: "接口地址", urlPh: "https://api.example.com/v1", key: "API Key", keyPh: "sk-…", clearKey: "清除",
       protocol: "协议", pAuto: "自适应（探测并选最低延迟）", pChat: "Chat Completions", pAnthropic: "Anthropic Messages", pResponses: "Responses",
-      probe: "探测协议", probing: "探测中…", probeBest: "最佳：{p} · {ms} ms", resolved: "当前使用：{p} · {ms} ms", modelName: "模型名",
-      fetchModels: "拉取模型", fetching: "拉取中…", modelsN: "共 {n} 个模型", thinkingModel: "思考模型", thAuto: "自动识别", thOn: "是", thOff: "否",
+      probe: "探测协议", probing: "探测中…", probeBest: "最佳：{p} · {ms} ms", 
+      fetchModels: "拉取模型", modelsN: "共 {n} 个模型", thinkingModel: "思考模型", thAuto: "自动识别", thOn: "是", thOff: "否",
       timeout: "超时（秒）", proxy: "代理", pxFollow: "跟随代理配置（config.json）", pxCustom: "自定义代理", pxDirect: "直连", pxPh: "socks5://127.0.0.1:7890",
-      pxTest: "测试代理", pxOk: "代理可用 · {ms} ms", optSection: "优化", defMode: "默认模式", rounds: "深层最大轮数", anim: "进度动画",
+      pxOk: "代理可用 · {ms} ms", defMode: "默认模式", rounds: "深层最大轮数", anim: "进度动画",
       aAuto: "自动（普通 = 环形，深层 = 步进）", aRing: "环形进度描边", aSteps: "分段步进条", aFill: "水位填充",
       aRandom: "随机（每次换一套）", aMatrix: "数字雨", aCyber: "霓虹故障", aHud: "全息扫描", aStars: "星图连线", aTerm: "终端日志",
-      preview: "预览", previewTag: "预览 · 不调用模型", previewModel: "演示模型",
+      previewTag: "预览 · 不调用模型", previewModel: "演示模型",
       privacy: "优化时会把输入内容与项目目录结构（深层模式还包括检索到的代码片段）发送给所选模型；内置模型会消耗 Antigravity 额度。每次优化的 Token 消耗会记在本机，并显示在会话概览里。",
       saved: "已保存", close: "关闭", loading: "加载中…", noModels: "没有可用的模型",
+      menuHistory: "优化历史…", tabSettings: "设置", tabHistory: "历史优化", secModel: "模型",
+      secOpt: "优化", stAuto: "自动", stBuiltin: "Antigravity 内置 · {m}", stCustom: "自定义接口 · {m}",
+      stIncomplete: "未配置完整：请填写接口地址、API Key 与模型", keySavedChip: "已保存 {hint}", keyChange: "更换", keySave: "保存",
+      keyCancel: "取消", modelPick: "选择或输入模型", modelSearch: "搜索或直接输入模型名", modelUse: "使用“{m}”",
+      noModelsYet: "还没有模型列表，可直接输入模型名后回车", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "思考模型", thinkingNo: "非思考模型",
+      probeNone: "尚未探测协议：点“测试连接”，或点协议旁的刷新按钮探测", probeAll: "全部 {n} 项", probeHide: "收起", fastest: "最快",
+      testConn: "测试连接", builtinHint: "使用 Antigravity 账号额度，无需 API Key", roundsHint: "深层模式最多检索 {n} 轮", previewTitle: "预览动画（不调用模型、不改输入）",
+      advanced: "高级", advHintCustom: "思考识别 · 超时 · 代理 · 历史", advHintBuiltin: "优化历史", seconds: "秒",
+      pxTestShort: "测试", histRecord: "记录优化历史", histKeep: "保留", daysN: "{n} 天",
+      openDir: "打开历史目录", histNote: "保存在 DLL 日志目录下的 prompt-optimizer 文件夹：每天一组 JSON（YYYYMMDD_NN.json，单个文件最大 50 MB），过期自动删除。", hSearch: "搜索输入内容或模型", fAll: "全部",
+      fDeep: "深层", fNormal: "普通", fFail: "失败", today: "今天",
+      yesterday: "昨天", olderDay: "前一天", newerDay: "后一天", dayOpt: "{d} · {n} 个文件 · {s}",
+      hEmpty: "还没有优化记录", hEmptyOff: "优化历史已关闭，可在“设置 → 高级”里打开", hNoMatch: "没有符合条件的记录", hLoaded: "已加载 {n} 条 · {f}",
+      hLoadNext: "加载下一个文件", kSelect: "选择", kOpen: "查看", kClose: "关闭",
+      back: "返回列表", srcClient: "客户端", rOk: "成功", rCancelled: "已取消",
+      rError: "失败", hCalls: "调用 {n} 次", hTime: "耗时 {t}", hIO: "输入 {i} / 输出 {o}",
+      hRounds: "{r} 轮 · 命中 {n}", hRound: "检索 · 第 {r} 轮", hGenerate: "生成提示词", hFlow: "流程",
+      hTreeGit: "来自 git", hTreeWalk: "遍历目录", hTrunc: "（已截断）", hKw: "关键字：{k}",
+      hPartial: "（部分结果）", hPathHit: "文件路径命中", hJudgeOk: "信息已足够", hJudgeMore: "继续检索：{k}",
+      hFallback: "模型没有给出可用关键字，已改为从输入中提取", hInput: "原始输入", hOutput: "优化结果", hError: "错误详情",
+      hModelCalls: "模型调用（{n} 次）", pKeywords: "提取关键字", pJudge: "判断上下文是否足够", pFinal: "生成优化结果",
+      hSystem: "系统提示词", hPrompt: "用户消息", hReply: "模型回复", copyJson: "复制 JSON",
+      openFile: "打开文件位置",
       "err.noInput": "输入框为空", "err.noProject": "当前对话不在任何项目中，无法优化（请在项目里打开对话）",
       "err.noHub": "找不到本机 Antigravity 语言服务器，请确认客户端或 IDE 正在运行", "err.notConfigured": "模型未配置完整，请在优化设置中填写",
       "err.modelMissing": "所选模型不存在或已下线，请在优化设置中重新选择", "err.modelDisabled": "所选模型当前不可用，请换一个模型",
@@ -92,7 +119,7 @@
       "err.emptyResult": "模型没有返回内容", "err.lsUnsupported": "当前 Antigravity 版本不支持内置模型调用，请改用自定义接口",
       "err.lsError": "内置模型调用失败", "err.disabled": "提示词优化已关闭", "err.inputTooLong": "输入内容过长（超过 32000 字）",
       "err.busy": "已有优化正在进行", "err.badConfig": "设置值不合法", "err.noModel": "请先填写模型名", "err.noProxy": "没有可用的代理配置",
-      "err.noBridge": "插件数据桥未连接（请确认 Antigravity Proxy 插件已启用）", "err.internal": "内部错误", "err.default": "未知错误",
+      "err.noBridge": "插件数据桥未连接（请确认 Antigravity Proxy 插件已启用）", "err.noHistoryDir": "找不到可用的历史目录", "err.unsupported": "当前宿主不支持此操作", "err.internal": "内部错误", "err.default": "未知错误",
     },
     en: {
       iconTitle: "Optimize prompt: {mode} (right-click or arrow to choose)", iconBusy: "Optimizing — click to cancel (Esc)",
@@ -105,19 +132,42 @@
       emptyInput: "Type your request in the input box first", changed: "The input changed meanwhile; the result was not applied", copy: "Copy result", copied: "Copied to clipboard",
       richWarn: "The input contains @ mentions or other rich content; replacing turns it into plain text", replace: "Replace anyway", discard: "Discard",
       writeFail: "Could not write into the input box; the result was copied to the clipboard", failed: "Optimization failed: {msg}", openSettings: "Settings",
-      title: "Prompt optimizer settings", source: "Model source", srcBuiltin: "Antigravity built-in", srcCustom: "Custom API",
-      model: "Model", level: "Thinking level", quota: "{p}% quota left", test: "Test model", testing: "Testing…", testOk: "OK · {ms} ms · replied “{r}”",
-      url: "API base URL", urlPh: "https://api.example.com/v1", key: "API key", keyPh: "sk-…", keySaved: "Saved {hint}; leave empty to keep", clearKey: "Clear",
+      title: "Prompt optimizer settings", srcBuiltin: "Antigravity built-in", srcCustom: "Custom API",
+      model: "Model", level: "Thinking level", quota: "{p}% quota left", testing: "Testing…", testOk: "OK · {ms} ms · replied “{r}”",
+      url: "API base URL", urlPh: "https://api.example.com/v1", key: "API key", keyPh: "sk-…", clearKey: "Clear",
       protocol: "Protocol", pAuto: "Adaptive (probe and pick the fastest)", pChat: "Chat Completions", pAnthropic: "Anthropic Messages", pResponses: "Responses",
-      probe: "Probe", probing: "Probing…", probeBest: "Best: {p} · {ms} ms", resolved: "In use: {p} · {ms} ms", modelName: "Model name",
-      fetchModels: "Fetch models", fetching: "Fetching…", modelsN: "{n} models", thinkingModel: "Thinking model", thAuto: "Auto-detect", thOn: "Yes", thOff: "No",
+      probe: "Probe", probing: "Probing…", probeBest: "Best: {p} · {ms} ms", 
+      fetchModels: "Fetch models", modelsN: "{n} models", thinkingModel: "Thinking model", thAuto: "Auto-detect", thOn: "Yes", thOff: "No",
       timeout: "Timeout (s)", proxy: "Proxy", pxFollow: "Follow proxy config (config.json)", pxCustom: "Custom proxy", pxDirect: "Direct", pxPh: "socks5://127.0.0.1:7890",
-      pxTest: "Test proxy", pxOk: "Proxy OK · {ms} ms", optSection: "Optimization", defMode: "Default mode", rounds: "Max deep rounds", anim: "Progress animation",
+      pxOk: "Proxy OK · {ms} ms", defMode: "Default mode", rounds: "Max deep rounds", anim: "Progress animation",
       aAuto: "Auto (quick = ring, deep = steps)", aRing: "Progress ring", aSteps: "Step bar", aFill: "Fill level",
       aRandom: "Random (a different one each time)", aMatrix: "Digital rain", aCyber: "Neon glitch", aHud: "Hologram scan", aStars: "Constellation", aTerm: "Terminal log",
-      preview: "Preview", previewTag: "Preview · no model call", previewModel: "Demo model",
+      previewTag: "Preview · no model call", previewModel: "Demo model",
       privacy: "Optimizing sends the input text and the project tree (plus matched code snippets in deep mode) to the selected model; built-in models use your Antigravity quota. Token usage of each run is recorded locally and shown in the session overview.",
       saved: "Saved", close: "Close", loading: "Loading…", noModels: "No models available",
+      menuHistory: "Optimization history…", tabSettings: "Settings", tabHistory: "History", secModel: "Model",
+      secOpt: "Optimization", stAuto: "auto", stBuiltin: "Antigravity built-in · {m}", stCustom: "Custom API · {m}",
+      stIncomplete: "Not configured: fill in the API URL, API key and model", keySavedChip: "Saved {hint}", keyChange: "Change", keySave: "Save",
+      keyCancel: "Cancel", modelPick: "Choose or type a model", modelSearch: "Search or type a model name", modelUse: "Use “{m}”",
+      noModelsYet: "No model list yet; type a model name and press Enter", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "thinking model", thinkingNo: "non-thinking",
+      probeNone: "Protocol not probed yet: click “Test connection” or the refresh button next to Protocol", probeAll: "All {n}", probeHide: "Hide", fastest: "fastest",
+      testConn: "Test connection", builtinHint: "Uses your Antigravity quota; no API key needed", roundsHint: "Deep mode searches up to {n} rounds", previewTitle: "Preview the animation (no model call, input untouched)",
+      advanced: "Advanced", advHintCustom: "Thinking · timeout · proxy · history", advHintBuiltin: "History", seconds: "s",
+      pxTestShort: "Test", histRecord: "Record history", histKeep: "Keep", daysN: "{n} days",
+      openDir: "Open history folder", histNote: "Stored in the prompt-optimizer folder under the DLL log directory: one set of JSON files per day (YYYYMMDD_NN.json, up to 50 MB each), deleted automatically when expired.", hSearch: "Search input or model", fAll: "All",
+      fDeep: "Deep", fNormal: "Quick", fFail: "Failed", today: "Today",
+      yesterday: "Yesterday", olderDay: "Previous day", newerDay: "Next day", dayOpt: "{d} · {n} files · {s}",
+      hEmpty: "No optimizations recorded yet", hEmptyOff: "History is turned off; enable it under Settings → Advanced", hNoMatch: "No matching records", hLoaded: "{n} loaded · {f}",
+      hLoadNext: "Load next file", kSelect: "select", kOpen: "open", kClose: "close",
+      back: "Back to list", srcClient: "App", rOk: "Succeeded", rCancelled: "Cancelled",
+      rError: "Failed", hCalls: "{n} calls", hTime: "{t}", hIO: "in {i} / out {o}",
+      hRounds: "{r} rounds · {n} hits", hRound: "Search · round {r}", hGenerate: "Generate prompt", hFlow: "Flow",
+      hTreeGit: "from git", hTreeWalk: "directory walk", hTrunc: "(truncated)", hKw: "Keywords: {k}",
+      hPartial: "(partial)", hPathHit: "Matched by file path", hJudgeOk: "Context is sufficient", hJudgeMore: "Searching more: {k}",
+      hFallback: "The model returned no usable keywords; they were extracted from the input instead", hInput: "Original input", hOutput: "Optimized result", hError: "Error details",
+      hModelCalls: "Model calls ({n})", pKeywords: "Extract keywords", pJudge: "Judge context", pFinal: "Generate result",
+      hSystem: "System prompt", hPrompt: "User message", hReply: "Model reply", copyJson: "Copy JSON",
+      openFile: "Show file location",
       "err.noInput": "The input box is empty", "err.noProject": "This conversation is not in a project, so it cannot be optimized",
       "err.noHub": "Cannot find the local Antigravity language server; make sure the app or IDE is running", "err.notConfigured": "The model is not fully configured; open the optimizer settings",
       "err.modelMissing": "The selected model no longer exists; choose another one in the settings", "err.modelDisabled": "The selected model is currently unavailable",
@@ -126,7 +176,7 @@
       "err.emptyResult": "The model returned nothing", "err.lsUnsupported": "This Antigravity version does not support built-in model calls; use a custom API",
       "err.lsError": "Built-in model call failed", "err.disabled": "The prompt optimizer is turned off", "err.inputTooLong": "The input is too long (over 32000 characters)",
       "err.busy": "Another optimization is running", "err.badConfig": "Invalid setting", "err.noModel": "Enter a model name first", "err.noProxy": "No proxy configured",
-      "err.noBridge": "The plugin bridge is not connected (make sure the Antigravity Proxy plugin is enabled)", "err.internal": "Internal error", "err.default": "Unknown error",
+      "err.noBridge": "The plugin bridge is not connected (make sure the Antigravity Proxy plugin is enabled)", "err.noHistoryDir": "No usable history folder", "err.unsupported": "Not supported by this host", "err.internal": "Internal error", "err.default": "Unknown error",
     },
     ru: {
       iconTitle: "Оптимизировать запрос: {mode} (ПКМ или стрелка — выбор режима)", iconBusy: "Идёт оптимизация — нажмите для отмены (Esc)",
@@ -139,19 +189,42 @@
       emptyInput: "Сначала введите запрос в поле ввода", changed: "Поле ввода изменилось — результат не применён", copy: "Копировать результат", copied: "Скопировано",
       richWarn: "В поле есть @-упоминания или другое форматирование; после замены останется только текст", replace: "Всё равно заменить", discard: "Отказаться",
       writeFail: "Не удалось записать в поле ввода; результат скопирован в буфер обмена", failed: "Ошибка оптимизации: {msg}", openSettings: "Настройки",
-      title: "Настройки оптимизации запросов", source: "Источник модели", srcBuiltin: "Встроенные Antigravity", srcCustom: "Свой API",
-      model: "Модель", level: "Уровень размышления", quota: "Осталось квоты: {p}%", test: "Проверить модель", testing: "Проверка…", testOk: "Работает · {ms} мс · ответ «{r}»",
-      url: "Адрес API", urlPh: "https://api.example.com/v1", key: "API-ключ", keyPh: "sk-…", keySaved: "Сохранён {hint}; оставьте пустым, чтобы не менять", clearKey: "Удалить",
+      title: "Настройки оптимизации запросов", srcBuiltin: "Встроенные Antigravity", srcCustom: "Свой API",
+      model: "Модель", level: "Уровень размышления", quota: "Осталось квоты: {p}%", testing: "Проверка…", testOk: "Работает · {ms} мс · ответ «{r}»",
+      url: "Адрес API", urlPh: "https://api.example.com/v1", key: "API-ключ", keyPh: "sk-…", clearKey: "Удалить",
       protocol: "Протокол", pAuto: "Адаптивный (проверить и выбрать быстрейший)", pChat: "Chat Completions", pAnthropic: "Anthropic Messages", pResponses: "Responses",
-      probe: "Проверить протоколы", probing: "Проверка…", probeBest: "Лучший: {p} · {ms} мс", resolved: "Используется: {p} · {ms} мс", modelName: "Имя модели",
-      fetchModels: "Получить модели", fetching: "Загрузка…", modelsN: "моделей: {n}", thinkingModel: "Модель с размышлением", thAuto: "Автоопределение", thOn: "Да", thOff: "Нет",
+      probe: "Проверить протоколы", probing: "Проверка…", probeBest: "Лучший: {p} · {ms} мс", 
+      fetchModels: "Получить модели", modelsN: "моделей: {n}", thinkingModel: "Модель с размышлением", thAuto: "Автоопределение", thOn: "Да", thOff: "Нет",
       timeout: "Тайм-аут (с)", proxy: "Прокси", pxFollow: "Как в настройках прокси (config.json)", pxCustom: "Свой прокси", pxDirect: "Напрямую", pxPh: "socks5://127.0.0.1:7890",
-      pxTest: "Проверить прокси", pxOk: "Прокси работает · {ms} мс", optSection: "Оптимизация", defMode: "Режим по умолчанию", rounds: "Макс. раундов (глубокий)", anim: "Анимация прогресса",
+      pxOk: "Прокси работает · {ms} мс", defMode: "Режим по умолчанию", rounds: "Макс. раундов (глубокий)", anim: "Анимация прогресса",
       aAuto: "Авто (быстрый = кольцо, глубокий = шаги)", aRing: "Кольцо прогресса", aSteps: "Шкала шагов", aFill: "Заливка",
       aRandom: "Случайная (каждый раз другая)", aMatrix: "Цифровой дождь", aCyber: "Неоновый глитч", aHud: "Голографический скан", aStars: "Созвездие", aTerm: "Журнал терминала",
-      preview: "Просмотр", previewTag: "Просмотр · без вызова модели", previewModel: "Демо-модель",
+      previewTag: "Просмотр · без вызова модели", previewModel: "Демо-модель",
       privacy: "При оптимизации текст запроса и структура проекта (в глубоком режиме — и найденные фрагменты кода) отправляются выбранной модели; встроенные модели расходуют квоту Antigravity. Расход токенов каждого запуска сохраняется локально и показывается в обзоре сессии.",
       saved: "Сохранено", close: "Закрыть", loading: "Загрузка…", noModels: "Нет доступных моделей",
+      menuHistory: "История оптимизаций…", tabSettings: "Настройки", tabHistory: "История", secModel: "Модель",
+      secOpt: "Оптимизация", stAuto: "авто", stBuiltin: "Встроенная Antigravity · {m}", stCustom: "Свой API · {m}",
+      stIncomplete: "Не настроено: укажите адрес API, ключ и модель", keySavedChip: "Сохранён {hint}", keyChange: "Заменить", keySave: "Сохранить",
+      keyCancel: "Отмена", modelPick: "Выберите или введите модель", modelSearch: "Поиск или имя модели", modelUse: "Использовать «{m}»",
+      noModelsYet: "Списка моделей пока нет; введите имя модели и нажмите Enter", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "с размышлением", thinkingNo: "без размышления",
+      probeNone: "Протокол ещё не проверен: нажмите «Проверить связь» или кнопку обновления рядом с протоколом", probeAll: "Все {n}", probeHide: "Скрыть", fastest: "быстрейший",
+      testConn: "Проверить связь", builtinHint: "Расходует квоту Antigravity; API-ключ не нужен", roundsHint: "Глубокий режим: до {n} раундов поиска", previewTitle: "Просмотр анимации (без вызова модели, текст не меняется)",
+      advanced: "Дополнительно", advHintCustom: "Размышление · тайм-аут · прокси · история", advHintBuiltin: "История", seconds: "с",
+      pxTestShort: "Проверить", histRecord: "Вести историю", histKeep: "Хранить", daysN: "{n} дн.",
+      openDir: "Открыть папку истории", histNote: "Хранится в папке prompt-optimizer рядом с журналами DLL: набор JSON-файлов на каждый день (YYYYMMDD_NN.json, до 50 МБ каждый), устаревшие удаляются автоматически.", hSearch: "Поиск по тексту или модели", fAll: "Все",
+      fDeep: "Глубокие", fNormal: "Быстрые", fFail: "Ошибки", today: "Сегодня",
+      yesterday: "Вчера", olderDay: "Предыдущий день", newerDay: "Следующий день", dayOpt: "{d} · файлов: {n} · {s}",
+      hEmpty: "Записей пока нет", hEmptyOff: "История выключена; включите её в «Настройки → Дополнительно»", hNoMatch: "Нет подходящих записей", hLoaded: "Загружено: {n} · {f}",
+      hLoadNext: "Загрузить следующий файл", kSelect: "выбор", kOpen: "открыть", kClose: "закрыть",
+      back: "К списку", srcClient: "Приложение", rOk: "Успешно", rCancelled: "Отменено",
+      rError: "Ошибка", hCalls: "вызовов: {n}", hTime: "{t}", hIO: "вход {i} / выход {o}",
+      hRounds: "раундов: {r} · совпадений: {n}", hRound: "Поиск · раунд {r}", hGenerate: "Генерация запроса", hFlow: "Ход выполнения",
+      hTreeGit: "из git", hTreeWalk: "обход каталогов", hTrunc: "(обрезано)", hKw: "Ключевые слова: {k}",
+      hPartial: "(частично)", hPathHit: "Совпадение по пути файла", hJudgeOk: "Контекста достаточно", hJudgeMore: "Ищем дальше: {k}",
+      hFallback: "Модель не вернула подходящих ключевых слов; они извлечены из текста запроса", hInput: "Исходный текст", hOutput: "Результат", hError: "Подробности ошибки",
+      hModelCalls: "Вызовы модели ({n})", pKeywords: "Ключевые слова", pJudge: "Оценка контекста", pFinal: "Генерация результата",
+      hSystem: "Системный запрос", hPrompt: "Сообщение пользователя", hReply: "Ответ модели", copyJson: "Копировать JSON",
+      openFile: "Показать файл",
       "err.noInput": "Поле ввода пустое", "err.noProject": "Этот диалог не относится к проекту, оптимизация невозможна",
       "err.noHub": "Не найден локальный языковой сервер Antigravity; убедитесь, что приложение или IDE запущены", "err.notConfigured": "Модель настроена не полностью; откройте настройки",
       "err.modelMissing": "Выбранная модель больше недоступна; выберите другую", "err.modelDisabled": "Выбранная модель сейчас недоступна",
@@ -160,7 +233,7 @@
       "err.emptyResult": "Модель ничего не вернула", "err.lsUnsupported": "Эта версия Antigravity не поддерживает вызов встроенных моделей; используйте свой API",
       "err.lsError": "Ошибка вызова встроенной модели", "err.disabled": "Оптимизация запросов выключена", "err.inputTooLong": "Слишком длинный текст (более 32000 символов)",
       "err.busy": "Уже выполняется другая оптимизация", "err.badConfig": "Недопустимое значение настройки", "err.noModel": "Сначала укажите имя модели", "err.noProxy": "Прокси не настроен",
-      "err.noBridge": "Мост плагина не подключён (проверьте, что плагин Antigravity Proxy включён)", "err.internal": "Внутренняя ошибка", "err.default": "Неизвестная ошибка",
+      "err.noBridge": "Мост плагина не подключён (проверьте, что плагин Antigravity Proxy включён)", "err.noHistoryDir": "Папка истории недоступна", "err.unsupported": "Не поддерживается в этом окружении", "err.internal": "Внутренняя ошибка", "err.default": "Неизвестная ошибка",
     },
   };
   const lang = (() => {
@@ -194,6 +267,8 @@
     menu: null,
     /** @type {any} 设置弹层 */
     settings: null,
+    /** @type {HTMLElement | null} 设置里的模型下拉（挂在 body 上，避免被弹层的滚动区裁掉） */
+    dd: null,
     /** @type {HTMLElement | null} 失败 / 提示浮条 */
     note: null,
     noteTimer: 0,
@@ -276,28 +351,141 @@
 .agp-opt-mi .agp-opt-sub{margin-left:auto;color:var(--o-fg3);font-size:11px}
 .agp-opt-mi .agp-opt-ck{width:14px;color:var(--o-accent)}
 .agp-opt-sep{height:1px;margin:4px 6px;background:var(--o-line)}
-.agp-opt-set{width:420px;padding:12px 14px 14px}
-.agp-opt-set h3{margin:0 0 8px;font-size:13px;font-weight:600}
-.agp-opt-set h4{margin:14px 0 6px;font-size:11px;font-weight:600;color:var(--o-fg3);text-transform:uppercase;letter-spacing:.04em}
-.agp-opt-row{display:flex;align-items:center;gap:8px;margin:6px 0}
-.agp-opt-row>label{flex:0 0 92px;color:var(--o-fg2)}
-.agp-opt-row>.agp-opt-grow{flex:1 1 auto;min-width:0}
-.agp-opt-in,.agp-opt-sel{width:100%;height:26px;padding:0 8px;border:1px solid var(--o-line);border-radius:6px;background:var(--o-tile);outline:none}
+.agp-opt-set{display:flex;flex-direction:column;overflow:hidden;padding:0}
+.agp-opt-sh{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:10px 8px 8px 12px}
+.agp-opt-shic{flex:0 0 auto;display:grid;place-items:center;width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--o-accent) 16%,transparent);color:var(--o-accent)}
+.agp-opt-sht{flex:1 1 auto;min-width:0;display:flex;flex-direction:column}
+.agp-opt-sht>b{font-size:13px;font-weight:600}
+.agp-opt-sht .agp-opt-sub{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px;color:var(--o-fg3)}
+.agp-opt-sht .agp-opt-sub>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-sdot{flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:var(--o-ok)}
+.agp-opt-sdot[data-s="off"]{background:var(--o-fg3)}
+.agp-opt-sdot[data-s="err"]{background:var(--o-crit)}
+.agp-opt-ib{appearance:none;flex:0 0 auto;display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--o-fg2);cursor:pointer}
+.agp-opt-ib:hover:not(:disabled){background:var(--o-hover);color:var(--o-fg)}
+.agp-opt-ib:disabled{opacity:.4;cursor:default}
+.agp-opt-ib.agp-opt-ib-sm{width:22px;height:22px}
+.agp-opt-tabs{flex:0 0 auto;display:flex;gap:16px;padding:0 12px;border-bottom:1px solid var(--o-line)}
+.agp-opt-tabs button{appearance:none;border:0;border-bottom:2px solid transparent;background:none;height:32px;padding:0;color:var(--o-fg2);cursor:pointer}
+.agp-opt-tabs button:hover{color:var(--o-fg)}
+.agp-opt-tabs button[aria-selected="true"]{color:var(--o-fg);border-bottom-color:var(--o-accent);font-weight:600}
+.agp-opt-main{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.agp-opt-sb{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--o-track) transparent}
+.agp-opt-pre,.agp-opt-dd ul{scrollbar-width:thin;scrollbar-color:var(--o-track) transparent}
+.agp-opt-pad{padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px}
+.agp-opt-sech{font-weight:600;color:var(--o-fg)}
+.agp-opt-sech.agp-opt-gap{margin-top:6px;padding-top:10px;border-top:1px solid var(--o-line)}
+.agp-opt-row{display:flex;align-items:center;gap:8px;min-height:28px}
+.agp-opt-row>label{flex:0 0 74px;color:var(--o-fg2)}
+.agp-opt-f{flex:1 1 auto;min-width:0;display:flex;gap:6px;align-items:center}
+.agp-opt-f>.agp-opt-in,.agp-opt-f>.agp-opt-sel,.agp-opt-f>.agp-opt-combo{flex:1 1 auto;min-width:0}
+.agp-opt-f>.agp-opt-seg{flex:0 1 auto;min-width:0}
+.agp-opt-f>.agp-opt-sel.agp-opt-narrow{flex:0 0 auto;width:92px}
+.agp-opt-grow{flex:1 1 auto;min-width:0}
+.agp-opt-in,.agp-opt-sel{width:100%;height:28px;padding:0 8px;border:1px solid var(--o-line);border-radius:7px;background:var(--o-tile);outline:none}
 .agp-opt-in:focus,.agp-opt-sel:focus{border-color:var(--o-accent)}
-.agp-opt-seg{display:inline-flex;padding:2px;border-radius:7px;background:var(--o-tile);border:1px solid var(--o-line)}
-.agp-opt-seg button{appearance:none;border:0;border-radius:5px;padding:3px 10px;background:transparent;color:var(--o-fg2);cursor:pointer}
-.agp-opt-seg button[aria-pressed="true"]{background:var(--o-hover);color:var(--o-fg);font-weight:600}
-.agp-opt-act{appearance:none;flex:0 0 auto;height:26px;padding:0 10px;border:1px solid var(--o-line);border-radius:6px;background:var(--o-tile);cursor:pointer;white-space:nowrap}
-.agp-opt-act:hover{background:var(--o-hover)}
+.agp-opt-combo{appearance:none;display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--o-line);border-radius:7px;background:var(--o-tile);cursor:pointer;text-align:left}
+.agp-opt-combo:hover{border-color:color-mix(in srgb,var(--o-accent) 50%,var(--o-line))}
+.agp-opt-combo>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-opt-combo>span[data-empty="1"]{color:var(--o-fg3)}
+.agp-opt-seg{display:inline-flex;max-width:100%;padding:2px;border-radius:7px;background:var(--o-tile);border:1px solid var(--o-line)}
+.agp-opt-seg button{appearance:none;min-width:0;border:0;border-radius:5px;height:22px;padding:0 10px;background:transparent;color:var(--o-fg2);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-seg button:hover{color:var(--o-fg)}
+.agp-opt-seg button[aria-pressed="true"]{background:var(--o-bg);color:var(--o-fg);font-weight:600;box-shadow:0 0 0 1px var(--o-line)}
+.agp-opt-seg.agp-opt-full{display:flex}
+.agp-opt-seg.agp-opt-full button{flex:1 1 0}
+.agp-opt-act{appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border:1px solid var(--o-line);border-radius:7px;background:transparent;cursor:pointer;white-space:nowrap}
+.agp-opt-act:hover:not(:disabled){background:var(--o-hover)}
 .agp-opt-act:disabled{opacity:.55;cursor:default}
-.agp-opt-res{margin:2px 0 4px 100px;font-size:11px;color:var(--o-fg2);word-break:break-word}
+.agp-opt-act.agp-opt-primary{height:24px;padding:0 9px;border-color:transparent;background:var(--o-accent);color:var(--o-bg);font-weight:600}
+.agp-opt-act.agp-opt-primary:hover:not(:disabled){background:color-mix(in srgb,var(--o-accent) 85%,var(--o-fg))}
+.agp-opt-lnk{appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;border:0;padding:0;background:none;color:var(--o-accent);cursor:pointer;white-space:nowrap}
+.agp-opt-lnk:hover{text-decoration:underline}
+.agp-opt-lnk.agp-opt-lnk2{color:var(--o-fg3)}
+.agp-opt-aux{flex:0 1 auto;min-width:0;font-size:11px;color:var(--o-fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-opt-res{margin:-2px 0 0 82px;font-size:11px;color:var(--o-fg2);word-break:break-word}
 .agp-opt-res[data-tone="ok"]{color:var(--o-ok)}
 .agp-opt-res[data-tone="err"]{color:var(--o-crit)}
-.agp-opt-res ul{margin:2px 0 0;padding-left:14px}
-.agp-opt-res li[data-best="1"]{font-weight:600;color:var(--o-ok)}
-.agp-opt-note{margin-top:12px;padding:8px 10px;border-radius:6px;background:var(--o-tile);color:var(--o-fg3);font-size:11px}
-.agp-opt-x{appearance:none;position:absolute;top:8px;right:8px;width:22px;height:22px;border:0;border-radius:5px;background:transparent;color:var(--o-fg3);cursor:pointer}
-.agp-opt-x:hover{background:var(--o-hover);color:var(--o-fg)}
+.agp-opt-strip2{display:flex;align-items:center;gap:8px;min-height:34px;padding:5px 5px 5px 10px;border-radius:8px;background:var(--o-tile);font-size:11px;color:var(--o-fg2)}
+.agp-opt-strip2[data-tone="ok"] .agp-opt-stx{color:var(--o-ok)}
+.agp-opt-strip2[data-tone="err"] .agp-opt-stx{color:var(--o-crit)}
+.agp-opt-stx{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-opt-chip{display:inline-flex;align-items:center;gap:4px;height:20px;max-width:100%;padding:0 7px;border-radius:10px;background:var(--o-tile);color:var(--o-fg2);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-chip[data-k="deep"]{background:color-mix(in srgb,var(--o-accent) 18%,transparent);color:var(--o-accent)}
+.agp-opt-chip[data-k="err"]{background:color-mix(in srgb,var(--o-crit) 16%,transparent);color:var(--o-crit)}
+.agp-opt-stepper{display:inline-flex;align-items:center;flex:0 0 auto;border:1px solid var(--o-line);border-radius:7px;overflow:hidden}
+.agp-opt-stepper button{appearance:none;border:0;width:26px;height:26px;background:var(--o-tile);color:var(--o-fg2);cursor:pointer}
+.agp-opt-stepper button:hover:not(:disabled){background:var(--o-hover);color:var(--o-fg)}
+.agp-opt-stepper button:disabled{opacity:.4;cursor:default}
+.agp-opt-stepper span{min-width:30px;text-align:center;font-variant-numeric:tabular-nums}
+.agp-opt-switch{appearance:none;flex:0 0 auto;position:relative;width:30px;height:16px;padding:0;border:0;border-radius:8px;background:var(--o-track);cursor:pointer}
+.agp-opt-switch::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--o-bg);transition:left .15s}
+.agp-opt-switch[aria-checked="true"]{background:var(--o-accent)}
+.agp-opt-switch[aria-checked="true"]::after{left:16px}
+.agp-opt-fold{appearance:none;display:flex;align-items:center;gap:6px;width:100%;height:32px;margin-top:6px;padding:0;border:0;border-top:1px solid var(--o-line);background:none;color:var(--o-fg2);font-weight:600;cursor:pointer}
+.agp-opt-fold:hover{color:var(--o-fg)}
+.agp-opt-fold .agp-opt-aux{margin-left:auto;font-weight:400}
+.agp-opt-sf{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--o-line);font-size:11px;color:var(--o-fg3)}
+.agp-opt-g2{flex:1 1 0;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-good{color:var(--o-ok)}
+.agp-opt-bad{color:var(--o-crit)}
+.agp-opt-sf .agp-opt-good,.agp-opt-sf .agp-opt-bad{flex:0 1 auto;min-width:0;max-width:60%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-kbd{padding:0 4px;border:1px solid var(--o-line);border-radius:3px;color:var(--o-fg3);font:10px var(--font-mono,ui-monospace,Consolas,monospace)}
+.agp-opt-box{border:1px solid var(--o-line);border-radius:7px;overflow:hidden}
+.agp-opt-boxh{display:flex;align-items:center;gap:6px;min-height:26px;padding:2px 4px 2px 8px;background:var(--o-tile);font-size:11px;color:var(--o-fg2)}
+.agp-opt-pre{margin:0;padding:6px 8px;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-all;font:11px/1.5 var(--font-mono,ui-monospace,"Cascadia Mono",Consolas,monospace);color:var(--o-fg);user-select:text}
+.agp-opt-dd{position:fixed;z-index:2147483002;display:flex;flex-direction:column;background:var(--o-bg);border:1px solid var(--o-line);border-radius:8px;box-shadow:var(--o-shadow);overflow:hidden}
+.agp-opt-dd>.agp-opt-in{flex:0 0 auto;margin:6px;width:calc(100% - 12px)}
+.agp-opt-dd ul{list-style:none;min-height:0;margin:0;padding:0 4px 4px;overflow:auto}
+.agp-opt-dd li{display:block;height:26px;line-height:26px;padding:0 8px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-dd li:hover,.agp-opt-dd li[aria-selected="true"]{background:var(--o-hover)}
+.agp-opt-dd li[data-cur="1"]{color:var(--o-accent);font-weight:600}
+.agp-opt-ddn{padding:10px;color:var(--o-fg3);text-align:center}
+.agp-opt-htb{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:8px 12px 6px}
+.agp-opt-search{position:relative;flex:1 1 auto;min-width:0;display:flex}
+.agp-opt-search>.agp-opt-in{padding-left:26px}
+.agp-opt-search>svg{position:absolute;left:8px;top:7px;color:var(--o-fg3);pointer-events:none}
+.agp-opt-htb .agp-opt-seg{flex:0 0 auto}
+.agp-opt-htb .agp-opt-seg button{padding:0 7px}
+.agp-opt-hday{flex:0 0 auto;display:flex;align-items:center;gap:4px;padding:0 12px 6px}
+.agp-opt-hday>.agp-opt-sel{flex:1 1 auto;min-width:0}
+.agp-opt-hfile{flex:0 0 auto;padding:4px 12px;border-top:1px solid var(--o-line);border-bottom:1px solid var(--o-line);font-size:11px;color:var(--o-fg3);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-hl{list-style:none;margin:0;padding:4px}
+.agp-opt-hi{display:flex;flex-direction:column;gap:2px;padding:7px 8px;border-radius:7px;cursor:pointer}
+.agp-opt-hi:hover{background:var(--o-hover)}
+.agp-opt-hi[aria-selected="true"]{background:color-mix(in srgb,var(--o-accent) 14%,transparent)}
+.agp-opt-hi1{display:flex;align-items:center;gap:6px;min-width:0}
+.agp-opt-ht{flex:0 0 auto;color:var(--o-fg2);font-variant-numeric:tabular-nums}
+.agp-opt-hx{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--o-fg)}
+.agp-opt-hi2{display:flex;gap:10px;padding-left:13px;overflow:hidden;white-space:nowrap;color:var(--o-fg3);font-size:11px;font-variant-numeric:tabular-nums}
+.agp-opt-hi2>span{flex:0 0 auto}
+.agp-opt-hi2>span:nth-child(2){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-st{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:var(--o-ok)}
+.agp-opt-st[data-r="error"]{background:var(--o-crit)}
+.agp-opt-st[data-r="cancelled"]{background:var(--o-fg3)}
+.agp-opt-more{display:flex;justify-content:center;padding:6px 0 10px}
+.agp-opt-empty{padding:28px 16px;text-align:center;color:var(--o-fg3)}
+.agp-opt-dt{display:flex;flex-direction:column;gap:10px;padding:10px 12px 14px}
+.agp-opt-back{align-self:flex-start}
+.agp-opt-dth{overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word;font-size:13px;font-weight:600;color:var(--o-fg)}
+.agp-opt-kv{display:flex;flex-wrap:wrap;gap:6px}
+.agp-opt-tln{display:flex;flex-direction:column}
+.agp-opt-tli{position:relative;display:flex;flex-direction:column;margin-left:6px;padding:0 0 8px 12px;border-left:2px solid var(--o-line)}
+.agp-opt-tli::before{content:"";position:absolute;left:-6px;top:6px;width:10px;height:10px;border-radius:50%;background:var(--o-bg);border:2px solid var(--o-ok)}
+.agp-opt-tli[data-err="1"]::before{border-color:var(--o-crit)}
+.agp-opt-tli:last-child{border-left-color:transparent}
+.agp-opt-tlh{appearance:none;display:flex;align-items:center;gap:6px;width:100%;min-height:22px;padding:0;border:0;background:none;text-align:left;cursor:pointer}
+.agp-opt-tlh:disabled{cursor:default;opacity:1}
+.agp-opt-tlh>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.agp-opt-tlh .agp-opt-aux{margin-left:4px}
+.agp-opt-ms{flex:0 0 auto;margin-left:auto;color:var(--o-fg3);font-size:11px;font-variant-numeric:tabular-nums}
+.agp-opt-ic12{flex:0 0 auto;width:12px}
+.agp-opt-tlc{display:flex;flex-direction:column;gap:6px;margin-top:4px;color:var(--o-fg2);word-break:break-word}
+.agp-opt-hit .agp-opt-boxh{font:11px var(--font-mono,ui-monospace,Consolas,monospace)}
+.agp-opt-hit .agp-opt-boxh .agp-opt-mono{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-opt-hit .agp-opt-chip{font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif)}
+.agp-opt-padx{padding:6px 8px}
+.agp-opt-acts{display:flex;flex-wrap:wrap;gap:8px}
 .agp-opt-ovl{position:fixed;z-index:2147483000;pointer-events:none;--agp-p:0}
 .agp-opt-ring{position:absolute;inset:-2px;border-radius:inherit;padding:2px;
 background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(--o-accent2) calc(var(--agp-p) * 1turn - .02turn),#fff calc(var(--agp-p) * 1turn),var(--o-track) calc(var(--agp-p) * 1turn + .003turn),var(--o-track) 1turn);
@@ -754,7 +942,9 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       item("normal", def === "normal" ? T("isDefault") : ""),
       item("deep", T("deepRounds", { n: rounds })),
       h("div", { class: "agp-opt-sep" }),
-      h("button", { class: "agp-opt-mi", type: "button", role: "menuitem", onclick: () => { closeMenu(); openSettings(pane); } }, h("span", { class: "agp-opt-ck" }), T("menuSettings")));
+      h("button", { class: "agp-opt-mi", type: "button", role: "menuitem", onclick: () => { closeMenu(); openSettings(pane); } }, h("span", { class: "agp-opt-ck" }), T("menuSettings")),
+      // 直接打开「历史优化」页签
+      h("button", { class: "agp-opt-mi", type: "button", role: "menuitem", onclick: () => { closeMenu(); openSettings(pane, "history"); } }, h("span", { class: "agp-opt-ck" }), T("menuHistory")));
     document.body.append(menu);
     placeAbove(menu, pane.slot, 240);
     state.menu = menu;
@@ -763,29 +953,76 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   }
 
   // ============================================================
-  // 设置弹层
+  // 设置与历史弹层（方案 A：输入框上方的弹层，「设置 / 历史优化」两个页签；历史页带搜索、筛选与 ↑↓ / Enter / Esc 键盘操作）
   // ============================================================
+
+  const PANEL_W = 440;
+  const PANEL_H = 600;
+  /** Material Symbols 路径（Apache-2.0），viewBox 0 -960 960 960 */
+  const ICON_CLOSE = "m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z";
+  const ICON_REFRESH = "M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z";
+  const ICON_PLAY = "M320-200v-560l440 280-440 280Z";
+  const ICON_FOLDER = "M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h240l80 80h320q33 0 56.5 23.5T880-640v400q0 33-23.5 56.5T800-160H160Zm0-80h640v-400H447l-80-80H160v480Zm0 0v-480 480Z";
+  const ICON_LEFT = "M560-240 320-480l240-240 56 56-184 184 184 184-56 56Z";
+  const ICON_RIGHT = "M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z";
+  const ICON_COPY = "M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z";
+  const ICON_SEARCH = "M784-120 532-372q-30 24-69 38t-83 14q-109 0-184.5-75.5T120-580q0-109 75.5-184.5T380-840q109 0 184.5 75.5T640-580q0 44-14 83t-38 69l252 252-56 56ZM380-400q75 0 127.5-52.5T560-580q0-75-52.5-127.5T380-760q-75 0-127.5 52.5T200-580q0 75 52.5 127.5T380-400Z";
+
+  const secs = (/** @type {number} */ ms) => `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)}s`;
+  const fmtTok = (/** @type {number} */ v) => { const n = Math.max(0, Number(v) || 0); return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n); };
+  const fmtBytes = (/** @type {number} */ b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+  /** 列表里的时刻 HH:MM（本地时区） @param {string} iso */
+  const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString(lang === "zh" ? "zh-CN" : lang, { hour: "2-digit", minute: "2-digit", hour12: false }); };
+
+  function closeDd() {
+    if (state.dd) { state.dd.remove(); state.dd = null; }
+  }
 
   function closeSettings() {
     if (!state.settings) return;
+    closeDd();
+    clearTimeout(state.settings.savedT);
     state.settings.el.remove();
     if (state.settings.ac) state.settings.ac.abort();
     state.settings = null;
   }
 
-  /** @param {{ footer: Element, slot: HTMLElement }} pane */
-  function openSettings(pane) {
+  const newHist = () => ({ days: /** @type {any[] | null} */ (null), dayIdx: 0, items: /** @type {any[]} */ ([]), files: /** @type {any[]} */ ([]), total: 0, next: /** @type {number | null} */ (null),
+    loading: false, error: "", q: "", filter: "all", sel: -1, detail: /** @type {any} */ (null), detailRef: "", detailLoading: false, open: /** @type {Record<string, boolean>} */ ({}) });
+
+  /** @param {{ footer: Element, slot: HTMLElement }} pane @param {"settings" | "history"} [tab] */
+  function openSettings(pane, tab = "settings") {
     closeSettings();
     const el = h("div", { class: `agp-opt-scope agp-opt-pop agp-opt-set${isLight() ? " agp-opt-light" : ""}`, role: "dialog", "aria-label": T("title") });
-    state.settings = { el, pane, ac: new AbortController(), builtin: null, customModels: null, results: {} };
+    state.settings = { el, pane, tab, ac: new AbortController(), builtin: null, customModels: null, results: {}, busy: "", adv: false, probe: null, probeOpen: false, keyEdit: false, saved: null, savedT: 0, hist: newHist() };
     document.body.append(el);
-    placeAbove(el, pane.slot, 420);
+    placePanel();
     renderSettings();
     void (async () => {
       await loadConfig();
       if (state.settings && state.config && state.config.source === "builtin") await loadBuiltinModels();
       renderSettings();
+      if (state.settings && state.settings.tab === "history") void loadHistDays();
     })();
+  }
+
+  /** 固定高度（切换页签不跳动），不超过输入框上方的可用空间 */
+  function placePanel() {
+    const s = state.settings;
+    if (!s) return;
+    placeAbove(s.el, s.pane.slot, PANEL_W);
+    const max = parseFloat(s.el.style.maxHeight) || PANEL_H;
+    s.el.style.height = `${Math.min(PANEL_H, max)}px`;
+  }
+
+  /** @param {"settings" | "history"} k */
+  function switchTab(k) {
+    const s = state.settings;
+    if (!s || s.tab === k) return;
+    s.tab = k;
+    closeDd();
+    renderSettings();
+    if (k === "history" && !s.hist.days && !s.hist.loading) void loadHistDays();
   }
 
   async function loadBuiltinModels() {
@@ -801,14 +1038,23 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     }
   }
 
-  /** 设置项变更：立即保存，失败时在结果行提示 @param {any} patch @param {string} [resKey] */
-  async function savePatch(patch, resKey) {
+  /** 底栏的轻提示（已保存 / 已复制 / 错误），2.2 秒后消失 @param {"ok" | "err"} tone @param {string} text */
+  function flash(tone, text) {
     const s = state.settings;
+    if (!s) return;
+    s.saved = { tone, text };
+    clearTimeout(s.savedT);
+    s.savedT = window.setTimeout(() => { if (state.settings === s) { s.saved = null; renderSettings(); } }, tone === "err" ? 6000 : 2200);
+  }
+
+  /** 设置项变更：立即保存，结果显示在底栏 @param {any} patch */
+  async function savePatch(patch) {
     try {
       await saveConfig(patch);
-      if (s && resKey) s.results[resKey] = { tone: "ok", text: T("saved") };
+      flash("ok", T("saved"));
     } catch (e) {
-      if (s) s.results[resKey || "save"] = { tone: "err", text: `${errText(/** @type {any} */ (e).code)}${/** @type {any} */ (e).detail ? `（${/** @type {any} */ (e).detail}）` : ""}` };
+      const err = /** @type {any} */ (e);
+      flash("err", `${errText(err.code)}${err.detail ? `（${err.detail}）` : ""}`);
     }
     renderSettings();
   }
@@ -822,46 +1068,228 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     try { s.results[key] = await fn(); } catch (e) {
       const err = /** @type {any} */ (e);
       if (err && err.name === "AbortError") return;
-      s.results[key] = { tone: "err", text: `${errText(err.code)}${err.detail ? `：${err.detail}` : ""}` };
+      s.results[key] = { tone: "err", text: `${errText(err.code)}${err.detail ? `：${String(err.detail).slice(0, 160)}` : ""}` };
     } finally {
       if (state.settings === s) { s.busy = ""; renderSettings(); }
     }
   }
 
   const protoName = (p) => ({ chat: T("pChat"), anthropic: T("pAnthropic"), responses: T("pResponses"), builtin: T("srcBuiltin") }[p] || p);
+  /** 根地址只显示路径部分（/v1），主机名在接口地址里已经有了 @param {string} root */
+  const rootTail = (root) => String(root || "").replace(/^https?:\/\/[^/]+/, "") || "/";
+
+  /** 标题下的状态：当前实际使用的模型、协议与延迟 */
+  function statusOf() {
+    const c = state.config;
+    const s = state.settings;
+    if (!c) return { tone: "off", text: T("loading") };
+    const bad = s && s.results.strip && s.results.strip.tone === "err";
+    if (c.source === "builtin") {
+      let m = c.builtin.modelId || T("stAuto");
+      for (const g of (s && s.builtin) || []) for (const l of g.levels) if (l.modelId === c.builtin.modelId) m = l.configLabel || `${g.name} (${l.label})`;
+      return { tone: bad ? "err" : "ok", text: T("stBuiltin", { m }) };
+    }
+    const cu = c.custom;
+    if (!cu.url || !cu.model || !cu.hasKey) return { tone: "off", text: T("stIncomplete") };
+    const r = cu.resolved;
+    return { tone: bad ? "err" : "ok", text: `${T("stCustom", { m: cu.model })}${r ? ` · ${protoName(r.protocol)} ${secs(r.latencyMs)}` : ""}` };
+  }
+
+  /** 状态条里的两个动作：测试连接 / 重新探测协议（结果都显示在状态条） @param {"test" | "probe"} kind */
+  async function runStrip(kind) {
+    const s = state.settings;
+    if (!s || s.busy) return;
+    s.busy = kind;
+    renderSettings();
+    try {
+      if (kind === "probe") {
+        const j = await api("/v1/optimizer/probe", {}, s.ac.signal);
+        s.probe = j;
+        s.probeOpen = !j.best;
+        await loadConfig();
+        s.results.strip = j.best ? { tone: "ok", text: T("probeBest", { p: protoName(j.best.protocol), ms: j.best.latencyMs }) } : { tone: "err", text: errText("network") };
+      } else {
+        const j = await api("/v1/optimizer/test", { hubPort: hubPort(), composerModelLabel: modelLabelOf(s.pane.footer) }, s.ac.signal);
+        await loadConfig();
+        s.results.strip = { tone: "ok", text: `${T("testOk", { ms: j.latencyMs, r: j.reply })} · ${j.model}` };
+      }
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err && err.name === "AbortError") return;
+      s.results.strip = { tone: "err", text: `${errText(err.code)}${err.detail ? `：${String(err.detail).slice(0, 160)}` : ""}` };
+    } finally {
+      if (state.settings === s) { s.busy = ""; renderSettings(); }
+    }
+  }
+
+  async function fetchModels() {
+    const s = state.settings;
+    if (!s) return;
+    try {
+      const j = await api("/v1/optimizer/models", { source: "custom" }, s.ac.signal);
+      s.customModels = j.models || [];
+      s.results.fetch = { tone: "ok", text: T("modelsN", { n: s.customModels.length }) };
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err && err.name === "AbortError") return;
+      s.results.fetch = { tone: "err", text: errText(err.code) };
+    }
+    renderSettings();
+  }
+
+  /**
+   * 模型下拉：可搜索的列表 + 直接输入模型名（回车使用）；↑↓ 选择，Esc 关闭。还没拉取过列表时打开即自动拉取。
+   * @param {HTMLElement} anchor
+   */
+  function openModelDd(anchor) {
+    const s = state.settings;
+    if (!s || !state.config) return;
+    if (state.dd) { closeDd(); return; }
+    const cur = state.config.custom.model;
+    const input = /** @type {HTMLInputElement} */ (h("input", { class: "agp-opt-in", placeholder: T("modelSearch"), spellcheck: "false", autocomplete: "off" }));
+    const ul = h("ul", { role: "listbox" });
+    const dd = h("div", { class: `agp-opt-scope agp-opt-dd${isLight() ? " agp-opt-light" : ""}` }, input, ul);
+    let active = -1;
+    const pick = (/** @type {string} */ v) => { closeDd(); if (v && v !== cur) void savePatch({ custom: { model: v } }); };
+    const fill = () => {
+      const q = input.value.trim().toLowerCase();
+      const list = (s.customModels || []).filter((m) => !q || m.toLowerCase().includes(q)).slice(0, 300);
+      ul.replaceChildren(...list.map((m, i) => h("li", { role: "option", "aria-selected": i === active ? "true" : "false", "data-cur": m === cur ? "1" : "0", onclick: () => pick(m), text: m })));
+      const typed = input.value.trim();
+      if (typed && !list.some((m) => m.toLowerCase() === typed.toLowerCase())) ul.append(h("li", { role: "option", onclick: () => pick(typed), text: T("modelUse", { m: typed }) }));
+      if (!ul.children.length) ul.append(h("div", { class: "agp-opt-ddn", text: s.customModels ? T("noModels") : T("noModelsYet") }));
+    };
+    input.addEventListener("input", () => { active = -1; fill(); });
+    input.addEventListener("keydown", (e) => {
+      const items = Array.from(ul.querySelectorAll("li"));
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        active = Math.max(0, Math.min(items.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+        items.forEach((li, i) => li.setAttribute("aria-selected", i === active ? "true" : "false"));
+        if (items[active]) items[active].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (active >= 0 && items[active]) items[active].click();
+        else if (input.value.trim()) pick(input.value.trim());
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDd();
+        anchor.focus();
+      }
+    });
+    fill();
+    document.body.append(dd);
+    const r = anchor.getBoundingClientRect();
+    dd.style.left = `${Math.max(8, Math.min(r.left, innerWidth - Math.max(240, r.width) - 8))}px`;
+    dd.style.width = `${Math.max(240, r.width)}px`;
+    // 优先向下展开；下方空间不足时向上
+    const below = innerHeight - r.bottom - 8;
+    if (below >= 180) { dd.style.top = `${r.bottom + 4}px`; dd.style.maxHeight = `${Math.min(280, below)}px`; }
+    else { dd.style.bottom = `${innerHeight - r.top + 4}px`; dd.style.maxHeight = `${Math.min(280, r.top - 8)}px`; }
+    state.dd = dd;
+    input.focus();
+    if (!s.customModels && state.config.custom.url) void fetchModels().then(() => { if (state.dd === dd) fill(); });
+  }
 
   function renderSettings() {
     const s = state.settings;
     if (!s) return;
     const cfg = state.config;
     const el = s.el;
-    // 重绘会重建所有控件：记住正在编辑的输入框（含尚未提交的文字），重绘后放回去
+    // 重绘会重建所有控件：记住焦点、未提交的文字、光标与滚动位置，重绘后放回去
     const active = /** @type {any} */ (document.activeElement && el.contains(document.activeElement) ? document.activeElement : null);
     const focusedId = active ? active.id : "";
     const pendingValue = active && active.tagName === "INPUT" ? active.value : null;
-    el.replaceChildren();
-    // 追加时跳过空值：Element.append(null) 会插入文字 “null”（真机实测）
-    const add = (/** @type {any[]} */ ...nodes) => el.append(...nodes.filter((n) => n !== null && n !== undefined && n !== false));
-    add(h("button", { class: "agp-opt-x", type: "button", title: T("close"), "aria-label": T("close"), onclick: closeSettings }, "✕"), h("h3", { text: T("title") }));
-    if (!cfg) { add(h("div", { class: "agp-opt-res", text: T("loading") })); return; }
-    const res = (key) => {
-      const r = s.results[key];
-      return r ? h("div", { class: "agp-opt-res", "data-tone": r.tone }, r.text) : null;
-    };
-    const row = (label, ...ctrl) => h("div", { class: "agp-opt-row" }, h("label", { text: label }), ...ctrl);
-    const select = (id, value, options, onchange) => h("select", { id, class: "agp-opt-sel agp-opt-grow", onchange: (e) => onchange(e.target.value) },
-      ...options.map(([v, t]) => { const o = h("option", { value: v, text: t }); if (v === value) o.setAttribute("selected", ""); return o; }));
-    const btn = (key, text, busyText, fn) => h("button", { class: "agp-opt-act", type: "button", disabled: Boolean(s.busy), onclick: () => void action(key, fn) }, s.busy === key ? busyText : text);
-
-    // 模型来源
-    const seg = h("div", { class: "agp-opt-seg", role: "group" },
-      ...[["builtin", T("srcBuiltin")], ["custom", T("srcCustom")]].map(([v, t]) => h("button", {
-        type: "button", "aria-pressed": cfg.source === v ? "true" : "false",
-        onclick: async () => { if (cfg.source === v) return; await savePatch({ source: v }); if (v === "builtin" && !s.builtin) { await loadBuiltinModels(); renderSettings(); } },
+    const caret = active && active.tagName === "INPUT" && typeof active.selectionStart === "number" ? active.selectionStart : null;
+    const oldScroll = el.querySelector(".agp-opt-sb");
+    const scrollTop = oldScroll ? oldScroll.scrollTop : 0;
+    const scrollKey = el.dataset.view || "";
+    const st = statusOf();
+    const head = h("header", { class: "agp-opt-sh" },
+      h("span", { class: "agp-opt-shic", "aria-hidden": "true" }, svgIcon(ICON_SPARK, 16)),
+      h("div", { class: "agp-opt-sht" }, h("b", { text: T("title") }), h("span", { class: "agp-opt-sub", title: st.text }, h("i", { class: "agp-opt-sdot", "data-s": st.tone }), h("span", { text: st.text }))),
+      h("button", { class: "agp-opt-ib", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: closeSettings }, svgIcon(ICON_CLOSE, 16)));
+    const tabs = h("nav", { class: "agp-opt-tabs", role: "tablist" },
+      ...[["settings", T("tabSettings")], ["history", T("tabHistory")]].map(([k, t]) => h("button", {
+        type: "button", role: "tab", id: `agp-opt-tab-${k}`, "aria-selected": s.tab === k ? "true" : "false", onclick: () => switchTab(/** @type {any} */ (k)),
       }, t)));
-    add(row(T("source"), seg));
+    const view = !cfg ? { body: h("div", { class: "agp-opt-sb" }, h("div", { class: "agp-opt-empty", text: T("loading") })), foot: null, key: "loading" }
+      : s.tab === "history" ? historyView(s) : settingsView(s, cfg);
+    el.dataset.view = view.key;
+    el.replaceChildren(...[head, tabs, h("div", { class: "agp-opt-main" }, view.body), view.foot].filter(Boolean));
+    // 同一视图重绘时保持滚动位置
+    const sb = /** @type {HTMLElement | null} */ (el.querySelector(".agp-opt-sb"));
+    if (sb && scrollKey === view.key) sb.scrollTop = scrollTop;
+    // 模型下拉按按钮位置固定定位：用户滚动弹层后按钮移走了，收起下拉（恢复滚动位置触发的那次不算）
+    if (sb) { const top0 = sb.scrollTop; sb.addEventListener("scroll", () => { if (state.dd && Math.abs(sb.scrollTop - top0) > 2) closeDd(); }, { passive: true }); }
+    if (focusedId) {
+      const again = /** @type {any} */ (el.querySelector(`#${focusedId}`));
+      if (again) {
+        if (pendingValue !== null && again.tagName === "INPUT") again.value = pendingValue;
+        again.focus({ preventScroll: true });
+        if (caret !== null && again.setSelectionRange && again.type !== "number") { try { again.setSelectionRange(caret, caret); } catch { /* ignore */ } }
+      }
+    }
+  }
 
-    if (cfg.source === "builtin") {
+  // ---------- 设置页 ----------
+
+  /** @param {any} s @param {any} cfg */
+  function settingsView(s, cfg) {
+    const nodes = [];
+    // 追加时跳过空值：Element.append(null) 会插入文字 “null”（真机实测）
+    const add = (/** @type {any[]} */ ...n) => nodes.push(...n.filter((x) => x !== null && x !== undefined && x !== false));
+    const row = (/** @type {string} */ label, /** @type {any[]} */ ...ctrl) => h("div", { class: "agp-opt-row" }, h("label", { text: label }), h("div", { class: "agp-opt-f" }, ...ctrl));
+    const select = (id, value, options, onchange) => h("select", { id, class: "agp-opt-sel", onchange: (e) => onchange(e.target.value) },
+      ...options.map(([v, t]) => { const o = h("option", { value: v, text: t }); if (String(v) === String(value)) o.setAttribute("selected", ""); return o; }));
+    const seg = (/** @type {[string, string][]} */ items, /** @type {string} */ cur, /** @type {(v: string) => void} */ onpick, full) => h("div", { class: `agp-opt-seg${full ? " agp-opt-full" : ""}`, role: "group" },
+      ...items.map(([v, t]) => h("button", { type: "button", "aria-pressed": cur === v ? "true" : "false", onclick: () => { if (cur !== v) onpick(v); } }, t)));
+    const ib = (icon, title, onclick, disabled) => h("button", { class: "agp-opt-ib", type: "button", title, "aria-label": title, disabled: Boolean(disabled), onclick }, svgIcon(icon, 16));
+    const input = (id, value, ph, onchange, type, extra) => h("input", { id, class: "agp-opt-in", type: type || "text", value, placeholder: ph, spellcheck: "false", autocomplete: "off", onchange: (e) => onchange(e.target.value), ...(extra || {}) });
+    const res = (key) => (s.results[key] ? h("div", { class: "agp-opt-res", "data-tone": s.results[key].tone }, s.results[key].text) : null);
+    const custom = cfg.source === "custom";
+
+    // —— 模型 ——
+    add(h("div", { class: "agp-opt-sech", text: T("secModel") }));
+    add(seg([["builtin", T("srcBuiltin")], ["custom", T("srcCustom")]], cfg.source, async (v) => {
+      // 换来源后旧的测试 / 探测结果不再适用，状态条回到新来源的说明
+      s.results.strip = null;
+      s.probe = null;
+      s.probeOpen = false;
+      await savePatch({ source: v });
+      if (v === "builtin" && !s.builtin) { await loadBuiltinModels(); renderSettings(); }
+    }, true));
+    let stripText;
+    let stripTone = "";
+    const sr = s.results.strip;
+    if (custom) {
+      const cu = cfg.custom;
+      const commitKey = () => {
+        const k = /** @type {HTMLInputElement | null} */ (s.el.querySelector("#agp-opt-key"));
+        const v = k ? k.value.trim() : "";
+        if (v) { s.keyEdit = false; void savePatch({ custom: { apiKey: v } }); }
+      };
+      add(row(T("url"), input("agp-opt-url", cu.url, T("urlPh"), (v) => void savePatch({ custom: { url: v } }))));
+      add(cu.hasKey && !s.keyEdit
+        ? row(T("key"), h("span", { class: "agp-opt-chip", text: T("keySavedChip", { hint: cu.keyHint }) }),
+          h("button", { class: "agp-opt-lnk", type: "button", onclick: () => { s.keyEdit = true; renderSettings(); /** @type {any} */ (s.el.querySelector("#agp-opt-key"))?.focus(); } }, T("keyChange")),
+          h("button", { class: "agp-opt-lnk agp-opt-lnk2", type: "button", onclick: () => void savePatch({ custom: { apiKey: "" } }) }, T("clearKey")))
+        : row(T("key"),
+          // Key 只在回车或点“保存”时提交（不在失焦时自动保存，避免误存半截密钥）
+          h("input", { id: "agp-opt-key", class: "agp-opt-in", type: "password", placeholder: T("keyPh"), spellcheck: "false", autocomplete: "off", onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); commitKey(); } } }),
+          h("button", { class: "agp-opt-act", type: "button", onclick: commitKey }, T("keySave")),
+          cu.hasKey ? h("button", { class: "agp-opt-lnk agp-opt-lnk2", type: "button", onclick: () => { s.keyEdit = false; renderSettings(); } }, T("keyCancel")) : null));
+      add(row(T("model"),
+        h("button", { id: "agp-opt-model", class: "agp-opt-combo", type: "button", "aria-haspopup": "listbox", onclick: (e) => openModelDd(/** @type {HTMLElement} */ (e.currentTarget)) },
+          h("span", { text: cu.model || T("modelPick"), "data-empty": cu.model ? "0" : "1" }), svgIcon(ICON_CHEV, 14)),
+        ib(ICON_REFRESH, T("fetchModels"), () => void fetchModels(), !cu.url)), res("fetch"));
+      add(row(T("protocol"),
+        select("agp-opt-proto", cu.protocol, [["auto", T("pAuto")], ["chat", T("pChat")], ["anthropic", T("pAnthropic")], ["responses", T("pResponses")]], (v) => void savePatch({ custom: { protocol: v } })),
+        ib(ICON_REFRESH, T("probe"), () => void runStrip("probe"), Boolean(s.busy) || !cu.url || !cu.model)));
+      const rv = cu.resolved;
+      stripText = rv ? T("resolved2", { p: protoName(rv.protocol), root: rootTail(rv.root), s: secs(rv.latencyMs), th: rv.thinking ? T("thinkingYes") : T("thinkingNo") }) : T("probeNone");
+    } else {
       const groups = s.builtin;
       if (!groups) add(h("div", { class: "agp-opt-res", text: T("loading") }));
       else if (!groups.length) add(res("models") || h("div", { class: "agp-opt-res", text: T("noModels") }));
@@ -878,75 +1306,302 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
           if (nl) void savePatch({ builtin: { modelId: nl.modelId } });
         })));
         if (g.levels.length > 1 || g.levels[0].id) {
-          add(row(T("level"), select("agp-opt-bl", lv ? lv.modelId : "", g.levels.map((l) => [l.modelId, `${l.label || l.id}${l.disabled ? " ✕" : ""}`]), (v) => void savePatch({ builtin: { modelId: v } }))));
+          add(row(T("level"), seg(g.levels.map((l) => [l.modelId, `${l.label || l.id}${l.disabled ? " ✕" : ""}`]), lv ? lv.modelId : "", (v) => void savePatch({ builtin: { modelId: v } })),
+            lv && typeof lv.remaining === "number" ? h("span", { class: "agp-opt-aux", text: T("quota", { p: Math.round(lv.remaining * 100) }) }) : null));
         }
-        if (lv && typeof lv.remaining === "number") add(h("div", { class: "agp-opt-res", text: T("quota", { p: Math.round(lv.remaining * 100) }) }));
       }
-    } else {
-      const c = cfg.custom;
-      const input = (id, value, ph, onchange, type) => h("input", { id, class: "agp-opt-in agp-opt-grow", type: type || "text", value, placeholder: ph, spellcheck: "false", autocomplete: "off", onchange: (e) => onchange(e.target.value) });
-      add(row(T("url"), input("agp-opt-url", c.url, T("urlPh"), (v) => void savePatch({ custom: { url: v } }, "url"))), res("url"));
-      add(row(T("key"),
-        input("agp-opt-key", "", c.hasKey ? T("keySaved", { hint: c.keyHint }) : T("keyPh"), (v) => { if (v.trim()) void savePatch({ custom: { apiKey: v } }, "key"); }, "password"),
-        c.hasKey ? h("button", { class: "agp-opt-act", type: "button", onclick: () => void savePatch({ custom: { apiKey: "" } }, "key") }, T("clearKey")) : null), res("key"));
-      add(row(T("protocol"), select("agp-opt-proto", c.protocol, [["auto", T("pAuto")], ["chat", T("pChat")], ["anthropic", T("pAnthropic")], ["responses", T("pResponses")]], (v) => void savePatch({ custom: { protocol: v } })),
-        btn("probe", T("probe"), T("probing"), async () => {
-          const j = await api("/v1/optimizer/probe", {}, s.ac.signal);
-          await loadConfig();
-          const list = h("ul", null, ...j.results.map((r) => h("li", { "data-best": j.best && r.protocol === j.best.protocol && r.root === j.best.root ? "1" : "0" },
-            `${r.ok ? "✓" : "✗"} ${protoName(r.protocol)} · ${r.root.replace(/^https?:\/\/[^/]+/, "") || "/"} · ${r.ok ? `${r.latencyMs} ms` : `${errText(r.code)}${r.detail ? ` (${r.detail.slice(0, 80)})` : ""}`}`)));
-          return { tone: j.best ? "ok" : "err", text: h("div", null, j.best ? T("probeBest", { p: protoName(j.best.protocol), ms: j.best.latencyMs }) : errText("network"), list) };
-        })));
-      add(res("probe") || (c.resolved ? h("div", { class: "agp-opt-res", text: T("resolved", { p: protoName(c.resolved.protocol), ms: c.resolved.latencyMs }) }) : null));
-      const dl = h("datalist", { id: "agp-opt-models" }, ...(s.customModels || []).map((m) => h("option", { value: m })));
-      const modelIn = input("agp-opt-model", c.model, "gpt-4o-mini / claude-sonnet-…", (v) => void savePatch({ custom: { model: v } }, "fetch"));
-      modelIn.setAttribute("list", "agp-opt-models");
-      add(row(T("modelName"), modelIn, dl, btn("fetch", T("fetchModels"), T("fetching"), async () => {
-        const j = await api("/v1/optimizer/models", { source: "custom" }, s.ac.signal);
-        s.customModels = j.models || [];
-        return { tone: "ok", text: T("modelsN", { n: s.customModels.length }) };
-      })), res("fetch"));
-      add(row(T("thinkingModel"), select("agp-opt-th", c.thinking, [["auto", T("thAuto")], ["on", T("thOn")], ["off", T("thOff")]], (v) => void savePatch({ custom: { thinking: v } }))));
-      add(row(T("timeout"), input("agp-opt-to", String(c.timeoutSec), "120", (v) => { const n = Number(v); if (Number.isInteger(n)) void savePatch({ custom: { timeoutSec: n } }, "save"); }, "number")));
-
-      // 代理（只对自定义接口生效；内置模型由语言服务器自己联网）
-      add(h("h4", { text: T("proxy") }));
-      add(row(T("proxy"), select("agp-opt-px", cfg.proxy.mode, [["follow", T("pxFollow")], ["custom", T("pxCustom")], ["direct", T("pxDirect")]], (v) => void savePatch({ proxy: { mode: v } }))));
-      if (cfg.proxy.mode === "custom") {
-        add(row("", input("agp-opt-pxurl", cfg.proxy.url, T("pxPh"), (v) => void savePatch({ proxy: { url: v } }, "pxurl"))), res("pxurl"));
-      }
-      if (cfg.proxy.mode !== "direct") {
-        add(row("", btn("pxtest", T("pxTest"), T("testing"), async () => {
-          const j = await api("/v1/optimizer/proxy-test", {}, s.ac.signal);
-          if (j.code === "noProxy") return { tone: "err", text: errText("noProxy") };
-          return { tone: j.ok ? "ok" : "err", text: j.ok ? `${T("pxOk", { ms: j.latencyMs })}${j.target ? ` → ${j.target}` : ""}` : String(j.message || errText("network")) };
-        })), res("pxtest"));
-      }
+      stripText = T("builtinHint");
+    }
+    if (s.busy === "test" || s.busy === "probe") stripText = T(s.busy === "test" ? "testing" : "probing");
+    else if (sr) { stripText = sr.text; stripTone = sr.tone; }
+    add(h("div", { class: "agp-opt-strip2", "data-tone": stripTone },
+      h("span", { class: "agp-opt-stx", title: typeof stripText === "string" ? stripText : "", text: stripText }),
+      custom && s.probe ? h("button", { class: "agp-opt-lnk", type: "button", onclick: () => { s.probeOpen = !s.probeOpen; renderSettings(); } }, s.probeOpen ? T("probeHide") : T("probeAll", { n: s.probe.results.length })) : null,
+      h("button", { class: "agp-opt-act agp-opt-primary", type: "button", disabled: Boolean(s.busy), onclick: () => void runStrip("test") }, T("testConn"))));
+    if (custom && s.probe && s.probeOpen) {
+      add(h("div", { class: "agp-opt-box" }, h("pre", { class: "agp-opt-pre", text: s.probe.results.map((r) => {
+        const best = s.probe.best && r.protocol === s.probe.best.protocol && r.root === s.probe.best.root;
+        return `${r.ok ? "✓" : "✗"} ${protoName(r.protocol).padEnd(18)} ${rootTail(r.root).padEnd(5)} ${r.ok ? secs(r.latencyMs) : `${errText(r.code)}${r.detail ? ` ${r.detail.slice(0, 60)}` : ""}`}${best ? `  ← ${T("fastest")}` : ""}`;
+      }).join("\n") })));
     }
 
-    add(row("", btn("test", T("test"), T("testing"), async () => {
-      const j = await api("/v1/optimizer/test", { hubPort: hubPort(), composerModelLabel: modelLabelOf(s.pane.footer) }, s.ac.signal);
-      await loadConfig();
-      return { tone: "ok", text: `${T("testOk", { ms: j.latencyMs, r: j.reply })} · ${j.model}${j.thinking ? " · 💭" : ""}` };
-    })), res("test"));
-
-    // 优化行为
-    add(h("h4", { text: T("optSection") }));
-    add(row(T("defMode"), select("agp-opt-dm", cfg.defaultMode, [["normal", T("modeNormal")], ["deep", T("modeDeep")]], (v) => void savePatch({ defaultMode: v }))));
-    const rounds = h("input", { id: "agp-opt-rounds", class: "agp-opt-in agp-opt-grow", type: "number", min: "1", max: "10", value: String(cfg.deepMaxRounds),
-      onchange: (e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 10) void savePatch({ deepMaxRounds: n }, "save"); } });
-    add(row(T("rounds"), rounds));
+    // —— 优化 ——
+    add(h("div", { class: "agp-opt-sech agp-opt-gap", text: T("secOpt") }));
+    add(row(T("defMode"), seg([["normal", T("modeNormal")], ["deep", T("modeDeep")]], cfg.defaultMode, (v) => void savePatch({ defaultMode: v }))));
+    const rounds = cfg.deepMaxRounds;
+    add(row(T("rounds"),
+      h("span", { class: "agp-opt-stepper" },
+        h("button", { type: "button", "aria-label": "−", disabled: rounds <= 1, onclick: () => void savePatch({ deepMaxRounds: rounds - 1 }) }, "−"),
+        h("span", { text: String(rounds) }),
+        h("button", { type: "button", "aria-label": "+", disabled: rounds >= 10, onclick: () => void savePatch({ deepMaxRounds: rounds + 1 }) }, "+")),
+      h("span", { class: "agp-opt-aux", text: T("roundsHint", { n: rounds }) })));
     // 动画：自动 / 随机 / 8 套具体风格；“预览”按当前选择在输入框上模拟一遍深层流程（不调用模型、不改输入）
     const animOpts = [["auto", T("aAuto")], ["random", T("aRandom")], ["ring", T("aRing")], ["steps", T("aSteps")], ["fill", T("aFill")],
       ["matrix", T("aMatrix")], ["cyber", T("aCyber")], ["hud", T("aHud")], ["stars", T("aStars")], ["term", T("aTerm")]];
     add(row(T("anim"), select("agp-opt-anim", cfg.animation, animOpts, (v) => void savePatch({ animation: v })),
-      h("button", { class: "agp-opt-act", type: "button", disabled: Boolean(state.run), onclick: () => void previewAnim(s.pane, cfg.animation) }, T("preview"))));
-    add(res("save"));
-    add(h("div", { class: "agp-opt-note", text: T("privacy") }));
-    if (focusedId) {
-      const again = /** @type {any} */ (el.querySelector(`#${focusedId}`));
-      if (again) { if (pendingValue !== null && again.tagName === "INPUT") again.value = pendingValue; again.focus(); }
+      ib(ICON_PLAY, T("previewTitle"), () => void previewAnim(s.pane, cfg.animation), Boolean(state.run))));
+
+    // —— 高级（默认折叠）：思考识别、超时、代理只对自定义接口有意义；优化历史两种来源都有 ——
+    add(h("button", { class: "agp-opt-fold", type: "button", "aria-expanded": s.adv ? "true" : "false", onclick: () => { s.adv = !s.adv; renderSettings(); } },
+      svgIcon(s.adv ? ICON_CHEV : ICON_RIGHT, 14), T("advanced"), h("span", { class: "agp-opt-aux", text: T(custom ? "advHintCustom" : "advHintBuiltin") })));
+    if (s.adv) {
+      if (custom) {
+        const cu = cfg.custom;
+        add(row(T("thinkingModel"), seg([["auto", T("thAuto")], ["on", T("thOn")], ["off", T("thOff")]], cu.thinking, (v) => void savePatch({ custom: { thinking: v } }))));
+        add(row(T("timeout"), input("agp-opt-to", String(cu.timeoutSec), "120", (v) => { const n = Number(v); if (Number.isInteger(n)) void savePatch({ custom: { timeoutSec: n } }); }, "number", { style: { width: "84px", flex: "0 0 auto" }, min: "10", max: "600" }),
+          h("span", { class: "agp-opt-aux", text: T("seconds") })));
+        add(row(T("proxy"), select("agp-opt-px", cfg.proxy.mode, [["follow", T("pxFollow")], ["custom", T("pxCustom")], ["direct", T("pxDirect")]], (v) => void savePatch({ proxy: { mode: v } })),
+          cfg.proxy.mode !== "direct" ? h("button", { class: "agp-opt-act", type: "button", disabled: Boolean(s.busy), onclick: () => void action("pxtest", async () => {
+            const j = await api("/v1/optimizer/proxy-test", {}, s.ac.signal);
+            if (j.code === "noProxy") return { tone: "err", text: errText("noProxy") };
+            return { tone: j.ok ? "ok" : "err", text: j.ok ? `${T("pxOk", { ms: j.latencyMs })}${j.target ? ` → ${j.target}` : ""}` : String(j.message || errText("network")) };
+          }) }, s.busy === "pxtest" ? T("testing") : T("pxTestShort")) : null));
+        if (cfg.proxy.mode === "custom") add(row("", input("agp-opt-pxurl", cfg.proxy.url, T("pxPh"), (v) => void savePatch({ proxy: { url: v } }))));
+        add(res("pxtest"));
+      }
+      const hi = cfg.history || { enabled: true, keepDays: 7 };
+      add(row(T("histRecord"),
+        h("button", { class: "agp-opt-switch", type: "button", role: "switch", "aria-checked": hi.enabled ? "true" : "false", "aria-label": T("histRecord"), onclick: () => void savePatch({ history: { enabled: !hi.enabled } }) }),
+        h("span", { class: "agp-opt-aux", text: T("histKeep") }),
+        // 保留天数只需窄下拉，不撑满整行（否则把“保留”挤成省略号）
+        Object.assign(select("agp-opt-keep", hi.keepDays, [1, 3, 7, 14, 30].map((d) => [d, T("daysN", { n: d })]), (v) => void savePatch({ history: { keepDays: Number(v) } })), { className: "agp-opt-sel agp-opt-narrow" }),
+        h("span", { class: "agp-opt-grow" }),
+        ib(ICON_FOLDER, T("openDir"), () => void openHistDir(""))));
+      add(h("div", { class: "agp-opt-res", text: T("histNote") }));
     }
+    const body = h("div", { class: "agp-opt-sb" }, h("div", { class: "agp-opt-pad" }, ...nodes));
+    return { body, foot: footer(h("span", { class: "agp-opt-g2", title: T("privacy"), text: `ⓘ ${T("privacy")}` })), key: "settings" };
+  }
+
+  /** 底栏：左侧说明 / 提示，右侧轻提示（已保存、已复制、错误） @param {Node} left */
+  function footer(left) {
+    const s = state.settings;
+    const sv = s && s.saved;
+    return h("footer", { class: "agp-opt-sf" }, left,
+      sv ? h("span", { class: sv.tone === "err" ? "agp-opt-bad" : "agp-opt-good", title: sv.text, text: sv.tone === "err" ? sv.text : `✓ ${sv.text}` }) : null);
+  }
+
+  // ---------- 历史页 ----------
+
+  async function loadHistDays() {
+    const s = state.settings;
+    if (!s) return;
+    const H = s.hist;
+    H.loading = true;
+    H.error = "";
+    renderSettings();
+    try {
+      const j = await api("/v1/optimizer/history/days", undefined, s.ac.signal);
+      H.days = Array.isArray(j.days) ? j.days : [];
+      H.dayIdx = 0;
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err && err.name === "AbortError") return;
+      H.days = [];
+      H.error = errText(err.code);
+    }
+    H.loading = false;
+    if (state.settings === s && H.days && H.days.length) await loadHistPage(false);
+    else renderSettings();
+  }
+
+  /** 读某天的一页（宿主按 50 MB 预算合并文件）；more = 追加下一页 @param {boolean} more */
+  async function loadHistPage(more) {
+    const s = state.settings;
+    if (!s) return;
+    const H = s.hist;
+    const day = H.days && H.days[H.dayIdx];
+    if (!day || (more && H.next === null)) return;
+    H.loading = true;
+    renderSettings();
+    try {
+      const j = await api(`/v1/optimizer/history/page?date=${day.date}&cursor=${more ? H.next : 0}`, undefined, s.ac.signal);
+      const items = (more ? [...H.items, ...j.items] : j.items || []).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+      Object.assign(H, { items, files: more ? [...H.files, ...(j.files || [])] : j.files || [], next: j.next, total: j.total, error: "" });
+      if (!more) H.sel = -1;
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err && err.name === "AbortError") return;
+      H.error = errText(err.code);
+    }
+    H.loading = false;
+    renderSettings();
+  }
+
+  /** 当前筛选后的列表（搜索输入原文与模型名；筛选普通 / 深层 / 失败） @param {any} H */
+  function histFiltered(H) {
+    const q = H.q.trim().toLowerCase();
+    return H.items.filter((r) => (H.filter === "all" || (H.filter === "fail" ? r.result !== "ok" : r.mode === H.filter))
+      && (!q || `${r.input} ${r.model}`.toLowerCase().includes(q)));
+  }
+
+  /** @param {number} idx */
+  async function openHistItem(idx) {
+    const s = state.settings;
+    if (!s) return;
+    const H = s.hist;
+    const it = histFiltered(H)[idx];
+    if (!it) return;
+    Object.assign(H, { sel: idx, detail: null, detailRef: it.ref, detailLoading: true, open: {} });
+    renderSettings();
+    try {
+      const j = await api(`/v1/optimizer/history/item?ref=${encodeURIComponent(it.ref)}&id=${encodeURIComponent(it.id)}`, undefined, s.ac.signal);
+      H.detail = j.item;
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      if (err && err.name === "AbortError") return;
+      H.detail = null;
+      flash("err", errText(err.code));
+    }
+    H.detailLoading = false;
+    renderSettings();
+  }
+
+  function closeHistItem() {
+    const s = state.settings;
+    if (!s) return;
+    Object.assign(s.hist, { detail: null, detailLoading: false, detailRef: "" });
+    renderSettings();
+  }
+
+  /** 在资源管理器里打开历史目录（指定记录时打开它所在的目录） @param {string} ref */
+  async function openHistDir(ref) {
+    try {
+      await api("/v1/optimizer/history/open", { ref });
+    } catch (e) {
+      flash("err", errText(/** @type {any} */ (e).code));
+      renderSettings();
+    }
+  }
+
+  /** 日期显示：今天 / 昨天 / MM-DD @param {string} d YYYYMMDD */
+  function dayLabel(d) {
+    const key = (/** @type {Date} */ x) => `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, "0")}${String(x.getDate()).padStart(2, "0")}`;
+    const now = new Date();
+    const y = new Date(now.getTime() - 86400000);
+    return d === key(now) ? T("today") : d === key(y) ? T("yesterday") : `${d.slice(4, 6)}-${d.slice(6)}`;
+  }
+  const srcName = (/** @type {string} */ src) => (src === "client" ? T("srcClient") : src === "ide" ? "IDE" : "—");
+  const resultName = (/** @type {string} */ r) => T(r === "ok" ? "rOk" : r === "cancelled" ? "rCancelled" : "rError");
+
+  /** @param {any} s */
+  function historyView(s) {
+    const H = s.hist;
+    if (H.detail || H.detailLoading) {
+      return { body: h("div", { class: "agp-opt-sb" }, H.detail ? detailView(H) : h("div", { class: "agp-opt-empty", text: T("loading") })),
+        foot: footer(h("span", { class: "agp-opt-g2" }, h("span", { class: "agp-opt-kbd", text: "Esc" }), ` ${T("back")}`)), key: `detail:${H.detailRef}` };
+    }
+    const seg = h("div", { class: "agp-opt-seg", role: "group" }, ...[["all", T("fAll")], ["deep", T("fDeep")], ["normal", T("fNormal")], ["fail", T("fFail")]].map(([v, t]) =>
+      h("button", { type: "button", "aria-pressed": H.filter === v ? "true" : "false", onclick: () => { H.filter = v; H.sel = -1; renderSettings(); } }, t)));
+    const search = h("div", { class: "agp-opt-search" }, svgIcon(ICON_SEARCH, 14),
+      h("input", { id: "agp-opt-hq", class: "agp-opt-in", placeholder: T("hSearch"), value: H.q, spellcheck: "false", autocomplete: "off", // 输入法组字期间不重绘（重建输入框会打断中文输入），组字结束再按最终文字筛选
+      oninput: (e) => { if (e.isComposing) return; H.q = e.target.value; H.sel = -1; renderSettings(); },
+      oncompositionend: (e) => { H.q = e.target.value; H.sel = -1; renderSettings(); } }));
+    const tb = h("div", { class: "agp-opt-htb" }, search, seg);
+    const days = H.days || [];
+    const ib = (icon, title, onclick, disabled) => h("button", { class: "agp-opt-ib", type: "button", title, "aria-label": title, disabled: Boolean(disabled), onclick }, svgIcon(icon, 16));
+    const pickDay = (/** @type {number} */ i) => { if (i < 0 || i >= days.length || i === H.dayIdx) return; H.dayIdx = i; H.items = []; H.files = []; H.next = null; void loadHistPage(false); };
+    const dayRow = days.length ? h("div", { class: "agp-opt-hday" },
+      ib(ICON_LEFT, T("olderDay"), () => pickDay(H.dayIdx + 1), H.dayIdx >= days.length - 1),
+      h("select", { id: "agp-opt-day", class: "agp-opt-sel", onchange: (e) => pickDay(Number(e.target.value)) },
+        ...days.map((d, i) => { const o = h("option", { value: String(i), text: T("dayOpt", { d: dayLabel(d.date), n: d.files.length, s: fmtBytes(d.bytes) }) }); if (i === H.dayIdx) o.setAttribute("selected", ""); return o; })),
+      ib(ICON_RIGHT, T("newerDay"), () => pickDay(H.dayIdx - 1), H.dayIdx <= 0),
+      ib(ICON_FOLDER, T("openDir"), () => void openHistDir(H.files[0] ? H.files[0].ref : ""))) : null;
+    const fileNames = H.files.map((f) => `${srcName(f.source)} ${String(f.ref).split(":")[1]}`).join(" · ");
+    const list = histFiltered(H);
+    let content;
+    if (!H.days || (H.loading && !H.items.length)) content = h("div", { class: "agp-opt-empty", text: T("loading") });
+    else if (H.error && !H.items.length) content = h("div", { class: "agp-opt-empty", text: H.error });
+    else if (!days.length) content = h("div", { class: "agp-opt-empty" }, state.config && state.config.history && !state.config.history.enabled ? T("hEmptyOff") : T("hEmpty"));
+    else if (!list.length) content = h("div", { class: "agp-opt-empty", text: T("hNoMatch") });
+    else {
+      content = h("ul", { class: "agp-opt-hl", role: "listbox", "aria-label": T("tabHistory") }, ...list.map((r, i) => h("li", {
+        class: "agp-opt-hi", role: "option", id: `agp-opt-hi-${i}`, "aria-selected": H.sel === i ? "true" : "false", onclick: () => void openHistItem(i),
+      },
+        h("div", { class: "agp-opt-hi1" }, h("i", { class: "agp-opt-st", "data-r": r.result, title: resultName(r.result) }), h("span", { class: "agp-opt-ht", text: clock(r.at) }),
+          h("span", { class: "agp-opt-hx", text: r.input.replace(/\s+/g, " ") }), h("span", { class: "agp-opt-chip", "data-k": r.mode, text: T(r.mode === "deep" ? "fDeep" : "fNormal") })),
+        h("div", { class: "agp-opt-hi2" }, h("span", { text: srcName(r.source) }), h("span", { text: r.model || "—" }),
+          h("span", { text: `${r.usage.estimated ? "≈" : ""}${fmtTok(r.usage.input + r.usage.output + r.usage.cache)} tok` }), h("span", { text: secs(r.ms) }),
+          r.mode === "deep" ? h("span", { text: T("hRounds", { r: r.rounds, n: r.hits }) }) : null))));
+    }
+    const more = H.next !== null && H.files.length ? h("div", { class: "agp-opt-more" },
+      h("button", { class: "agp-opt-act", type: "button", disabled: H.loading, onclick: () => void loadHistPage(true) }, H.loading ? T("loading") : T("hLoadNext"))) : null;
+    const body = [tb, dayRow, fileNames ? h("div", { class: "agp-opt-hfile", title: fileNames, text: T("hLoaded", { n: H.items.length, f: fileNames }) }) : null,
+      h("div", { class: "agp-opt-sb" }, content, more)].filter(Boolean);
+    return { body, foot: footer(h("span", { class: "agp-opt-g2" }, h("span", { class: "agp-opt-kbd", text: "↑↓" }), ` ${T("kSelect")} · `, h("span", { class: "agp-opt-kbd", text: "Enter" }), ` ${T("kOpen")} · `, h("span", { class: "agp-opt-kbd", text: "Esc" }), ` ${T("kClose")}`)), key: "history" };
+  }
+
+  /** 详情：概要、流程时间线（含每轮检索命中与判断）、输入 / 结果、每次模型调用（完整提示词与回复） @param {any} H */
+  function detailView(H) {
+    const r = H.detail;
+    const u = r.usage || { calls: 0, input: 0, output: 0, cache: 0 };
+    const ap = u.estimated ? "≈" : "";
+    const box = (/** @type {string} */ title, /** @type {string} */ text, /** @type {string} */ key) => h("div", { class: "agp-opt-box" },
+      h("div", { class: "agp-opt-boxh" }, h("span", { text: title }), h("span", { class: "agp-opt-grow" }),
+        h("button", { class: "agp-opt-ib agp-opt-ib-sm", type: "button", title: T("copy"), "aria-label": T("copy"), onclick: async () => { await copyText(text); flash("ok", T("copied")); renderSettings(); } }, svgIcon(ICON_COPY, 14))),
+      h("pre", { class: "agp-opt-pre", "data-k": key, text: text || "—" }));
+    const toggle = (/** @type {string} */ k, /** @type {boolean} */ def) => (k in H.open ? H.open[k] : def);
+    const firstSearch = r.steps.findIndex((x) => x.step === "search");
+    const stepName = (/** @type {any} */ st) => (st.step === "search" ? T("hRound", { r: st.round }) : st.step === "thinking" ? T("hGenerate") : T(`step.${st.step}`));
+    const stepBody = (/** @type {any} */ st) => {
+      const i = st.info || {};
+      const out = [];
+      if (st.step === "project") out.push(h("div", { class: "agp-opt-mono", text: i.root || (r.project && r.project.root) || "" }));
+      if (st.step === "connect") out.push(h("div", { text: [i.model, i.protocol ? protoName(i.protocol) : "", i.thinking ? T("thinkingYes") : ""].filter(Boolean).join(" · ") }));
+      if (st.step === "tree") out.push(h("div", { text: `${T("infoFiles", { n: i.files || 0 })} · ${i.source === "git" ? T("hTreeGit") : T("hTreeWalk")}${i.truncated ? ` ${T("hTrunc")}` : ""}` }));
+      if (st.step === "keywords") {
+        out.push(h("div", { class: "agp-opt-kv" }, ...(i.keywords || []).map((k) => h("span", { class: "agp-opt-chip", text: k }))));
+        if (i.fallback) out.push(h("div", { class: "agp-opt-aux", text: T("hFallback") }));
+      }
+      if (st.step === "search") {
+        out.push(h("div", { class: "agp-opt-aux", text: `${T("hKw", { k: (i.keywords || []).join("、") })} · ${T("infoHits", { n: i.count || 0 })}${i.partial ? ` ${T("hPartial")}` : ""}` }));
+        for (const hit of Array.isArray(i.hits) ? i.hits : []) {
+          out.push(h("div", { class: "agp-opt-box agp-opt-hit" },
+            h("div", { class: "agp-opt-boxh" }, h("span", { class: "agp-opt-mono", text: hit.line ? `${hit.file}:${hit.line}` : hit.file }), h("span", { class: "agp-opt-grow" }), h("span", { class: "agp-opt-chip", text: hit.keyword })),
+            hit.snippet ? h("pre", { class: "agp-opt-pre", text: hit.snippet }) : h("div", { class: "agp-opt-aux agp-opt-padx", text: T("hPathHit") })));
+        }
+        if (i.judge) out.push(h("div", { class: i.judge.sufficient ? "agp-opt-good" : "agp-opt-aux", text: i.judge.sufficient ? `${T("hJudgeOk")}${i.judge.understanding ? `：${i.judge.understanding}` : ""}` : `${T("hJudgeMore", { k: (i.judge.keywords || []).join("、") || "—" })}${i.judge.understanding ? `（${i.judge.understanding}）` : ""}` }));
+      }
+      return out;
+    };
+    const lastErr = r.result !== "ok" ? r.steps.length - 1 : -1;
+    const timeline = h("div", { class: "agp-opt-tln" }, ...r.steps.map((st, k) => {
+      // 没有可展开内容的步骤（如生成）只显示标题行
+      const kids = stepBody(st);
+      const open = kids.length > 0 && toggle(`s${k}`, k === firstSearch);
+      return h("div", { class: "agp-opt-tli", "data-err": k === lastErr ? "1" : "0" },
+        h("button", { class: "agp-opt-tlh", type: "button", disabled: !kids.length, "aria-expanded": open ? "true" : "false", onclick: () => { H.open[`s${k}`] = !open; renderSettings(); } },
+          kids.length ? svgIcon(open ? ICON_CHEV : ICON_RIGHT, 12) : h("span", { class: "agp-opt-ic12" }), h("b", { text: stepName(st) }), h("span", { class: "agp-opt-ms", text: secs(st.ms) })),
+        open ? h("div", { class: "agp-opt-tlc" }, ...kids) : null);
+    }));
+    const purpose = (/** @type {string} */ p) => T(p === "keywords" ? "pKeywords" : p === "judge" ? "pJudge" : "pFinal");
+    const calls = (Array.isArray(r.calls) ? r.calls : []).map((c, k) => {
+      const open = toggle(`c${k}`, false);
+      const cu = c.usage || null;
+      return h("div", { class: "agp-opt-tli", "data-err": c.error ? "1" : "0" },
+        h("button", { class: "agp-opt-tlh", type: "button", "aria-expanded": open ? "true" : "false", onclick: () => { H.open[`c${k}`] = !open; renderSettings(); } },
+          svgIcon(open ? ICON_CHEV : ICON_RIGHT, 12), h("b", { text: `${k + 1}. ${purpose(c.purpose)}` }),
+          h("span", { class: "agp-opt-aux", text: cu ? T("hIO", { i: fmtTok(cu.input + (cu.cache || 0)), o: fmtTok(cu.output) }) : "" }),
+          h("span", { class: "agp-opt-ms", text: c.error ? `${errText(c.error)} · ${secs(c.ms)}` : secs(c.ms) })),
+        open ? h("div", { class: "agp-opt-tlc" }, box(T("hSystem"), c.system || "", "sys"), box(T("hPrompt"), c.prompt || "", "prompt"), box(T("hReply"), c.response || "", "reply")) : null);
+    });
+    const chips = (/** @type {any[]} */ list) => h("div", { class: "agp-opt-kv" }, ...list.filter(Boolean).map(([t, k]) => h("span", { class: "agp-opt-chip", "data-k": k || "", text: t })));
+    return h("div", { class: "agp-opt-dt" },
+      h("button", { class: "agp-opt-lnk agp-opt-back", type: "button", onclick: closeHistItem }, svgIcon(ICON_LEFT, 14), T("back")),
+      h("div", { class: "agp-opt-dth", text: String(r.input || "").split("\n")[0].slice(0, 160) }),
+      chips([[T(r.mode === "deep" ? "fDeep" : "fNormal"), r.mode], [srcName(r.source)], [new Date(r.at).toLocaleString(lang === "zh" ? "zh-CN" : lang, { hour12: false })], [r.model || "—"],
+        r.protocol ? [protoName(r.protocol)] : null, [r.result === "ok" ? resultName(r.result) : `${resultName(r.result)}${r.code ? ` · ${errText(r.code)}` : ""}`, r.result === "ok" ? "" : "err"]]),
+      chips([[`Token ${ap}${fmtTok(u.input + u.output + u.cache)}`], [T("hIO", { i: fmtTok(u.input + u.cache), o: fmtTok(u.output) })], [T("hCalls", { n: u.calls })], [T("hTime", { t: secs(r.ms) })],
+        r.mode === "deep" ? [T("hRounds", { r: r.rounds, n: r.hits })] : null]),
+      h("div", { class: "agp-opt-sech", text: T("hFlow") }), timeline,
+      box(T("hInput"), r.input || "", "input"),
+      r.output ? box(T("hOutput"), r.output, "output") : null,
+      r.result === "error" && r.detail ? box(T("hError"), `${r.code}\n${r.detail}`, "error") : null,
+      calls.length ? h("div", { class: "agp-opt-sech", text: T("hModelCalls", { n: calls.length }) }) : null,
+      calls.length ? h("div", { class: "agp-opt-tln" }, ...calls) : null,
+      h("div", { class: "agp-opt-acts" },
+        h("button", { class: "agp-opt-act", type: "button", onclick: async () => { await copyText(JSON.stringify(r, null, 2)); flash("ok", T("copied")); renderSettings(); } }, svgIcon(ICON_COPY, 14), T("copyJson")),
+        h("button", { class: "agp-opt-act", type: "button", onclick: () => void openHistDir(H.detailRef) }, svgIcon(ICON_FOLDER, 14), T("openFile"))));
   }
 
   // ============================================================
@@ -1790,11 +2445,28 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 
   /** @param {KeyboardEvent} e */
   function onKeyDown(e) {
+    // 模型下拉打开时：Esc 只收起下拉（这里在捕获阶段，先于下拉输入框自己的处理），其余按键交给下拉
+    if (state.dd) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeDd();
+        /** @type {HTMLElement | null} */ (state.settings && state.settings.el.querySelector("#agp-opt-model"))?.focus();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       if (state.run) { e.preventDefault(); e.stopPropagation(); cancelRun(); return; }
       if (state.menu) { closeMenu(); return; }
-      if (state.settings) { closeSettings(); return; }
+      if (state.settings) {
+        // 历史详情里 Esc 先回到列表，再按一次关闭弹层
+        const H = state.settings.hist;
+        if (state.settings.tab === "history" && (H.detail || H.detailLoading)) { e.preventDefault(); e.stopPropagation(); closeHistItem(); return; }
+        closeSettings();
+        return;
+      }
     }
+    if (state.settings && state.settings.tab === "history" && histKey(e)) return;
     // 撤销窗口内用户自己按了 Ctrl+Z：编辑器会自行撤销，这里只收起倒计时
     if (state.undo && (e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && e.target instanceof Node && state.undo.ed.editor.contains(e.target)) {
       const u = state.undo;
@@ -1802,16 +2474,50 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     }
   }
 
+  /**
+   * 历史列表的键盘操作：↑↓ 移动选中（只改选中态，不重绘）、Enter 打开详情。
+   * 焦点在下拉框或其它输入框里时不接管（让它们保留自己的方向键）；焦点在按钮上时 Enter 仍是点按钮。
+   * @param {KeyboardEvent} e
+   */
+  function histKey(e) {
+    const s = state.settings;
+    const t = /** @type {any} */ (e.target);
+    if (!(t instanceof Element) || !s.el.contains(t) || t.tagName === "SELECT" || (t.tagName === "INPUT" && t.id !== "agp-opt-hq")) return false;
+    const H = s.hist;
+    if (H.detail || H.detailLoading) return false;
+    const n = histFiltered(H).length;
+    if (!n) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      H.sel = Math.max(0, Math.min(n - 1, H.sel + (e.key === "ArrowDown" ? 1 : -1)));
+      s.el.querySelectorAll(".agp-opt-hi").forEach((li, i) => li.setAttribute("aria-selected", i === H.sel ? "true" : "false"));
+      s.el.querySelector(`#agp-opt-hi-${H.sel}`)?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if (e.key === "Enter" && H.sel >= 0 && H.sel < n && t.tagName !== "BUTTON") {
+      e.preventDefault();
+      e.stopPropagation();
+      void openHistItem(H.sel);
+      return true;
+    }
+    return false;
+  }
+
   /** @param {PointerEvent} e */
   function onPointerDown(e) {
     const t = e.target instanceof Node ? e.target : null;
     if (state.menu && t && !state.menu.contains(t) && !(t instanceof Element && t.closest(".agp-opt-slot"))) closeMenu();
-    if (state.settings && t && !state.settings.el.contains(t) && !(t instanceof Element && t.closest(".agp-opt-slot"))) closeSettings();
+    // 点在模型下拉里不算点外面；点下拉外面（但不是下拉按钮本身，按钮自己会切换）收起下拉
+    const inDd = Boolean(state.dd && t && state.dd.contains(t));
+    if (state.dd && t && !inDd && !(t instanceof Element && t.closest(".agp-opt-combo"))) closeDd();
+    if (state.settings && t && !inDd && !state.settings.el.contains(t) && !(t instanceof Element && t.closest(".agp-opt-slot"))) closeSettings();
   }
 
   function onResize() {
     if (state.menu) closeMenu();
-    if (state.settings) placeAbove(state.settings.el, state.settings.pane.slot, 420);
+    closeDd();
+    if (state.settings) placePanel();
     if (state.run) positionOverlay(state.run);
   }
 
