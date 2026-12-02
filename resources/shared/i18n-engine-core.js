@@ -12,8 +12,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  /** 超过该长度的文本一律不翻译（界面标签都很短，长文本多为对话或文档正文） */
-  const MAX_TEXT_LEN = 200;
+  /**
+   * 超过该长度的文本一律不翻译（界面标签都很短，长文本多为对话或文档正文）。
+   * 放宽到 300：IDE 设置页里有两句 205 / 261 字符的整句说明（Token 用量、快捷键方案），200 会让它们保持英文；
+   * 匹配仍是词典精确匹配，只有与词典键完全一致的文本才会被改，放宽不会误改聊天正文。
+   */
+  const MAX_TEXT_LEN = 300;
 
   /** 折叠空白并去除首尾空白 */
   function normalize(s) {

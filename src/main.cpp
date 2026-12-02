@@ -11,9 +11,13 @@
 #include <string>
 #include "core/Config.hpp"
 #include "core/DllIdentity.hpp"
+#include "core/LoadStatus.hpp"
 #include "core/Logger.hpp"
 #include "hooks/ProcessName.hpp"
+#include "ide/ConversationSummaryPatch.hpp"
+#include "ide/ClientHookPatch.hpp"
 #include "ide/IdeExtensionPrompt.hpp"
+#include "ide/PatchFileUtil.hpp"
 #include "update/UpdateChecker.hpp"
 
 // 前向声明
@@ -142,25 +146,38 @@ namespace {
         return result;
     }
 
-    static std::string GetLoadNotifyMarkerPath(const std::string& logDir) {
-        if (logDir.empty()) return "";
-        return logDir + "\\load-notify-success.marker";
+    // ANSI（CP_ACP）路径转宽字符：Logger 的日志目录来自 ANSI API，中文系统上不是合法 UTF-8，不能按 UTF-8 转换
+    static std::wstring AnsiToWide(const std::string& s) {
+        if (s.empty()) return L"";
+        const int len = MultiByteToWideChar(CP_ACP, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+        if (len <= 0) return L"";
+        std::wstring out(static_cast<size_t>(len), L'\0');
+        MultiByteToWideChar(CP_ACP, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len);
+        return out;
     }
 
-    static bool HasShownSuccessForCurrentBuild(const std::string& markerPath, const std::string& identity) {
-        if (markerPath.empty()) return false;
-        std::ifstream f(markerPath);
-        if (!f.is_open()) return false;
-        std::string saved;
-        std::getline(f, saved);
-        return saved == identity;
-    }
-
-    static void MarkSuccessForCurrentBuild(const std::string& markerPath, const std::string& identity) {
-        if (markerPath.empty()) return;
-        std::ofstream f(markerPath, std::ios::out | std::ios::trunc);
-        if (f.is_open()) {
-            f << identity << "\n";
+    // 把加载结果写进日志目录的 load-status.json，由 IDE 插件读取后用内置通知提示（取代 Windows 原生弹窗，MessageBoxW 会阻塞到用户点按钮）。
+    // 成功状态按 DLL 版本去重：同一版本已记录成功时不重写，避免每个被注入的进程都改一次文件；失败状态每次都写（带新时间戳）。
+    // 全程只做小文件读写，失败只记日志，不影响加载。
+    static void WriteLoadStatusFile(bool success) {
+        const std::string logDir = Core::Logger::GetLogDirectoryPath();
+        if (logDir.empty()) return;
+        const std::wstring path = AnsiToWide(logDir) + L"\\" + AnsiToWide(Core::LoadStatusFileName());
+        const std::string identity = Core::GetDllIdentity();
+        if (success) {
+            bool ok = false;
+            const std::string existing = PatchFile::ReadAll(path, 16u * 1024, &ok);
+            if (ok && Core::IsSameSuccessStatus(existing, identity)) return;
+        }
+        FILETIME ft{};
+        GetSystemTimeAsFileTime(&ft);
+        ULARGE_INTEGER u{};
+        u.LowPart = ft.dwLowDateTime;
+        u.HighPart = ft.dwHighDateTime;
+        const int64_t ms = static_cast<int64_t>((u.QuadPart - 116444736000000000ULL) / 10000ULL);
+        const std::string body = Core::BuildLoadStatusJson(identity, success, GetCurrentProcessId(), GetCurrentProcessBaseName(), ms);
+        if (!PatchFile::WriteAtomic(path, body)) {
+            Core::Logger::Warn("加载状态文件写入失败（目录可能只读），IDE 插件不会显示加载提示");
         }
     }
 
@@ -214,11 +231,10 @@ namespace {
         const auto& config = Core::Config::Instance();
         if (config.uiLoadNotify == "none") return;
 
-        const std::string logDir = Core::Logger::GetLogDirectoryPath();
-        const std::string markerPath = GetLoadNotifyMarkerPath(logDir);
-        const std::string identity = Core::GetDllIdentity();
-        const bool onceMode = config.uiLoadNotify == "once";
-        if (success && onceMode && HasShownSuccessForCurrentBuild(markerPath, identity)) {
+        // 默认（once）不再弹出 Windows 原生窗口：加载结果写进日志目录的 load-status.json，由 IDE 插件用内置通知提示；
+        // 仅显式设置 ui.load_notify=messagebox 时才保留原生弹窗（每次加载都弹）。
+        if (config.uiLoadNotify != "messagebox") {
+            WriteLoadStatusFile(success);
             return;
         }
 
@@ -228,7 +244,7 @@ namespace {
         if (success) {
             payload->message =
                 L"Antigravity-Proxy 已加载成功，配置读取成功，API Hook 安装流程已执行。\n\n"
-                L"后续同一版本成功加载不会继续弹窗；更新到新版 DLL 后会再次提示一次。\n\n"
+                L"当前为 ui.load_notify=messagebox 模式，每次加载都会弹窗；改回 once 后由 IDE 内置通知提示。\n\n"
                 L"是否打开日志目录，查看加载与代理排障信息？";
         } else {
             payload->message =
@@ -240,9 +256,6 @@ namespace {
         HANDLE hThread = CreateThread(NULL, 0, LoadNotifyThreadProc, payload, 0, NULL);
         if (hThread) {
             CloseHandle(hThread);
-            if (success && onceMode) {
-                MarkSuccessForCurrentBuild(markerPath, identity);
-            }
         } else {
             delete payload;
             Core::Logger::Warn("加载提示线程启动失败, err=" + std::to_string(GetLastError()));
@@ -296,6 +309,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
             : "当前进程 " + processName + " 使用 NetworkService 旁路模式：仅安装进程创建 Hook");
         Hooks::Install(enableNetworkHooks);
         MaybeShowLoadNotifyAsync(true);
+        // IDE 主进程：会话摘要位需要在 Electron 读取 package.json 之前改好入口，因此在 DllMain 内同步执行（仅小文件读写）
+        ConversationSummary::ApplyAtStartup();
+        // 桌面客户端主进程：同理须在 Electron 查找 resources/app 之前生成覆盖目录（界面翻译 + 会话摘要），其它进程内部直接返回
+        ClientHook::ApplyAtStartup();
         // IDE 主进程：检测配套插件是否安装，未安装时后台询问并一键安装（其它进程内部直接返回）
         IdeExtension::MaybePromptInstallAsync(IsOpenUrlProtocolLaunch());
         // 更新检查默认关闭；启用后也只在后台异步提示，不阻塞 Hook 安装主流程。

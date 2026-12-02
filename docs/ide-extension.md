@@ -195,7 +195,7 @@ Antigravity agent 链路的独立门是 `POST https://daily-cloudcode-pa.googlea
 | 层 | 范围 | 语言来源 |
 |:--|:--|:--|
 | `package.nls.json` / `.zh-cn` / `.ru` | 命令标题、设置描述、插件描述 | 只能跟随 IDE 显示语言（VS Code 原生机制） |
-| `media/i18n.js` | 状态栏、通知、面板、连通测试原因、配置校验文案 | `antigravityProxy.language`（`auto` 跟随 `vscode.env.language`） |
+| `media/i18n.js` | 状态栏、通知、面板、连通测试原因、配置校验文案 | `antigravityProxy.language`（默认 `auto`，跟随 `vscode.env.language`，识别不了回落简体中文） |
 
 - `resolveLang`：`zh*` → `zh-cn`，`ru*` → `ru`，其余 → `en`；缺词回退英文，再回退 key 本身；`{name}` 占位符替换。
 - 校验文案在 `config-core.js` 的 `VMSG` 中（`validateForm(form, lang)`），中文与原文逐字一致，字段路径不变，config-web 不受影响。

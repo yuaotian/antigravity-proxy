@@ -29,7 +29,7 @@ param(
 # ============================================================
 # 版本信息 (在此处统一管理版本号)
 # ============================================================
-$Version = "2.6.8"
+$Version = "2.6.11"
 
 # ============================================================
 # 辅助函数
@@ -808,11 +808,13 @@ if (Test-Path $extSrc) {
     # 2) 共享配置核心与监控共享模块：严禁依赖 .tmp/，全部来自 resources/shared/
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\config-core.js") -Destination (Join-Path $extRoot "media\config-core.js") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\monitor-core.js") -Destination (Join-Path $extRoot "media\monitor-core.js") -Force
+    # 会话摘要位：纯逻辑核心既给插件宿主用，也由 IDE 主进程钩子注入 Agent 聊天页，因此与 summary-page.js 同放 media/
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\summary-core.js") -Destination (Join-Path $extRoot "media\summary-core.js") -Force
     $extSharedDir = Join-Path $extRoot "lib\shared"
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
     # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $extSharedDir -Recurse -Force
-    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "link-pref.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js")) {
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js", "session-activity.js", "price-sync.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
     }
 
@@ -959,6 +961,11 @@ if (Test-Path $desktopPluginSrc) {
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "server.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "ui-builder.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "desktop-bridge.js") -Destination $desktopPluginOut -Force
+    # 客户端自带设置、只读活动采集及使用规则，桌面监控不依赖 IDE 的安装目录。
+    foreach ($file in @("usage-client.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json")) {
+        Copy-Item -LiteralPath (Join-Path $desktopPluginSrc $file) -Destination $desktopPluginOut -Force -ErrorAction Stop
+    }
+    Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "rules") -Destination $desktopPluginOut -Recurse -Force -ErrorAction Stop
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "assets") -Destination $desktopPluginOut -Recurse -Force
 
     # 同步插件版本号
@@ -974,13 +981,14 @@ if (Test-Path $desktopPluginSrc) {
     $dpMediaDir = Join-Path $desktopPluginOut "media"
     New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
     New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
-    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "link-pref.js")) {
+    # 监控读取绑定会话的步骤元数据时，两端复用同一套只读解码逻辑。
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
-    foreach ($hf in @("httpClient.js", "tunnel.js")) {
+    foreach ($hf in @("httpClient.js", "tunnel.js", "summaryBridge.js", "hostObservations.js", "usageView.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\lib\$hf") -Destination (Join-Path $dpSharedDir $hf) -Force
     }
-    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor.js")) {
+    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
     # 界面翻译 Sidecar（由客户端托管生命周期）与词典目录
@@ -1014,7 +1022,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }

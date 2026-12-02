@@ -207,7 +207,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 | Setting | Default | Description |
 |:--|:--|:--|
-| `antigravityProxy.language` | `auto` | UI language: `auto` / `zh-cn` / `en` / `ru` |
+| `antigravityProxy.language` | `auto` | UI language: `auto` (follow the system / IDE display language; falls back to Simplified Chinese if it cannot be detected) / `zh-cn` / `en` / `ru`; `auto` by default |
 | `antigravityProxy.patchGuard.autoRestore` | `true` | Restore a patch removed by an update at startup |
 | `antigravityProxy.statusBar.enabled` | `true` | Show the status bar item |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | Proxy reachability check interval (seconds); `0` = check only at startup and after saving |
@@ -362,6 +362,12 @@ If this project helped you, you can buy the author a coffee ☕
 - It is not part of this project's build or release; this project's code is written from scratch and actively maintained, and is not the source code of the original DLL;
 - This repository does not distribute the DLL from the original post; to get it, go to the original post: https://linux.do/t/topic/1189424;
 - If the original author wants this content removed, please open an Issue and I will act on it right away.
+
+## References and Acknowledgements
+
+- [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (by WhiteBr1ck, MIT license): an enhancement tool for the Antigravity desktop client. The monitor page's estimated cost and price list, usage dashboard and cache-drop marking drew on its ideas and interactions. Thanks to the author for sharing it as open source;
+- agy-powertools only covers the desktop client. The IDE extension side injects and gets its data in a very different way, so that part is researched and implemented by this project itself. Only ideas were borrowed; all code here is written independently and no source was copied directly (if code is ever quoted directly, its MIT copyright notice will be kept);
+- The built-in default Gemini prices (USD per million tokens) come from the [Google AI Studio pricing page](https://aistudio.google.com/docs/pricing). The estimated cost is for reference only; Antigravity actually bills by quota.
 
 ---
 

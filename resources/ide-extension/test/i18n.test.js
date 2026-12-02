@@ -38,6 +38,8 @@ test("源码中引用的词条 key 全部存在", () => {
     "media/sidebar.js",
     "media/logview.js",
     "media/monitor.js",
+    // G 方案监控页各页面渲染，同样使用共享词条，必须纳入校验
+    "media/monitor-pages.js",
     "media/celebration.js",
     ...fs.readdirSync(path.join(root, "lib")).map((f) => `lib/${f}`),
   ];
@@ -51,12 +53,13 @@ test("源码中引用的词条 key 全部存在", () => {
   assert.deepEqual(missing, []);
 });
 
-test("语言解析：auto 跟随 IDE，显式设置优先，未知语言回退英文", () => {
+test("语言解析：auto 跟随 IDE，显式设置优先，识别不了回退简体中文", () => {
   assert.equal(I18n.resolveLang("auto", "zh-cn"), "zh-cn");
   assert.equal(I18n.resolveLang("auto", "zh-tw"), "zh-cn");
   assert.equal(I18n.resolveLang("auto", "ru"), "ru");
-  assert.equal(I18n.resolveLang("auto", "de"), "en");
-  assert.equal(I18n.resolveLang(undefined, undefined), "en");
+  assert.equal(I18n.resolveLang("auto", "en-US"), "en");
+  assert.equal(I18n.resolveLang("auto", "de"), "zh-cn");
+  assert.equal(I18n.resolveLang(undefined, undefined), "zh-cn");
   assert.equal(I18n.resolveLang("ru", "zh-cn"), "ru");
   assert.equal(I18n.resolveLang("en", "zh-cn"), "en");
 });

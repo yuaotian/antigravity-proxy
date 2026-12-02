@@ -12,7 +12,7 @@
  *   ready | action{action} | copy{text} | openAnnouncementLink{url} | markAnnouncementRead{claimKey}
  * 消息协议（host → webview）：
  *   init{lang, model, logs, settings, monitorSummary, announcement} | model{model} | lang{lang}
- *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | toast{kind, text}
+ *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | settings{settings} | toast{kind, text}
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
@@ -31,7 +31,8 @@ class ProxySidebarProvider {
    *   lang: () => string,
    *   version: string,
    *   getSettings: () => Record<string, any>,
-   *   actions: Record<string, () => any>,
+   *   openActiveSession?: (candidate:any) => void,
+   *   actions: Record<string, (shown?:string, targetRevision?:number) => any>,
    * }} deps
    */
   constructor(deps) {
@@ -66,13 +67,14 @@ class ProxySidebarProvider {
   /** 构建窄侧栏所需的轻量会话摘要（不猜当前窗口，只汇总候选数与最近可用提示） */
   buildMonitorSummary() {
     const svc = this.deps.monitorService;
-    if (!svc) return { candidateCount: 0, activeCount: 0, latestCandidate: null };
+    if (!svc) return { candidateCount: 0, activeCount: 0, activeSessions: [] };
     const list = Array.isArray(svc.candidates) ? svc.candidates : [];
-    const activeCount = list.filter((c) => c && c.status === "active").length;
+    // 窄栏只发送路由键与匿名短 ID，不复制标题、路径或聊天正文。
+    const activeSessions = list.filter((c) => c && c.status === "active").map(({ hostSource, sessionId, shortId }) => ({ hostSource, sessionId, shortId }));
     return {
       candidateCount: list.length,
-      activeCount,
-      latestCandidate: list[0] || null,
+      activeCount: activeSessions.length,
+      activeSessions,
     };
   }
 
@@ -158,6 +160,8 @@ class ProxySidebarProvider {
     const type = String(msg?.type || "");
     if (type === "ready") {
       this.postInit();
+      // 侧栏首帧先显示缓存，打开后静默检测；不会触发安装或重启。
+      void this.deps.actions.refreshDesktopMonitor?.();
       return;
     }
     if (type === "copy") {
@@ -167,6 +171,13 @@ class ProxySidebarProvider {
     }
     if (type === "markAnnouncementRead") {
       this.deps.monitorService?.markAnnouncementRead(String(msg.claimKey || ""));
+      return;
+    }
+    if (type === "openActiveSession") {
+      // 只接受本机候选中的精确宿主与 ID，不接受来自 Webview 的文件或命令。
+      const candidate = this.deps.monitorService?.candidates.find((c) => c.status === "active" && c.hostSource === msg.hostSource && c.sessionId === msg.sessionId);
+      if (candidate) this.deps.openActiveSession?.(candidate);
+      else this.toast("info", this.deps.t("mon.g.sdChanged"));
       return;
     }
     if (type === "openAnnouncementLink") {
@@ -183,7 +194,12 @@ class ProxySidebarProvider {
       const fn = this.deps.actions[name];
       if (!fn) return;
       try {
-        await fn();
+        // 仅监控卡传递显示状态和目标代次，不接受 Webview 提供的客户端路径或命令参数。
+        if (name === "desktopMonitorAction") await fn(typeof msg.shown === "string" ? msg.shown : undefined,
+          Number.isSafeInteger(msg.targetRevision) ? msg.targetRevision : undefined);
+        // 打开 agy 终端：方式只认 external / internal 两个值，不接受 Webview 传入的其它参数
+        else if (name === "openAgyTerminal") await fn(msg.mode === "external" ? "external" : "internal");
+        else await fn();
       } catch (e) {
         this.toast("error", /** @type {Error} */ (e).message || String(e));
       }

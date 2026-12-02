@@ -7,7 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
-const { findClientDirs, checkClientPatch, deployClientPatch, readPeMachine } = require("../lib/clientPatch.js");
+const { findClientDirs, checkClientPatch, deployClientPatch, readPeMachine, compareClientDll, updateClientDll } = require("../lib/clientPatch.js");
 
 const X64 = 0x8664;
 const X86 = 0x014c;
@@ -138,4 +138,81 @@ test("readPeMachine：识别 x64 / x86，非 PE 或不存在的文件返回 null
   assert.equal(readPeMachine(x86), X86);
   assert.equal(readPeMachine(txt), null);
   assert.equal(readPeMachine(path.join(root, "missing.dll")), null);
+});
+
+test("compareClientDll：区分 noPayload / missing / same / different", () => {
+  const f = fixture();
+  const payload = path.join(f.payloadDir, "version.dll");
+  assert.equal(compareClientDll(f.clientDir, payload).status, "noPayload");
+  assert.equal(compareClientDll(f.clientDir, "").status, "noPayload");
+  fs.writeFileSync(payload, makePe(X64));
+  assert.equal(compareClientDll(f.clientDir, payload).status, "missing");
+  fs.copyFileSync(payload, path.join(f.clientDir, "version.dll"));
+  assert.equal(compareClientDll(f.clientDir, payload).status, "same");
+  fs.writeFileSync(path.join(f.clientDir, "version.dll"), Buffer.concat([makePe(X64), Buffer.from("old")]));
+  const r = compareClientDll(f.clientDir, payload);
+  assert.equal(r.status, "different");
+  assert.notEqual(r.installedSha, r.payloadSha);
+});
+
+test("updateClientDll：不同则旧 DLL 改名保留、新 DLL 换入，哈希一致且不留临时文件", () => {
+  const f = fixture();
+  const payload = path.join(f.payloadDir, "version.dll");
+  const dll = path.join(f.clientDir, "version.dll");
+  fs.writeFileSync(payload, Buffer.concat([makePe(X64), Buffer.from("new")]));
+  fs.writeFileSync(dll, Buffer.concat([makePe(X64), Buffer.from("old")]));
+  const oldSha = sha(dll);
+  const r = updateClientDll(f.clientDir, payload);
+  assert.equal(r.ok, true);
+  assert.equal(r.changed, true);
+  assert.equal(sha(dll), sha(payload));
+  assert.ok(r.backupPath && path.basename(r.backupPath).startsWith("version.dll.agp-old-"));
+  assert.equal(sha(r.backupPath), oldSha);
+  assert.deepEqual(fs.readdirSync(f.clientDir).filter((n) => n.endsWith(".tmp")), []);
+});
+
+test("updateClientDll：内容相同不改动；客户端目录没有 DLL 时直接放入且没有备份", () => {
+  const f = fixture();
+  const payload = path.join(f.payloadDir, "version.dll");
+  const dll = path.join(f.clientDir, "version.dll");
+  fs.writeFileSync(payload, makePe(X64));
+  const first = updateClientDll(f.clientDir, payload);
+  assert.deepEqual([first.ok, first.changed, first.backupPath], [true, true, undefined]);
+  assert.equal(sha(dll), sha(payload));
+  const second = updateClientDll(f.clientDir, payload);
+  assert.deepEqual([second.ok, second.changed], [true, false]);
+  assert.deepEqual(fs.readdirSync(f.clientDir).filter((n) => n.startsWith("version.dll.agp-old-")), []);
+});
+
+test("updateClientDll：架构不一致或没有内置 DLL 时拒绝，已安装的 DLL 保持原样", () => {
+  const f = fixture(X64);
+  const payload = path.join(f.payloadDir, "version.dll");
+  const dll = path.join(f.clientDir, "version.dll");
+  fs.writeFileSync(dll, Buffer.concat([makePe(X64), Buffer.from("keep")]));
+  const keep = sha(dll);
+  const none = updateClientDll(f.clientDir, path.join(f.payloadDir, "missing.dll"));
+  assert.equal(none.ok, false);
+  assert.equal(none.reason, "noDllSource");
+  fs.writeFileSync(payload, makePe(X86));
+  const bad = updateClientDll(f.clientDir, payload);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, "archMismatch");
+  assert.equal(sha(dll), keep);
+  assert.deepEqual(fs.readdirSync(f.clientDir).filter((n) => n.endsWith(".tmp") || n.startsWith("version.dll.agp-old-")), []);
+});
+
+test("updateClientDll：只保留最近 3 份旧 DLL，清理不碰用户自己命名的备份", () => {
+  const f = fixture();
+  const payload = path.join(f.payloadDir, "version.dll");
+  const dll = path.join(f.clientDir, "version.dll");
+  fs.writeFileSync(payload, Buffer.concat([makePe(X64), Buffer.from("new")]));
+  fs.writeFileSync(dll, Buffer.concat([makePe(X64), Buffer.from("old")]));
+  for (let i = 1; i <= 4; i++) fs.writeFileSync(path.join(f.clientDir, `version.dll.agp-old-2020010100000${i}`), "x");
+  fs.writeFileSync(path.join(f.clientDir, "version.dll.bak-mine"), "mine");
+  const r = updateClientDll(f.clientDir, payload);
+  assert.equal(r.ok, true);
+  const olds = fs.readdirSync(f.clientDir).filter((n) => n.startsWith("version.dll.agp-old-"));
+  assert.equal(olds.length, 3);
+  assert.ok(olds.includes(path.basename(r.backupPath)));
+  assert.equal(fs.readFileSync(path.join(f.clientDir, "version.dll.bak-mine"), "utf8"), "mine");
 });

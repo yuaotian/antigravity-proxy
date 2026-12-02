@@ -1,0 +1,1061 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话摘要位 · 样式稿 v2（摘要 + 展开面板 + 自定义字段）</title>
+<!--
+  样式稿说明（v2）：
+  - 只用模拟数据，不读取任何会话，不联网，不新增依赖；
+  - 图标复用项目自带的 codicons，数字格式化复用 resources/shared/monitor-core.js；
+  - 摘要位与展开面板均由宿主渲染，本稿演示建议的信息结构、自适配与自定义字段规则；
+  - 图表配色经 dataviz 校验脚本验证（色盲分离度、正常视觉分离度、对比度），浅色下对比不足的颜色均配直接数值标签。
+-->
+<link rel="stylesheet" href="../../resources/ide-extension/media/codicons/codicon.css">
+<style>
+  /* ---------- 主题变量：宿主截图取色 + 已校验的数据配色 ---------- */
+  :root {
+    color-scheme: dark;
+    --pw: 420px;
+    --page: #16181d; --panel: #1f2228; --pop: #262a31; --tile: #2d3139;
+    --fg: #e8eaed; --fg2: #a8adb4; --fg3: #80868b;
+    --line: #353a43; --hover: #30343c; --chip: #2a2e36; --accent: #8ab4f8; --on-accent: #0b1a33; --track: #3a3f48;
+    /* Token 构成：输入 / 缓存读取 / 输出（颜色跟随实体，全页一致） */
+    --s-in: #3987e5; --s-cache: #199e70; --s-out: #d95926;
+    /* 上下文构成：系统提示 / 工具定义 / 工具返回 / 对话 */
+    --c-sys: #9085e9; --c-tdef: #c98500; --c-tret: #d55181; --c-chat: #0ca30c;
+    /* 额度：常规用单色量值，偏低/告急用状态色并配图标与文字 */
+    --q-fill: #3987e5; --warn: #fab219; --crit: #d03b3b;
+    --shadow: 0 12px 32px rgba(0, 0, 0, .5);
+    --font: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --page: #eceef1; --panel: #ffffff; --pop: #ffffff; --tile: #f3f4f6;
+    --fg: #1f2328; --fg2: #5f6368; --fg3: #80868b;
+    --line: #e1e3e6; --hover: #eceef1; --chip: #eef0f3; --accent: #1a73e8; --on-accent: #ffffff; --track: #e3e5e8;
+    --s-in: #2a78d6; --s-cache: #1baf7a; --s-out: #eb6834;
+    --c-sys: #6250d6; --c-tdef: #eda100; --c-tret: #e87ba4; --c-chat: #008300;
+    --q-fill: #2a78d6;
+    --shadow: 0 12px 32px rgba(60, 64, 67, .2);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--page); color: var(--fg2); font: 13px/1.5 var(--font); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  code { font: 11px ui-monospace, Consolas, monospace; }
+
+  /* ---------- 顶部控制条 ---------- */
+  .ctl { position: sticky; top: 0; z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px; background: var(--page); border-bottom: 1px solid var(--line); }
+  .ctl h1 { margin: 0 4px 0 0; font-size: 14px; color: var(--fg); }
+  .grp { display: flex; align-items: center; gap: 6px; }
+  .grp > .k { font-size: 12px; color: var(--fg3); }
+  .seg-btns { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg-btns button { appearance: none; border: 0; background: transparent; color: var(--fg2); font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; white-space: nowrap; }
+  .seg-btns button + button { border-left: 1px solid var(--line); }
+  .seg-btns button:hover { color: var(--fg); }
+  .seg-btns button[aria-pressed="true"] { background: var(--hover); color: var(--fg); }
+  .seg-btns.sm button { padding: 1px 7px; font-size: 11px; }
+  input[type="range"] { width: 140px; accent-color: var(--accent); }
+  input[type="checkbox"] { accent-color: var(--accent); }
+  output { display: inline-block; min-width: 44px; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg2); cursor: pointer; white-space: nowrap; }
+  .hint { margin: 10px 20px 0; font-size: 12px; color: var(--fg3); }
+  .err-banner { margin: 12px 20px; padding: 8px 12px; border: 1px solid var(--crit); border-radius: 8px; color: var(--fg); }
+
+  /* ---------- 舞台：模拟面板 + 右侧说明 ---------- */
+  .stage { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px; padding: 14px 20px 28px; }
+  .panel { position: relative; flex: 0 0 auto; display: flex; flex-direction: column; width: var(--pw); max-width: calc(100vw - 40px); height: 1240px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: var(--fg); }
+  .dbg { position: absolute; top: calc(100% + 6px); left: 0; right: 0; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+  .side { flex: 1 1 260px; max-width: 420px; font-size: 12px; }
+  .side h2 { margin: 0 0 8px; font-size: 13px; color: var(--fg); }
+  .side ul { margin: 0 0 16px; padding-left: 18px; }
+  .side li { margin: 4px 0; }
+  .side .src { display: inline-block; }
+
+  .titlebar { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 6px; }
+  .ib { appearance: none; flex: 0 0 auto; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--fg2); cursor: pointer; }
+  .ib:hover { background: var(--hover); color: var(--fg); }
+  .ib:disabled { opacity: .35; cursor: default; background: transparent; }
+  .ib.sm { width: 24px; height: 24px; }
+  .ib.accent { color: var(--accent); }
+  .tzone { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .ttl { flex: 1 1 0; min-width: 0; padding: 0 2px 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; color: var(--fg2); }
+  .ttl .ws, .ttl .sl { color: var(--fg3); }
+  .ttl .sl { margin: 0 4px; }
+
+  .body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 8px; padding: 6px 14px; overflow: hidden; }
+  .body.empty > * { display: none; }
+  .bubble { align-self: flex-end; width: 58%; height: 30px; border: 1px solid var(--line); border-radius: 12px; background: var(--tile); }
+  .line { height: 8px; border-radius: 4px; background: var(--hover); }
+  .line.w1 { width: 92%; } .line.w2 { width: 78%; } .line.w3 { width: 64%; } .line.w4 { width: 40%; }
+
+  .composer { position: relative; flex: 0 0 auto; margin: 0 12px 12px; padding: 10px 10px 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--tile); }
+  .ph { margin-bottom: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--fg3); }
+  .tools { display: flex; align-items: center; gap: 4px; }
+  .model { appearance: none; flex: 0 1 auto; min-width: 72px; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; overflow: hidden; border: 0; border-radius: 6px; background: transparent; font: inherit; font-size: 12px; color: var(--fg); cursor: pointer; }
+  .model:hover { background: var(--hover); }
+  .model .mn2, .model .me { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .model .me { color: var(--fg3); }
+  .model .codicon { flex: 0 0 auto; font-size: 12px; color: var(--fg3); }
+  .uzone { flex: 1 1 0; min-width: 26px; display: flex; justify-content: flex-end; }
+  .send { appearance: none; flex: 0 0 auto; display: inline-grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 50%; background: var(--hover); color: var(--fg3); }
+
+  /* ---------- 摘要位（宿主渲染部分） ---------- */
+  .slot { flex: 0 0 auto; display: flex; justify-content: flex-end; overflow: hidden; }
+  .slot[hidden] { display: none; }
+  .sum { appearance: none; position: relative; display: inline-flex; align-items: center; gap: 6px; width: max-content; height: 24px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; font: inherit; font-size: 12px; color: var(--fg2); white-space: nowrap; font-variant-numeric: tabular-nums; cursor: pointer; }
+  .sum:hover, .sum[aria-expanded="true"] { background: var(--hover); }
+  .segs { display: inline-flex; align-items: center; gap: 6px; }
+  .seg { display: inline-flex; align-items: center; gap: 3px; }
+  .seg[hidden] { display: none !important; }
+  .seg .f, .seg .s { display: inline-flex; align-items: center; gap: 3px; }
+  .seg .s { display: none; }
+  .seg.is-short .f { display: none; }
+  .seg.is-short .s { display: inline-flex; }
+  .num { color: var(--fg); }
+  .lab { color: var(--fg3); }
+  /* 文字始终用正文色，偏低/告急靠状态图标与色块表达 */
+  .tn { font-size: 12px; }
+  [data-tone="warn"] > .tn, [data-tone="warn"] .f > .tn, [data-tone="warn"] .s > .tn { color: var(--warn); }
+  [data-tone="error"] > .tn, [data-tone="error"] .f > .tn, [data-tone="error"] .s > .tn { color: var(--crit); }
+  .ico { display: none; align-items: center; font-size: 16px; }
+  .ico .codicon { font-size: 16px; }
+  .slot.is-icon .segs { display: none; }
+  .slot.is-icon .ico { display: inline-flex; }
+
+  .run { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: agp-pulse 1.6s ease-in-out infinite; }
+  .slot.is-icon .run { position: absolute; top: 3px; right: 2px; width: 5px; height: 5px; }
+  @keyframes agp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .run { animation: none; } }
+  [data-motion="reduce"] .run { animation: none; }
+
+  .style-a .seg:not([hidden]) ~ .seg:not(.div):not([hidden])::before { content: "·"; margin-right: 3px; color: var(--fg3); }
+  .seg:not([hidden]) ~ .seg.div:not([hidden])::before { content: ""; width: 1px; height: 12px; margin-right: 6px; background: var(--line); }
+  .style-b .seg:not([hidden]) ~ .seg.div:not([hidden])::before { display: none; }
+  .style-b .sum, .style-b .segs { gap: 4px; }
+  .style-b .sum:hover, .style-b .sum[aria-expanded="true"] { background: transparent; }
+  .style-b .seg { height: 20px; padding: 0 7px; border-radius: 999px; background: var(--chip); }
+  .style-b .sum:hover .seg, .style-b .sum[aria-expanded="true"] .seg { background: var(--hover); }
+  .style-b .seg[data-tone="warn"] { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+  .style-b .seg[data-tone="error"] { background: color-mix(in srgb, var(--crit) 20%, transparent); }
+  .style-c .segs { gap: 8px; }
+  .style-c .seg .codicon:not(.tn) { font-size: 14px; color: var(--fg3); }
+  .style-d .segs { gap: 8px; }
+  .meter { display: inline-block; width: 24px; height: 4px; overflow: hidden; border-radius: 2px; background: var(--track); }
+  .meter > i { display: block; height: 100%; border-radius: 2px; background: var(--q-fill); }
+  [data-tone="warn"] .meter > i { background: var(--warn); }
+  [data-tone="error"] .meter > i { background: var(--crit); }
+  .ring { width: 16px; height: 16px; }
+  .ring circle { fill: none; stroke-width: 2.5; }
+  .ring .bg { stroke: var(--track); }
+  .ring .fg { stroke: var(--q-fill); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
+  .ring[data-tone="warn"] .fg { stroke: var(--warn); }
+  .ring[data-tone="error"] .fg { stroke: var(--crit); }
+
+  /* ---------- 展开面板（点击摘要打开，Esc / 关闭按钮 / 点外部收起） ---------- */
+  .pop { display: none; position: absolute; z-index: 30; right: 8px; width: min(400px, calc(var(--pw) - 16px)); max-height: 540px; overflow: auto; container-type: inline-size; border: 1px solid var(--line); border-radius: 12px; background: var(--pop); box-shadow: var(--shadow); color: var(--fg); scrollbar-width: thin; }
+  .pop.open { display: block; }
+  .titlebar > .pop { top: calc(100% - 2px); }
+  .composer > .pop { bottom: calc(100% + 6px); }
+  .pop-h { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 10px 8px 8px 12px; background: var(--pop); border-bottom: 1px solid var(--line); }
+  .pop-ic { flex: 0 0 auto; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-size: 16px; }
+  .pop-t { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+  .pop-t b { font-size: 13px; }
+  .pop-sub { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--fg3); }
+  .pop-sub .run { width: 6px; height: 6px; }
+  .pop-b { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+  .pop-f { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 10px; border-top: 1px solid var(--line); font-size: 11px; color: var(--fg3); }
+  .btn { appearance: none; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: transparent; font: inherit; font-size: 12px; color: var(--fg); cursor: pointer; white-space: nowrap; }
+  .btn:hover { background: var(--hover); }
+  .btn.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  /* 指标卡：图标 + 字段名在上，大数字在下，一眼就知道这是什么 */
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  @container (max-width: 250px) { .tiles { grid-template-columns: 1fr; } }
+  .tile { min-width: 0; padding: 9px 10px; border-radius: 10px; background: var(--tile); }
+  .tile-k { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--fg2); white-space: nowrap; }
+  .tile-k .codicon { flex: 0 0 auto; font-size: 14px; }
+  .tile-k > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .tile-v { margin-top: 2px; font-size: 20px; font-weight: 600; line-height: 1.25; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tile-v small { margin-left: 3px; font-size: 12px; font-weight: 400; color: var(--fg3); }
+  .tile-s { margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+  .tile.sm .tile-v { font-size: 15px; }
+  .k-in { color: var(--s-in); } .k-out { color: var(--s-out); } .k-cache { color: var(--s-cache); } .k-acc { color: var(--accent); } .k-mut { color: var(--fg3); }
+
+  /* 分区标题 */
+  .sec { display: flex; flex-direction: column; gap: 7px; }
+  .sec-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--fg); }
+  .sec-h .codicon { font-size: 14px; color: var(--fg3); }
+  .sec-h .grow { flex: 1 1 auto; }
+  .sec-h .aux { font-size: 11px; font-weight: 400; color: var(--fg3); white-space: nowrap; }
+
+  /* 数据来源标签（顶部开关“标注数据来源”控制） */
+  .src { display: none; flex: 0 0 auto; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 500; line-height: 16px; white-space: nowrap; }
+  [data-src="on"] .src, .fl .src { display: inline-block; }
+  .src.local { background: color-mix(in srgb, var(--s-cache) 22%, transparent); color: var(--fg); }
+  .src.host { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--fg); }
+  .src.est { background: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--fg); }
+  .src.todo { background: var(--chip); color: var(--fg2); }
+
+  /* 堆叠条：段间 2px 面板色间隙，端点圆角 */
+  .stack { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 4px; background: var(--track); }
+  .stack > i { display: block; height: 100%; min-width: 2px; }
+  .stack > i:first-child { border-radius: 4px 0 0 4px; }
+  .stack > i:last-child { border-radius: 0 4px 4px 0; }
+  .stack.thin { height: 6px; }
+  .legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 3px 10px; font-size: 11px; color: var(--fg2); }
+  .lg { display: flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+  .lg .dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 2px; }
+  .lg .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .lg .vl { margin-left: auto; color: var(--fg); font-variant-numeric: tabular-nums; }
+
+  /* 逐轮柱图：底部对齐，顶端 4px 圆角，悬停/聚焦显示数值 */
+  .bars { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 64px; padding-bottom: 1px; border-bottom: 1px solid var(--line); }
+  .bar { flex: 1 1 0; min-width: 3px; display: flex; flex-direction: column-reverse; gap: 1px; height: 100%; padding: 0; border: 0; background: transparent; cursor: default; }
+  .bar > i { display: block; width: 100%; }
+  .bar > i:last-child { border-radius: 3px 3px 0 0; }
+  .bar:hover > i, .bar:focus-visible > i { filter: brightness(1.2); }
+  .bars-x { display: flex; justify-content: space-between; font-size: 10px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+  .vt { position: absolute; z-index: 3; bottom: calc(100% + 6px); min-width: 150px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--pop); box-shadow: var(--shadow); font-size: 11px; pointer-events: none; }
+  .vt[hidden] { display: none; }
+  .vt b { display: block; margin-bottom: 2px; color: var(--fg); }
+
+  /* 上下文窗口行 */
+  .ctx-row { display: flex; flex-direction: column; gap: 4px; }
+  .ctx-top { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+  .ctx-top .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--fg); }
+  .ctx-top .vl { flex: 0 0 auto; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .ctx-top .vl small { color: var(--fg3); }
+
+  /* 额度分组 */
+  .qgroup { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 10px; background: var(--tile); }
+  .qg-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+  .qg-h .badge { padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 18%, transparent); font-size: 10px; font-weight: 500; line-height: 16px; color: var(--fg); }
+  .qrow { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 8px; font-size: 12px; }
+  .qrow .ql { display: inline-flex; align-items: center; gap: 4px; color: var(--fg2); white-space: nowrap; }
+  .qrow .ql .codicon { font-size: 13px; color: var(--fg3); }
+  .qrow .qp { display: inline-flex; align-items: center; gap: 3px; color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .qrow .qbar { height: 6px; overflow: hidden; border-radius: 3px; background: var(--track); }
+  .qrow .qbar > i { display: block; height: 100%; border-radius: 3px; background: var(--q-fill); }
+  .qrow[data-tone="warn"] .qbar > i { background: var(--warn); }
+  .qrow[data-tone="error"] .qbar > i { background: var(--crit); }
+  .qrow .qr { grid-column: 2 / 4; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+  @container (max-width: 270px) { .qrow { grid-template-columns: 1fr auto; } .qrow .qbar { grid-column: 1 / 3; grid-row: 2; } .qrow .qr { grid-column: 1 / 3; } }
+
+  /* 模型消耗占比 */
+  .mrow { display: flex; flex-direction: column; gap: 3px; }
+  .mrow-t { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+  .mrow-t .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--fg); }
+  .mrow-t .vl { flex: 0 0 auto; color: var(--fg2); font-variant-numeric: tabular-nums; }
+  .mrow-t .vl b { font-weight: 600; color: var(--fg); }
+  .mbar { height: 6px; overflow: hidden; border-radius: 3px; background: var(--track); }
+  .mbar > i { display: block; height: 100%; border-radius: 3px; background: var(--q-fill); }
+  .mrow-s { font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+
+  /* 自定义字段 */
+  .fl { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+  .fl li { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 4px 0 6px; border-radius: 7px; }
+  .fl li:hover { background: var(--hover); }
+  .fl label { flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; font-size: 12px; color: var(--fg); }
+  .fl label > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .fl .codicon { flex: 0 0 auto; color: var(--fg3); }
+  .fl .ord { flex: 0 0 auto; width: 16px; font-size: 11px; color: var(--fg3); text-align: right; font-variant-numeric: tabular-nums; }
+  .fl-note { margin: 0; font-size: 11px; color: var(--fg3); }
+  .fl-act { display: flex; justify-content: flex-end; gap: 6px; }
+
+  /* ---------- 说明区 ---------- */
+  .notes { max-width: 1000px; padding: 0 20px 36px; }
+  .notes h2 { margin: 22px 0 8px; font-size: 14px; color: var(--fg); }
+  .notes ul, .notes ol { margin: 0; padding-left: 20px; }
+  .notes li { margin: 3px 0; }
+  .notes table { border-collapse: collapse; font-size: 12px; }
+  .notes th, .notes td { padding: 6px 8px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .notes th { color: var(--fg); background: var(--tile); }
+  .notes code { font-size: 12px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <h1>会话摘要位 · 样式稿 v2</h1>
+  <div class="grp">
+    <span class="k" id="lbl-w">面板宽度</span>
+    <input id="w" type="range" min="300" max="640" step="2" value="420" aria-labelledby="lbl-w">
+    <output id="wv" for="w">420px</output>
+    <span class="seg-btns" role="group" aria-label="宽度预设">
+      <button type="button" data-preset="300">300</button>
+      <button type="button" data-preset="360">360</button>
+      <button type="button" data-preset="420">420</button>
+      <button type="button" data-preset="522">522</button>
+      <button type="button" data-preset="640">640</button>
+    </span>
+  </div>
+  <div class="grp">
+    <span class="k">摘要风格</span>
+    <span class="seg-btns" role="group" aria-label="摘要风格">
+      <button type="button" data-set="style" data-val="a" aria-pressed="true">A 文字</button>
+      <button type="button" data-set="style" data-val="b" aria-pressed="false">B 胶囊</button>
+      <button type="button" data-set="style" data-val="c" aria-pressed="false">C 图标</button>
+      <button type="button" data-set="style" data-val="d" aria-pressed="false">D 进度条</button>
+    </span>
+  </div>
+  <div class="grp">
+    <span class="k">状态</span>
+    <span class="seg-btns" role="group" aria-label="会话状态">
+      <button type="button" data-set="status" data-val="new" aria-pressed="false">New Chat</button>
+      <button type="button" data-set="status" data-val="running" aria-pressed="true">运行中</button>
+      <button type="button" data-set="status" data-val="idle" aria-pressed="false">空闲</button>
+      <button type="button" data-set="status" data-val="nodata" aria-pressed="false">未采到</button>
+    </span>
+  </div>
+  <div class="grp">
+    <span class="k">主题</span>
+    <span class="seg-btns" role="group" aria-label="主题">
+      <button type="button" data-set="theme" data-val="dark" aria-pressed="true">深色</button>
+      <button type="button" data-set="theme" data-val="light" aria-pressed="false">浅色</button>
+    </span>
+  </div>
+  <div class="grp">
+    <span class="k">单位</span>
+    <span class="seg-btns" role="group" aria-label="数字单位">
+      <button type="button" data-set="unit" data-val="cn" aria-pressed="true">万/亿</button>
+      <button type="button" data-set="unit" data-val="en" aria-pressed="false">K/M</button>
+    </span>
+  </div>
+  <label class="chk"><input type="checkbox" id="low"> 额度偏低</label>
+  <label class="chk"><input type="checkbox" id="srcs"> 标注数据来源</label>
+  <label class="chk"><input type="checkbox" id="rm"> 减少动效</label>
+  <button type="button" class="btn" id="openBoth"><i class="codicon codicon-screen-full" aria-hidden="true"></i>同时展开两个面板</button>
+</header>
+<p class="hint">全部是模拟数据，不读取任何会话。点击标题行或底部的摘要可以展开面板，按 Esc、点“关闭”或点面板外部可以收起；面板右上角的齿轮用来自定义摘要显示哪些字段。</p>
+
+<div class="stage">
+  <div class="panel" id="panel">
+    <div class="titlebar">
+      <button type="button" class="ib" aria-label="切换侧栏"><i class="codicon codicon-layout-sidebar-left" aria-hidden="true"></i></button>
+      <button type="button" class="ib" aria-label="搜索会话"><i class="codicon codicon-search" aria-hidden="true"></i></button>
+      <div class="tzone" id="tzone">
+        <span class="ttl" id="ttl"></span>
+        <div class="slot" id="tslot"></div>
+      </div>
+      <button type="button" class="ib" aria-label="更多操作"><i class="codicon codicon-kebab-vertical" aria-hidden="true"></i></button>
+      <button type="button" class="ib" aria-label="新建会话"><i class="codicon codicon-add" aria-hidden="true"></i></button>
+      <button type="button" class="ib" aria-label="切换辅助栏"><i class="codicon codicon-layout-sidebar-right" aria-hidden="true"></i></button>
+      <div class="pop" id="pop-top" role="dialog" aria-label="会话概览"></div>
+    </div>
+    <div class="body" id="body" aria-hidden="true">
+      <div class="bubble"></div>
+      <div class="line w1"></div><div class="line w2"></div><div class="line w3"></div><div class="line w4"></div>
+    </div>
+    <div class="composer">
+      <div class="ph">Ask anything, @ to mention, / for actions</div>
+      <div class="tools">
+        <button type="button" class="ib sm" aria-label="添加上下文"><i class="codicon codicon-add" aria-hidden="true"></i></button>
+        <button type="button" class="model" aria-label="选择模型"><span class="mn2">Gemini 4 Neon</span><span class="me">Extra High</span><i class="codicon codicon-chevron-down" aria-hidden="true"></i></button>
+        <button type="button" class="ib sm accent" aria-label="宿主原有按钮"><i class="codicon codicon-sparkle" aria-hidden="true"></i></button>
+        <div class="uzone" id="uzone"><div class="slot" id="uslot"></div></div>
+        <button type="button" class="send" disabled aria-label="发送"><i class="codicon codicon-arrow-right" aria-hidden="true"></i></button>
+      </div>
+      <div class="pop" id="pop-bot" role="dialog" aria-label="额度与用量"></div>
+    </div>
+    <div class="dbg" id="dbg" aria-live="polite"></div>
+  </div>
+
+  <aside class="side" aria-label="阅读提示">
+    <h2>怎么看这份样式稿</h2>
+    <ul>
+      <li><b>标题行摘要</b>：放本会话数据。点开后是“会话概览”，包含 Token 构成、逐轮柱图、上下文窗口和实时指标。</li>
+      <li><b>底部摘要</b>：放模型和账户数据。点开后是“额度与用量”，可以同屏看到所有模型分组的 5h 和周额度、今日用量和各模型消耗占比。</li>
+      <li><b>自定义字段</b>：点任一面板的齿轮，勾选要常显的字段并调整顺序。顺序就是窄宽度下的保留优先级。</li>
+      <li><b>数据来源</b>：勾选顶部的“标注数据来源”，每块数据会显示来源标签：
+        <span class="src local">本地</span> 项目现有采集即可拿到；
+        <span class="src host">宿主</span> 需要宿主开放接口；
+        <span class="src est">估算</span> 按自定义价目或规则推算；
+        <span class="src todo">待核实</span> 字段是否存在还没确认。
+      </li>
+    </ul>
+  </aside>
+</div>
+
+<section class="notes" aria-label="说明">
+  <h2>每个字段的数据来源</h2>
+  <table>
+    <thead><tr><th>字段</th><th>来源</th><th>落地需要做什么</th></tr></thead>
+    <tbody>
+      <tr><td>输入 / 输出 / 缓存读取、请求轮数、逐轮柱图</td><td><span class="src local">本地</span></td><td>现成。<code>session-reader.js</code> 的 <code>readConversationDbMetrics</code> 已经按轮读出这三项。</td></tr>
+      <tr><td>吐字速度、首字时长（上一轮 / 均值）</td><td><span class="src local">本地</span></td><td>解码器已经读到 <code>decodeMs</code> 和 <code>ttftMs</code>，但生成请求记录时把 <code>decodeMs</code> 丢了，需要补一行带出来。</td></tr>
+      <tr><td>缓存命中（上一轮 / 均值）</td><td><span class="src local">本地</span></td><td>现成，<code>computeCacheHitRate</code>，口径为缓存不计入输入。</td></tr>
+      <tr><td>模型消耗占比（本会话）</td><td><span class="src local">本地</span></td><td>每轮记录都带模型名，按模型累加即可。</td></tr>
+      <tr><td>今日 Token、今日各模型占比</td><td><span class="src todo">待核实</span></td><td>需要每轮的时间戳。transcript 路径有 <code>created_at</code>；SQLite 路径目前 <code>tsMs</code> 为空，<code>gen_metadata</code> 里有没有时间字段还没确认。另外需要汇总多个会话，读取开销要单独评估。</td></tr>
+      <tr><td>折算费用</td><td><span class="src est">估算</span></td><td>Antigravity 按额度计费，没有官方单价。需要用户自己维护价目表（每百万 Token 的输入 / 缓存 / 输出单价），并始终标明“仅供参考”。</td></tr>
+      <tr><td>5 小时 / 每周额度（所有分组）</td><td><span class="src host">宿主</span></td><td>宿主的 <code>retrieveUserQuotaSummary</code> 会一次返回所有分组，但调用它需要宿主的 CSRF 令牌，必须由宿主开放只读接口。</td></tr>
+      <tr><td>上下文上限与构成（系统 / 工具定义 / 工具返回 / 对话）</td><td><span class="src host">宿主</span></td><td>当前占用可以从本地数据算出（上一轮输入 + 缓存 + 输出）。上限和构成在宿主的 <code>contextWindowMetadata.tokenBreakdown</code> 里。</td></tr>
+      <tr><td>子 Agent 上下文</td><td><span class="src host">宿主</span></td><td>父子关系在宿主的 <code>trajectoryMetadata.parentConversationId</code> 里，本地是否有还没确认。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>参考项目 AntigravitytokenCheck 的取舍</h2>
+  <ul>
+    <li>它只读本地的 <code>transcript.jsonl</code>，这和本项目的回退路径是同一个数据源。逐轮增长、缓存命中、压缩检测的思路可以借鉴。</li>
+    <li>它的“上下文构成”是读取用户消息、回复和工具输出的正文，按字符数估算比例。本项目的隐私边界不读正文（见 <code>session-reader.js</code> 文件头），所以构成数据改由宿主提供。</li>
+    <li>它采用 GPL-3.0 许可。本稿只参考信息结构，没有复制它的代码。</li>
+  </ul>
+
+  <h2>交互规则</h2>
+  <ul>
+    <li>摘要是一个按钮：点击或按 Enter 展开面板，再点一次、按 Esc、点“关闭”或点面板外部都会收起，收起后焦点回到摘要。同一时间只展开一个面板。</li>
+    <li>面板里的每块数据都写在“图标 + 字段名”的下方，并配大号数字，不需要左右对照着读。图表的颜色跟随数据类别（输入、缓存读取、输出在全页同色），每张图都有带数值的图例。</li>
+    <li>额度偏低或上下文接近上限时，除了改变颜色，还会显示警告图标和文字。</li>
+    <li>逐轮柱图的每根柱子都可以悬停或用 Tab 聚焦，查看该轮的具体数值。</li>
+  </ul>
+
+  <h2>自动适配与自定义字段</h2>
+  <ol>
+    <li>标题至少保留 84px，标题区剩下的宽度给摘要；底部摘要使用模型选择和发送按钮之间的空间。</li>
+    <li>放不下时按顺序降级：先换成简写，再从最后一个字段开始逐个收起，最后收成一个图标。图标仍然可以点开完整面板。</li>
+    <li>两个摘要各自有字段清单，在面板的齿轮里勾选并排序。顺序就是保留优先级。真实插件里保存在设置 <code>antigravityProxy.summary.titleFields</code> 和 <code>usageFields</code>。</li>
+    <li>面板宽度由用户拖动决定，扩展不修改宽度。</li>
+  </ol>
+
+  <h2>配色校验</h2>
+  <ul>
+    <li>Token 构成（输入 / 缓存读取 / 输出）和上下文构成（系统 / 工具定义 / 工具返回 / 对话）两组颜色，深浅两套都通过了 dataviz 校验脚本：色盲分离度、正常视觉分离度和亮度带全部合格。</li>
+    <li>浅色主题下，缓存读取、工具定义、工具返回三种颜色对白底的对比度低于 3:1，所以图例始终带数值标签。</li>
+  </ul>
+</section>
+<script src="../../resources/shared/monitor-core.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // 复用项目真实的数字格式化与命中率口径（monitor-core.js 以 UMD 方式挂到 window.AGPMonitorCore）
+  const Core = window.AGPMonitorCore;
+  if (!Core) {
+    document.body.insertAdjacentHTML("afterbegin", '<p class="err-banner">未能加载 resources/shared/monitor-core.js，请在仓库内直接打开本文件。</p>');
+    return;
+  }
+
+  /** 标题至少保留的宽度（约 6 个汉字），标题区其余空间优先给摘要 */
+  const TITLE_MIN = 84;
+  const TITLE_GAP = 6;
+  /** 逐轮柱图展示的轮数 */
+  const CHART_TURNS = 24;
+  /** 上下文上限：真实实现取宿主提供的模型窗口，宿主不给时退回内置模型表 */
+  const CTX_LIMIT = 1000000;
+
+  const state = {
+    style: "a", status: "running", theme: "dark", unit: "cn", lowQuota: false,
+    period: "today", openTop: false, openBot: false, editTop: false, editBot: false, refreshedAt: Date.now(),
+  };
+
+  // ============================================================
+  // 1) 模拟数据（只有数字、模型名、短标题与短 ID，不含任何正文）
+  // ============================================================
+
+  // 固定种子的伪随机数，保证每次打开画面一致
+  let seed = 20261129;
+  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const between = (a, b) => Math.round(a + rand() * (b - a));
+
+  const session = { workspace: "antigravity-proxy", title: "修复会话解绑逻辑", shortId: "a1b2c3d4", turns: [], sampledAt: Date.now() };
+
+  /** 生成一轮生成记录：缓存读取随上下文增长，解码耗时由输出量与速度推出 */
+  function makeTurn(prevCache) {
+    const output = between(120, 900);
+    const tps = 60 + rand() * 35;
+    return {
+      model: rand() < 0.14 ? "Gemini 4 Hydrogen" : "Gemini 4 Neon",
+      input: between(300, 1600),
+      cache: prevCache + between(1500, 5200),
+      output,
+      decodeMs: Math.round((output / tps) * 1000),
+      ttftMs: between(2400, 7600),
+    };
+  }
+  for (let i = 0, c = 18000; i < 26; i++) { const t = makeTurn(c); c = t.cache; session.turns.push(t); }
+
+  /** 示例价目（美元 / 百万 Token）。Antigravity 按额度计费，这里只用于折算参考，需要用户自行维护 */
+  const PRICES = {
+    "Gemini 4 Neon": { in: 2.0, cache: 0.2, out: 12.0 },
+    "Gemini 4 Hydrogen": { in: 1.25, cache: 0.125, out: 10.0 },
+    "Gemini 4 Argon": { in: 0.3, cache: 0.03, out: 2.5 },
+    "Claude Sonnet 4.5": { in: 3.0, cache: 0.3, out: 15.0 },
+  };
+
+  /** 今日各模型用量（模拟） */
+  const TODAY = [
+    { model: "Gemini 4 Neon", input: 3100000, cache: 58600000, output: 420000, reqs: 412 },
+    { model: "Gemini 4 Hydrogen", input: 1900000, cache: 35600000, output: 310000, reqs: 236 },
+    { model: "Gemini 4 Argon", input: 800000, cache: 14300000, output: 120000, reqs: 158 },
+    { model: "Claude Sonnet 4.5", input: 700000, cache: 12100000, output: 180000, reqs: 64 },
+  ];
+
+  /** 宿主配额（所有分组同时返回）；current 表示当前所选模型所属分组 */
+  const QUOTA = {
+    normal: [
+      { group: "Gemini", current: true, five: 0.97, fiveReset: "2 小时 13 分后重置 · 18:57", week: 0.85, weekReset: "6 天 23 小时后重置 · 12/05 13:43" },
+      { group: "Claude", current: false, five: 1.0, fiveReset: "满额", week: 1.0, weekReset: "满额" },
+    ],
+    low: [
+      { group: "Gemini", current: true, five: 0.08, fiveReset: "2 小时 13 分后重置 · 18:57", week: 0.24, weekReset: "6 天 23 小时后重置 · 12/05 13:43" },
+      { group: "Claude", current: false, five: 0.62, fiveReset: "3 小时 40 分后重置 · 20:24", week: 0.9, weekReset: "4 天 2 小时后重置 · 12/03 15:14" },
+    ],
+  };
+  const quotas = () => (state.lowQuota ? QUOTA.low : QUOTA.normal);
+  const currentQuota = () => quotas().find((q) => q.current);
+  const otherQuota = () => quotas().find((q) => !q.current);
+
+  // ============================================================
+  // 2) 派生指标与格式化
+  // ============================================================
+
+  const hasData = () => state.status !== "nodata" && state.status !== "new";
+  const sum = (list, k) => list.reduce((s, x) => s + (x[k] || 0), 0);
+  const costOf = (rows) => rows.reduce((s, r) => {
+    const p = PRICES[r.model];
+    return p ? s + (r.input * p.in + r.cache * p.cache + r.output * p.out) / 1e6 : s;
+  }, 0);
+
+  /** 本会话汇总：未采到时全部为 null，展示成 “—” */
+  function sessionStats() {
+    if (!hasData()) {
+      return { input: null, cache: null, output: null, total: null, reqs: null, tps: null, tpsAvg: null, ttft: null, ttftAvg: null, hit: null, hitAvg: null, ctx: null, cost: null };
+    }
+    const t = session.turns;
+    const last = t[t.length - 1];
+    const input = sum(t, "input"), cache = sum(t, "cache"), output = sum(t, "output");
+    // 口径与 session-reader.js 一致：缓存读取不计入输入（cacheIncludedInInput=false）
+    return {
+      input, cache, output, total: input + cache + output, reqs: t.length,
+      tps: (last.output / last.decodeMs) * 1000,
+      tpsAvg: (output / sum(t, "decodeMs")) * 1000,
+      ttft: last.ttftMs / 1000, ttftAvg: sum(t, "ttftMs") / t.length / 1000,
+      hit: Core.computeCacheHitRate(last.input, last.cache, false),
+      hitAvg: Core.computeCacheHitRate(input, cache, false),
+      ctx: last.input + last.cache + last.output,
+      cost: costOf(t),
+    };
+  }
+
+  /** 按模型聚合（本会话或今日） */
+  function byModel(period) {
+    if (period === "today") return TODAY.map((r) => ({ ...r }));
+    const map = new Map();
+    for (const t of hasData() ? session.turns : []) {
+      const r = map.get(t.model) || { model: t.model, input: 0, cache: 0, output: 0, reqs: 0 };
+      r.input += t.input; r.cache += t.cache; r.output += t.output; r.reqs += 1;
+      map.set(t.model, r);
+    }
+    return Array.from(map.values());
+  }
+
+  /** Token 数字：null→“—”，0→“0”；万/亿 或 K/M 两种单位 */
+  function fmtTok(v) {
+    const n = Core.toNonNegInt(v);
+    if (n === null) return "—";
+    if (state.unit === "en") return Core.formatCompact(n);
+    if (n < 10000) return Core.formatCount(n);
+    if (n < 1e8) { const w = n / 1e4; return `${w >= 1000 ? Math.round(w) : Number(w.toFixed(1))}万`; }
+    return `${Number((n / 1e8).toFixed(2))}亿`;
+  }
+  const fmtNum = (v, d = 1) => (v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toFixed(d));
+  const fmtPct = (v) => (v === null || v === undefined ? "—" : `${Number(v.toFixed(1))}%`);
+  const fmtUsd = (v) => (v === null || v === undefined ? "—" : `$${v.toFixed(2)}`);
+  const pct = (frac) => Math.round(frac * 100);
+  // 额度色阶：剩余 ≥30% 常规，10%–30% 偏低，<10% 告急；上下文占用 ≥55% 提醒，≥80% 建议压缩
+  const quotaTone = (frac) => (frac < 0.1 ? "error" : frac < 0.3 ? "warn" : "normal");
+  const ctxTone = (frac) => (frac >= 0.8 ? "error" : frac >= 0.55 ? "warn" : "normal");
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const ic = (name, cls = "") => `<i class="codicon codicon-${name}${cls ? ` ${cls}` : ""}" aria-hidden="true"></i>`;
+  const num = (t) => `<span class="num">${t}</span>`;
+  const lab = (t) => `<span class="lab">${t}</span>`;
+  const meter = (frac) => `<span class="meter" aria-hidden="true"><i style="width:${pct(frac)}%"></i></span>`;
+  const toneIcon = (tone) => (tone === "error" ? ic("error", "tn") : tone === "warn" ? ic("warning", "tn") : "");
+  const SRC_LABEL = { local: "本地", host: "宿主", est: "估算", todo: "待核实" };
+  const srcTag = (src) => `<span class="src ${src}">${SRC_LABEL[src]}</span>`;
+
+  // ============================================================
+  // 3) 可自定义的摘要字段（顺序即窄宽度下的保留优先级）
+  //    真实插件中对应设置项 antigravityProxy.summary.titleFields / usageFields（字符串数组）
+  // ============================================================
+
+  const FIELDS = {
+    title: {
+      io: { name: "输入 · 输出", icon: "arrow-swap", src: "local" },
+      ctx: { name: "上下文占用", icon: "layers", src: "host" },
+      tps: { name: "吐字速度（上一轮）", icon: "zap", src: "local" },
+      hit: { name: "缓存命中（上一轮）", icon: "database", src: "local" },
+      total: { name: "本会话 Token 合计", icon: "symbol-numeric", src: "local" },
+      ttft: { name: "首字时长（上一轮）", icon: "watch", src: "local" },
+      cost: { name: "本会话折算费用", icon: "credit-card", src: "est" },
+    },
+    usage: {
+      q5: { name: "5 小时额度（当前分组）", icon: "clock", src: "host", group: "q" },
+      qw: { name: "每周额度（当前分组）", icon: "calendar", src: "host", group: "q" },
+      tps: { name: "吐字速度（上一轮）", icon: "zap", src: "local", group: "s" },
+      today: { name: "今日 Token", icon: "flame", src: "todo", group: "d" },
+      todayCost: { name: "今日折算费用", icon: "credit-card", src: "est", group: "d" },
+      qOther: { name: "其他分组 5 小时额度", icon: "clock", src: "host", group: "q" },
+    },
+  };
+  const DEFAULT_ORDER = {
+    title: [["io", true], ["ctx", true], ["tps", false], ["hit", false], ["total", false], ["ttft", false], ["cost", false]],
+    usage: [["q5", true], ["qw", true], ["tps", true], ["today", true], ["todayCost", false], ["qOther", false]],
+  };
+  const fieldOrder = {
+    title: DEFAULT_ORDER.title.map(([id, on]) => ({ id, on })),
+    usage: DEFAULT_ORDER.usage.map(([id, on]) => ({ id, on })),
+  };
+
+  /**
+   * 单个字段在摘要里的取值；返回 null 表示当前状态下不适用（例如 New Chat 没有会话速度）。
+   * @returns {{ lab: string, val: string, unit?: string, frac?: number, tone?: string, aria: string } | null}
+   */
+  function fieldValue(kind, id, st) {
+    if (kind === "title") {
+      switch (id) {
+        case "io": return { lab: "", val: "", aria: `输入 ${st.input === null ? "未采到" : Core.formatCount(st.input)}，输出 ${st.output === null ? "未采到" : Core.formatCount(st.output)}` };
+        case "ctx": {
+          if (st.ctx === null) return { lab: "上下文", val: "—", aria: "上下文占用未采到" };
+          const frac = st.ctx / CTX_LIMIT;
+          return { lab: "上下文", val: `${pct(frac)}%`, frac, tone: ctxTone(frac), aria: `上下文占用 ${pct(frac)}%` };
+        }
+        case "tps": return { lab: "吐字", val: fmtNum(st.tps), unit: "tok/s", aria: `上一轮吐字速度 ${fmtNum(st.tps)} tok/s` };
+        case "hit": return { lab: "缓存", val: fmtPct(st.hit), aria: `上一轮缓存命中 ${fmtPct(st.hit)}` };
+        case "total": return { lab: "合计", val: fmtTok(st.total), aria: `本会话 Token 合计 ${fmtTok(st.total)}` };
+        case "ttft": return { lab: "首字", val: fmtNum(st.ttft), unit: "s", aria: `上一轮首字时长 ${fmtNum(st.ttft)} 秒` };
+        case "cost": return { lab: "约", val: fmtUsd(st.cost), aria: `本会话折算费用约 ${fmtUsd(st.cost)}` };
+        default: return null;
+      }
+    }
+    const q = currentQuota();
+    switch (id) {
+      case "q5": return { lab: "5h", val: `${pct(q.five)}%`, frac: q.five, tone: quotaTone(q.five), aria: `${q.group} 5 小时额度剩余 ${pct(q.five)}%` };
+      case "qw": return { lab: "周", val: `${pct(q.week)}%`, frac: q.week, tone: quotaTone(q.week), aria: `${q.group} 每周额度剩余 ${pct(q.week)}%` };
+      case "qOther": { const o = otherQuota(); return { lab: `${o.group.slice(0, 1)}·5h`, val: `${pct(o.five)}%`, frac: o.five, tone: quotaTone(o.five), aria: `${o.group} 5 小时额度剩余 ${pct(o.five)}%` }; }
+      case "tps": return state.status === "new" ? null : { lab: "吐字", val: fmtNum(st.tps), unit: "tok/s", aria: `上一轮吐字速度 ${fmtNum(st.tps)} tok/s` };
+      case "today": { const t = TODAY.reduce((s, r) => s + r.input + r.cache + r.output, 0); return { lab: "今日", val: fmtTok(t), aria: `今日 Token ${fmtTok(t)}` }; }
+      case "todayCost": return { lab: "今日约", val: fmtUsd(costOf(TODAY)), aria: `今日折算费用约 ${fmtUsd(costOf(TODAY))}` };
+      default: return null;
+    }
+  }
+
+  /** 按风格渲染单个分段：返回完整形态与可选简写形态 */
+  function renderSeg(kind, id, v, st) {
+    const style = state.style;
+    const f = FIELDS[kind][id];
+    if (kind === "title" && id === "io") {
+      const i = fmtTok(st.input), o = fmtTok(st.output);
+      if (style === "c") return { full: `${ic("arrow-up")}${num(i)}${ic("arrow-down")}${num(o)}`, short: null };
+      return { full: `${lab("输入")}${num(i)}${lab("·")}${lab("输出")}${num(o)}`, short: `${num(i)}${lab("/")}${num(o)}` };
+    }
+    const t = toneIcon(v.tone);
+    const val = `${t}${num(v.val)}${v.unit ? lab(v.unit) : ""}`;
+    const valS = `${t}${num(v.val)}`;
+    if (style === "c") return { full: `${ic(f.icon)}${val}`, short: v.unit ? `${ic(f.icon)}${valS}` : null };
+    if (style === "d" && v.frac !== undefined) return { full: `${lab(v.lab)}${meter(v.frac)}${val}`, short: `${lab(v.lab)}${meter(v.frac)}${t}` };
+    return { full: `${lab(v.lab)}${val}`, short: v.unit ? `${lab(v.lab)}${valS}` : null };
+  }
+
+  /** D 风格图标态：环形进度展示当前分组两项额度中较低的一项 */
+  function ring(frac) {
+    const r = 6, c = 2 * Math.PI * r;
+    return `<svg class="ring" viewBox="0 0 16 16" data-tone="${quotaTone(frac)}"><circle class="bg" cx="8" cy="8" r="${r}"/><circle class="fg" cx="8" cy="8" r="${r}" stroke-dasharray="${(c * frac).toFixed(2)} ${c.toFixed(2)}"/></svg>`;
+  }
+
+  function slotHtml(kind, st) {
+    const parts = [];
+    const arias = [];
+    let prevGroup = "";
+    fieldOrder[kind].filter((x) => x.on).forEach((x, idx) => {
+      const v = fieldValue(kind, x.id, st);
+      if (!v) return;
+      const r = renderSeg(kind, x.id, v, st);
+      const g = FIELDS[kind][x.id].group || "";
+      const div = kind === "usage" && prevGroup && g !== prevGroup ? " div" : "";
+      prevGroup = g;
+      const tone = v.tone && v.tone !== "normal" ? ` data-tone="${v.tone}"` : "";
+      const short = r.short ? `<span class="s">${r.short}</span>` : "";
+      parts.push(`<span class="seg${div}" data-p="${idx + 1}"${tone}><span class="f">${r.full}</span>${short}</span>`);
+      arias.push(v.aria);
+    });
+    const run = kind === "title" && state.status === "running" ? '<span class="run" aria-hidden="true"></span>' : "";
+    let icon;
+    if (kind === "title") icon = ic("pulse");
+    else {
+      const q = currentQuota();
+      const worst = Math.min(q.five, q.week);
+      icon = state.style === "d" ? ring(worst) : `<span data-tone="${quotaTone(worst)}">${ic("dashboard", "tn")}</span>`;
+    }
+    const name = kind === "title" ? "会话概览" : "额度与用量";
+    const aria = `${name}：${arias.join("，") || "未选择常显字段"}${run ? "，运行中" : ""}。按 Enter 展开详情`;
+    return `<button type="button" class="sum" data-kind="${kind}" aria-label="${esc(aria)}" aria-haspopup="dialog" aria-expanded="false" aria-controls="${kind === "title" ? "pop-top" : "pop-bot"}">`
+      + `${run}<span class="segs">${parts.join("")}</span><span class="ico" aria-hidden="true">${icon}</span></button>`;
+  }
+
+  // ============================================================
+  // 4) 自适配：完整 → 简写 → 逐段隐藏 → 收成图标 → 隐藏
+  // ============================================================
+  function fitSlot(slot, budget) {
+    const sumEl = slot.querySelector(".sum");
+    if (!sumEl) return "—";
+    slot.hidden = false;
+    slot.classList.remove("is-icon");
+    slot.style.maxWidth = `${budget}px`;
+    const segs = Array.from(slot.querySelectorAll(".seg")).sort((a, b) => Number(b.dataset.p) - Number(a.dataset.p));
+    segs.forEach((s) => { s.hidden = false; s.classList.remove("is-short"); });
+    const fits = () => sumEl.offsetWidth <= budget;
+    const shown = () => slot.querySelectorAll(".seg:not([hidden])").length;
+    if (segs.length > 0) {
+      if (fits()) return `完整 ${shown()} 段`;
+      for (const s of segs) {
+        if (!s.querySelector(".s")) continue;
+        s.classList.add("is-short");
+        if (fits()) return `简写 ${shown()} 段`;
+      }
+      for (const s of segs.slice(0, -1)) {
+        s.hidden = true;
+        if (fits()) return `保留 ${shown()} 段`;
+      }
+    }
+    slot.classList.add("is-icon");
+    if (fits()) return "收成图标";
+    slot.hidden = true;
+    return "空间不足，隐藏";
+  }
+
+  // ============================================================
+  // 5) 展开面板的通用小部件
+  // ============================================================
+
+  const tile = ({ icon, cls = "k-acc", label, value, unit = "", sub = "", src = "", sm = false }) =>
+    `<div class="tile${sm ? " sm" : ""}"><div class="tile-k">${ic(icon, cls)}<span>${label}</span></div>`
+    + `<div class="tile-v">${value}${unit && value !== "—" ? `<small>${unit}</small>` : ""}</div>${sub || src ? `<div class="tile-s">${src ? `${srcTag(src)} ` : ""}${sub}</div>` : ""}</div>`; // 来源标签放在说明行，避免挤掉字段名
+  const secH = (icon, title, aux = "", src = "", extra = "") =>
+    `<div class="sec-h">${ic(icon)}<span>${title}</span>${src ? srcTag(src) : ""}<span class="grow"></span>${extra}${aux ? `<span class="aux">${aux}</span>` : ""}</div>`;
+  const lg = (color, name, val) => `<span class="lg"><i class="dot" style="background:var(${color})"></i><span class="nm">${name}</span><span class="vl">${val}</span></span>`;
+  /** 构成条：flex 比例分配宽度，段间 2px 间隙 */
+  const flexStack = (parts, label) => `<div class="stack" role="img" aria-label="${esc(label)}">${parts.filter((p) => p.v > 0).map((p) => `<i style="flex:${p.v} 1 0;background:var(${p.c})"></i>`).join("")}</div>`;
+  /** 占用条：按上限计算宽度，剩余部分露出轨道色 */
+  const usageStack = (parts, limit, label) => `<div class="stack thin" role="img" aria-label="${esc(label)}">${parts.filter((p) => p.v > 0).map((p) => `<i style="width:${((p.v / limit) * 100).toFixed(2)}%;background:var(${p.c})"></i>`).join("")}</div>`;
+
+  function headHtml(kind) {
+    const isTop = kind === "title";
+    const editing = isTop ? state.editTop : state.editBot;
+    const statusText = state.status === "running" ? "运行中" : state.status === "nodata" ? "尚未采到数据" : "空闲";
+    const sub = isTop
+      ? `${state.status === "running" ? '<span class="run" aria-hidden="true"></span>' : ""}${statusText} · <code>${session.shortId}</code>`
+      : `宿主数据 · 刷新于 ${Core.formatShortTime(state.refreshedAt)}`;
+    const refresh = isTop ? "" : `<button type="button" class="ib sm" data-act="refresh" data-fkey="refresh" aria-label="刷新额度">${ic("refresh")}</button>`;
+    return `<header class="pop-h"><span class="pop-ic" aria-hidden="true">${ic(isTop ? "pulse" : "dashboard")}</span>`
+      + `<div class="pop-t"><b>${isTop ? "会话概览" : "额度与用量"}</b><span class="pop-sub">${sub}</span></div>${refresh}`
+      + `<button type="button" class="ib sm" data-act="edit" data-fkey="edit" aria-pressed="${editing}" aria-label="自定义摘要字段">${ic("settings-gear")}</button>`
+      + `<button type="button" class="ib sm" data-act="close" data-fkey="close" aria-label="关闭">${ic("close")}</button></header>`;
+  }
+
+  function editorHtml(kind) {
+    const list = fieldOrder[kind];
+    let ord = 0;
+    const items = list.map((x, i) => {
+      const f = FIELDS[kind][x.id];
+      const n = x.on ? String(++ord) : "";
+      return `<li><span class="ord">${n}</span><label><input type="checkbox" data-field="${kind}:${x.id}" data-fkey="f:${x.id}"${x.on ? " checked" : ""}>${ic(f.icon)}<span>${f.name}</span></label>${srcTag(f.src)}`
+        + `<button type="button" class="ib sm" data-act="up" data-id="${x.id}" data-fkey="up:${x.id}" aria-label="上移 ${f.name}"${i === 0 ? " disabled" : ""}>${ic("chevron-up")}</button>`
+        + `<button type="button" class="ib sm" data-act="down" data-id="${x.id}" data-fkey="down:${x.id}" aria-label="下移 ${f.name}"${i === list.length - 1 ? " disabled" : ""}>${ic("chevron-down")}</button></li>`;
+    }).join("");
+    const key = kind === "title" ? "titleFields" : "usageFields";
+    return `<div class="pop-b"><div class="sec">${secH("settings-gear", "摘要显示字段", `已选 ${ord} 项`)}`
+      + `<p class="fl-note">勾选要在摘要里常显的字段。序号越小越优先保留，宽度不够时从末尾开始收起。真实插件对应设置项 <code>antigravityProxy.summary.${key}</code>。</p>`
+      + `<ol class="fl">${items}</ol><div class="fl-act"><button type="button" class="btn" data-act="reset" data-fkey="reset">恢复默认</button>`
+      + `<button type="button" class="btn primary" data-act="done" data-fkey="done">完成</button></div></div></div>`;
+  }
+
+  // ============================================================
+  // 6) 会话概览（标题行展开）
+  // ============================================================
+
+  function barsHtml() {
+    const all = hasData() ? session.turns : [];
+    const t = all.slice(-CHART_TURNS);
+    if (t.length === 0) return '<p class="fl-note">尚未采到逐轮数据。</p>';
+    const start = all.length - t.length + 1;
+    const max = Math.max(...t.map((x) => x.input + x.cache + x.output));
+    const h = (v) => `${((v / max) * 100).toFixed(2)}%`;
+    const bars = t.map((x, i) => {
+      const n = start + i;
+      const aria = `第 ${n} 轮：输入 ${Core.formatCount(x.input)}，缓存读取 ${Core.formatCount(x.cache)}，输出 ${Core.formatCount(x.output)}`;
+      return `<button type="button" class="bar" data-turn="${n}" aria-label="${aria}"><i style="height:${h(x.input)};background:var(--s-in)"></i>`
+        + `<i style="height:${h(x.cache)};background:var(--s-cache)"></i><i style="height:${h(x.output)};background:var(--s-out)"></i></button>`;
+    }).join("");
+    return `<div class="bars" data-chart="turns">${bars}<div class="vt" hidden></div></div><div class="bars-x"><span>#${start}</span><span>#${start + t.length - 1}</span></div>`;
+  }
+
+  function topBodyHtml(st) {
+    const nd = st.total === null;
+    const hero = `<div class="tiles">${tile({ icon: "symbol-numeric", label: "本会话 Token", value: fmtTok(st.total), sub: nd ? "尚未采到" : `共 ${st.reqs} 轮请求`, src: "local" })}`
+      + `${tile({ icon: "zap", label: "吐字速度", value: fmtNum(st.tps), unit: "tok/s", sub: nd ? "上一轮 · 会话均值 —" : `上一轮 · 会话均值 ${fmtNum(st.tpsAvg)}`, src: "local" })}</div>`;
+
+    const comp = `<div class="sec">${secH("pie-chart", "Token 构成", "缓存不计入输入", "local")}`
+      + (nd ? "" : flexStack([{ v: st.input, c: "--s-in" }, { v: st.cache, c: "--s-cache" }, { v: st.output, c: "--s-out" }], "本会话 Token 构成"))
+      + `<div class="legend">${lg("--s-in", "输入", fmtTok(st.input))}${lg("--s-cache", "缓存读取", fmtTok(st.cache))}${lg("--s-out", "输出", fmtTok(st.output))}</div></div>`;
+
+    const turns = `<div class="sec">${secH("graph", "逐轮用量", `最近 ${CHART_TURNS} 轮`, "local")}${barsHtml()}</div>`;
+
+    // 上下文构成比例来自宿主 tokenBreakdown；本稿用固定比例模拟
+    let ctx;
+    if (st.ctx === null) {
+      ctx = `<div class="sec">${secH("layers", "上下文窗口", "", "host")}<p class="fl-note">尚未采到上下文数据。</p></div>`;
+    } else {
+      const parts = [{ v: st.ctx * 0.08, c: "--c-sys" }, { v: st.ctx * 0.15, c: "--c-tdef" }, { v: st.ctx * 0.62, c: "--c-tret" }, { v: st.ctx * 0.15, c: "--c-chat" }];
+      const frac = st.ctx / CTX_LIMIT;
+      const tone = ctxTone(frac);
+      const sub = 22180;
+      const warn = tone === "normal" ? "" : `<div class="tile-s" data-tone="${tone}">${toneIcon(tone)} 已用 ${pct(frac)}%，${tone === "error" ? "建议压缩上下文" : "接近提醒线"}</div>`;
+      ctx = `<div class="sec">${secH("layers", "上下文窗口", `上限 ${fmtTok(CTX_LIMIT)}`, "host")}`
+        + `<div class="ctx-row"><div class="ctx-top"><span class="nm">主 Agent</span><span class="vl">${fmtTok(st.ctx)} <small>/ ${fmtTok(CTX_LIMIT)} · ${pct(frac)}%</small></span></div>${usageStack(parts, CTX_LIMIT, `主 Agent 上下文占用 ${pct(frac)}%`)}${warn}</div>`
+        + `<div class="ctx-row"><div class="ctx-top"><span class="nm">子 Agent · 图片素材生成</span><span class="vl">${fmtTok(sub)} <small>/ ${fmtTok(CTX_LIMIT)}</small></span></div>${usageStack([{ v: sub * 0.3, c: "--c-sys" }, { v: sub * 0.2, c: "--c-tdef" }, { v: sub * 0.5, c: "--c-chat" }], CTX_LIMIT, "子 Agent 上下文占用")}</div>`
+        + `<div class="legend">${lg("--c-sys", "系统提示", fmtTok(parts[0].v))}${lg("--c-tdef", "工具定义", fmtTok(parts[1].v))}${lg("--c-tret", "工具返回", fmtTok(parts[2].v))}${lg("--c-chat", "对话", fmtTok(parts[3].v))}</div></div>`;
+    }
+
+    const live = `<div class="sec">${secH("dashboard", "实时指标", "上一轮 / 会话均值")}<div class="tiles">`
+      + tile({ icon: "database", cls: "k-mut", label: "缓存命中", value: fmtPct(st.hit), sub: `均值 ${fmtPct(st.hitAvg)}`, src: "local", sm: true })
+      + tile({ icon: "watch", cls: "k-mut", label: "首字时长", value: fmtNum(st.ttft), unit: "s", sub: `均值 ${fmtNum(st.ttftAvg)} s`, src: "local", sm: true })
+      + tile({ icon: "history", cls: "k-mut", label: "请求轮数", value: st.reqs === null ? "—" : String(st.reqs), sub: "失败 0", src: "local", sm: true })
+      + tile({ icon: "credit-card", cls: "k-mut", label: "折算费用", value: fmtUsd(st.cost), sub: "示例价目，仅供参考", src: "est", sm: true })
+      + "</div></div>";
+
+    const foot = `<footer class="pop-f"><span>${state.note || `数据更新于 ${nd ? "—" : Core.formatShortTime(session.sampledAt)}`}</span>`
+      + `<button type="button" class="btn" data-act="monitor" data-fkey="monitor">${ic("link-external")}打开完整监控</button></footer>`;
+    return `<div class="pop-b">${hero}${comp}${turns}${ctx}${live}</div>${foot}`;
+  }
+
+  // ============================================================
+  // 7) 额度与用量（底部展开）
+  // ============================================================
+
+  function qrow(icon, label, frac, reset) {
+    const tone = quotaTone(frac);
+    return `<div class="qrow" data-tone="${tone}"><span class="ql">${ic(icon)}${label}</span>`
+      + `<span class="qbar" role="img" aria-label="${label}剩余 ${pct(frac)}%"><i style="width:${pct(frac)}%"></i></span>`
+      + `<span class="qp">${toneIcon(tone)}${pct(frac)}%</span><span class="qr">${reset}</span></div>`;
+  }
+
+  function botBodyHtml(st) {
+    const groups = quotas().map((q) => `<div class="qgroup"><div class="qg-h">${q.group}${q.current ? '<span class="badge">当前模型</span>' : ""}</div>`
+      + qrow("clock", "5 小时", q.five, q.fiveReset) + qrow("calendar", "每周", q.week, q.weekReset) + "</div>").join("");
+    const quota = `<div class="sec">${secH("dashboard", "额度", "所有分组", "host")}${groups}</div>`;
+
+    const isNew = state.status === "new";
+    const period = state.period;
+    const rows = byModel(period).map((r) => ({ ...r, tok: r.input + r.cache + r.output, cost: costOf([r]) })).sort((a, b) => b.tok - a.tok);
+    const total = rows.reduce((s, r) => s + r.tok, 0);
+    const tIn = sum(rows, "input"), tCache = sum(rows, "cache"), tOut = sum(rows, "output"), tReq = sum(rows, "reqs");
+    const empty = rows.length === 0;
+    const toggle = `<span class="seg-btns sm" role="group" aria-label="统计范围">`
+      + `<button type="button" data-act="period" data-id="today" data-fkey="p:today" aria-pressed="${period === "today"}">今日</button>`
+      + `<button type="button" data-act="period" data-id="session" data-fkey="p:session" aria-pressed="${period === "session"}"${isNew ? " disabled" : ""}>本会话</button></span>`;
+    const name = period === "today" ? "今日" : "本会话";
+    const usage = `<div class="sec">${secH("flame", `${name}用量`, "", period === "today" ? "todo" : "local", toggle)}<div class="tiles">`
+      + tile({ icon: "symbol-numeric", label: "Token 合计", value: empty ? "—" : fmtTok(total), sub: empty ? "尚未采到" : `${tReq} 次请求`, src: period === "today" ? "todo" : "local" })
+      + tile({ icon: "credit-card", label: "折算费用", value: empty ? "—" : fmtUsd(costOf(rows)), sub: "示例价目，仅供参考", src: "est" }) + "</div>"
+      + (empty ? "" : flexStack([{ v: tIn, c: "--s-in" }, { v: tCache, c: "--s-cache" }, { v: tOut, c: "--s-out" }], `${name} Token 构成`))
+      + `<div class="legend">${lg("--s-in", "输入", empty ? "—" : fmtTok(tIn))}${lg("--s-cache", "缓存读取", empty ? "—" : fmtTok(tCache))}${lg("--s-out", "输出", empty ? "—" : fmtTok(tOut))}</div></div>`;
+
+    const models = `<div class="sec">${secH("pie-chart", "模型消耗占比", "按 Token · 折算美元", "local")}`
+      + (empty ? '<p class="fl-note">尚未采到数据。</p>' : rows.map((r) => {
+        const share = total > 0 ? (r.tok / total) * 100 : 0;
+        return `<div class="mrow"><div class="mrow-t"><span class="nm">${r.model}</span><span class="vl"><b>${Math.round(share)}%</b> · ${fmtTok(r.tok)} · ${fmtUsd(r.cost)}</span></div>`
+          + `<div class="mbar" role="img" aria-label="${r.model} 占 ${Math.round(share)}%"><i style="width:${share.toFixed(1)}%"></i></div>`
+          + `<div class="mrow-s">输入 ${fmtTok(r.input)} · 缓存 ${fmtTok(r.cache)} · 输出 ${fmtTok(r.output)} · ${r.reqs} 次</div></div>`;
+      }).join("")) + "</div>";
+
+    const speed = isNew ? "" : `<div class="sec">${secH("zap", "本会话速度", "上一轮 / 会话均值", "local")}<div class="tiles">`
+      + tile({ icon: "zap", cls: "k-mut", label: "吐字速度", value: fmtNum(st.tps), unit: "tok/s", sub: `均值 ${fmtNum(st.tpsAvg)}`, sm: true })
+      + tile({ icon: "watch", cls: "k-mut", label: "首字时长", value: fmtNum(st.ttft), unit: "s", sub: `均值 ${fmtNum(st.ttftAvg)} s`, sm: true }) + "</div></div>";
+
+    const foot = `<footer class="pop-f"><span>${state.note || "价格为示例价目（美元 / 百万 Token）"}</span>`
+      + `<button type="button" class="btn" data-act="price" data-fkey="price">${ic("settings-gear")}编辑价目</button></footer>`;
+    return `<div class="pop-b">${quota}${usage}${models}${speed}</div>${foot}`;
+  }
+
+  // ============================================================
+  // 8) 整体渲染、交互与自适配调度
+  // ============================================================
+
+  const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+  const root = document.documentElement;
+  const panel = $("panel"), ttl = $("ttl"), tzone = $("tzone"), tslot = $("tslot"), uzone = $("uzone"), uslot = $("uslot");
+  const popTop = $("pop-top"), popBot = $("pop-bot"), bodyEl = $("body"), dbg = $("dbg");
+
+  function fitAll() {
+    const titleBudget = Math.max(0, tzone.clientWidth - Math.min(ttl.scrollWidth, TITLE_MIN) - TITLE_GAP);
+    const t = state.status === "new" ? "New Chat 不显示" : fitSlot(tslot, titleBudget);
+    const u = fitSlot(uslot, uzone.clientWidth);
+    dbg.textContent = `标题摘要：${t}　底部摘要：${u}`;
+  }
+
+  function renderAll() {
+    const active = /** @type {HTMLElement | null} */ (document.activeElement);
+    const fkey = active && active.dataset ? active.dataset.fkey || (active.classList.contains("sum") ? `sum:${active.dataset.kind}` : "") : "";
+    const st = sessionStats();
+    const isNew = state.status === "new";
+    if (isNew) { state.openTop = false; state.editTop = false; if (state.period === "session") state.period = "today"; }
+
+    panel.className = `panel style-${state.style}`;
+    ttl.innerHTML = isNew ? "New Chat" : `<span class="ws">${session.workspace}</span><span class="sl">/</span>${session.title}`;
+    ttl.title = isNew ? "" : `${session.workspace} / ${session.title}`;
+    bodyEl.classList.toggle("empty", isNew);
+    tslot.innerHTML = isNew ? "" : slotHtml("title", st);
+    uslot.innerHTML = slotHtml("usage", st);
+    tslot.querySelectorAll(".sum").forEach((b) => { b.dataset.fkey = "sum:title"; b.setAttribute("aria-expanded", String(state.openTop)); });
+    uslot.querySelectorAll(".sum").forEach((b) => { b.dataset.fkey = "sum:usage"; b.setAttribute("aria-expanded", String(state.openBot)); });
+
+    popTop.classList.toggle("open", state.openTop);
+    popTop.innerHTML = state.openTop ? headHtml("title") + (state.editTop ? editorHtml("title") : topBodyHtml(st)) : "";
+    popBot.classList.toggle("open", state.openBot);
+    popBot.innerHTML = state.openBot ? headHtml("usage") + (state.editBot ? editorHtml("usage") : botBodyHtml(st)) : "";
+    fitAll();
+
+    // 重绘后把焦点还给同一个控件，避免运行中刷新打断键盘操作
+    if (fkey) {
+      const again = /** @type {HTMLElement | null} */ (panel.querySelector(`[data-fkey="${fkey}"]`));
+      if (again && again !== document.activeElement) again.focus({ preventScroll: true });
+    }
+  }
+
+  /** 关闭面板并把焦点还给对应摘要 */
+  function closePop(kind, refocus) {
+    if (kind === "title") { state.openTop = false; state.editTop = false; } else { state.openBot = false; state.editBot = false; }
+    state.note = "";
+    renderAll();
+    if (refocus) {
+      const chip = /** @type {HTMLElement | null} */ (panel.querySelector(`[data-fkey="sum:${kind}"]`));
+      if (chip) chip.focus();
+    }
+  }
+
+  panel.addEventListener("click", (e) => {
+    const target = /** @type {HTMLElement} */ (e.target);
+    const chip = target.closest(".sum");
+    if (chip) {
+      const kind = chip.dataset.kind;
+      const wasOpen = kind === "title" ? state.openTop : state.openBot;
+      // 同一时间只展开一个面板（“同时展开两个面板”按钮除外）
+      state.openTop = kind === "title" ? !wasOpen : false;
+      state.openBot = kind === "usage" ? !wasOpen : false;
+      state.editTop = false; state.editBot = false; state.note = "";
+      renderAll();
+      return;
+    }
+    const btn = target.closest("[data-act]");
+    if (!btn || btn.disabled) return;
+    const kind = btn.closest("#pop-top") ? "title" : "usage";
+    const act = btn.dataset.act;
+    const list = fieldOrder[kind];
+    const idx = list.findIndex((x) => x.id === btn.dataset.id);
+    if (act === "close") { closePop(kind, true); return; }
+    if (act === "edit") { if (kind === "title") state.editTop = !state.editTop; else state.editBot = !state.editBot; }
+    else if (act === "done") { if (kind === "title") state.editTop = false; else state.editBot = false; }
+    else if (act === "reset") { fieldOrder[kind] = DEFAULT_ORDER[kind].map(([id, on]) => ({ id, on })); }
+    else if (act === "up" && idx > 0) { [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]]; }
+    else if (act === "down" && idx >= 0 && idx < list.length - 1) { [list[idx + 1], list[idx]] = [list[idx], list[idx + 1]]; }
+    else if (act === "period") { state.period = btn.dataset.id; }
+    else if (act === "refresh") { state.refreshedAt = Date.now(); }
+    else if (act === "monitor") { state.note = "演示：这里会打开现有的会话监控页"; }
+    else if (act === "price") { state.note = "演示：这里会打开价目设置"; }
+    renderAll();
+  });
+
+  panel.addEventListener("change", (e) => {
+    const input = /** @type {HTMLInputElement} */ (e.target);
+    if (!input.dataset.field) return;
+    const [kind, id] = input.dataset.field.split(":");
+    const item = fieldOrder[kind].find((x) => x.id === id);
+    if (item) item.on = input.checked;
+    renderAll();
+  });
+
+  // 逐轮柱图：悬停或键盘聚焦显示该轮数值
+  function showBarTip(bar) {
+    const box = bar.closest(".bars");
+    const vt = box && box.querySelector(".vt");
+    const t = session.turns[Number(bar.dataset.turn) - 1];
+    if (!vt || !t) return;
+    vt.innerHTML = `<b>第 ${bar.dataset.turn} 轮 · ${t.model}</b><div class="legend">${lg("--s-in", "输入", fmtTok(t.input))}${lg("--s-cache", "缓存读取", fmtTok(t.cache))}${lg("--s-out", "输出", fmtTok(t.output))}</div>`
+      + `<div class="tile-s">吐字 ${fmtNum((t.output / t.decodeMs) * 1000)} tok/s · 首字 ${fmtNum(t.ttftMs / 1000)} s</div>`;
+    vt.hidden = false;
+    const left = bar.offsetLeft + bar.offsetWidth / 2 - vt.offsetWidth / 2;
+    vt.style.left = `${Math.max(0, Math.min(left, box.clientWidth - vt.offsetWidth))}px`;
+  }
+  const hideBarTips = () => panel.querySelectorAll(".vt").forEach((v) => { v.hidden = true; });
+  panel.addEventListener("pointerover", (e) => { const b = e.target.closest && e.target.closest(".bar"); if (b) showBarTip(b); });
+  panel.addEventListener("pointerout", (e) => { if (e.target.closest && e.target.closest(".bars") && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".bars"))) hideBarTips(); });
+  panel.addEventListener("focusin", (e) => { const b = e.target.closest && e.target.closest(".bar"); if (b) showBarTip(b); else hideBarTips(); });
+
+  // Esc：先收起柱图提示，再关闭焦点所在的面板；点面板外部收起全部
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const a = /** @type {HTMLElement | null} */ (document.activeElement);
+    const inTop = a && a.closest && (a.closest("#pop-top") || a.dataset.fkey === "sum:title");
+    const inBot = a && a.closest && (a.closest("#pop-bot") || a.dataset.fkey === "sum:usage");
+    if (inTop && state.openTop) closePop("title", true);
+    else if (inBot && state.openBot) closePop("usage", true);
+    else if (state.openTop) closePop("title", false);
+    else if (state.openBot) closePop("usage", false);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    const t = /** @type {HTMLElement} */ (e.target);
+    if (t.closest(".pop") || t.closest(".sum") || t.closest("#openBoth")) return;
+    if (state.openTop || state.openBot) { state.openTop = false; state.openBot = false; state.editTop = false; state.editBot = false; state.note = ""; renderAll(); }
+  });
+
+  // ---------- 顶部控制条 ----------
+  const widthInput = /** @type {HTMLInputElement} */ ($("w"));
+  function applyWidth(w) {
+    root.style.setProperty("--pw", `${w}px`);
+    widthInput.value = String(w);
+    $("wv").textContent = `${w}px`;
+  }
+  widthInput.addEventListener("input", () => applyWidth(Number(widthInput.value)));
+  document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => applyWidth(Number(b.dataset.preset))));
+  document.querySelectorAll("[data-set]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.set;
+    state[k] = b.dataset.val;
+    document.querySelectorAll(`[data-set="${k}"]`).forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    if (k === "theme") root.dataset.theme = state.theme;
+    renderAll();
+  }));
+  $("low").addEventListener("change", (e) => { state.lowQuota = e.target.checked; renderAll(); });
+  $("srcs").addEventListener("change", (e) => { panel.dataset.src = e.target.checked ? "on" : ""; fitAll(); });
+  $("rm").addEventListener("change", (e) => { root.dataset.motion = e.target.checked ? "reduce" : ""; });
+  $("openBoth").addEventListener("click", () => {
+    state.openTop = state.status !== "new";
+    state.openBot = true;
+    state.editTop = false; state.editBot = false; state.note = "";
+    renderAll();
+  });
+
+  // 宽度变化（滑块、窗口缩放、字体加载）时重新摆放摘要
+  let raf = 0;
+  const ro = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(fitAll); });
+  ro.observe(tzone);
+  ro.observe(uzone);
+
+  // 运行中：模拟同一会话持续产生新的一轮，演示“新数据到达 → 摘要与面板刷新 → 重新适配”
+  setInterval(() => {
+    if (state.status !== "running") return;
+    const last = session.turns[session.turns.length - 1];
+    session.turns.push(makeTurn(last.cache));
+    session.sampledAt = Date.now();
+    renderAll();
+  }, 2400);
+
+  applyWidth(Number(widthInput.value));
+  renderAll();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitAll);
+})();
+</script>
+</body>
+</html>

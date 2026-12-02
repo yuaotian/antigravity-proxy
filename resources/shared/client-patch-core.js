@@ -4,7 +4,8 @@
 /**
  * 桌面客户端补丁检测与部署核心（IDE 插件与桌面 MCP 插件共用，零外部依赖）。
  *
- * 约定：只补缺失文件、已存在的文件一律不覆盖；不弹窗、不结束任何进程；
+ * 约定：deployClientPatch 只补缺失文件、已存在的文件一律不覆盖；不弹窗、不结束任何进程；
+ * 唯一例外是 updateClientDll：只在用户明确点击「更新 DLL」后调用，先把旧 DLL 改名保留再换入新文件，失败回滚；
  * 单文件复制走「同目录临时文件 + SHA-256 校验 + rename」。
  * 唯一源文件在 resources/shared/，由 build.ps1 复制进 VSIX 与桌面插件，避免两份拷贝漂移。
  */
@@ -177,6 +178,78 @@ function deployClientPatch(clientDir, sources, t) {
   }
 }
 
+/** updateClientDll 改名保留的旧 DLL 文件名前缀；清理只认这个前缀，不碰用户自己命名的备份 */
+const OLD_DLL_PREFIX = "version.dll.agp-old-";
+const KEEP_OLD_DLLS = 3;
+
+/**
+ * 只读比对客户端目录里的 version.dll 与插件内置的 version.dll。
+ * status：noPayload（插件没带 DLL）/ missing（客户端目录没有 DLL）/ same / different。
+ * @param {string} clientDir
+ * @param {string} payloadDll
+ */
+function compareClientDll(clientDir, payloadDll) {
+  const dllPath = path.join(clientDir, "version.dll");
+  const payloadSha = payloadDll ? sha256OrUndefined(payloadDll) : undefined;
+  if (!payloadSha) return { status: "noPayload", dllPath };
+  const installedSha = sha256OrUndefined(dllPath);
+  if (!installedSha) return { status: "missing", dllPath, payloadSha };
+  return { status: installedSha === payloadSha ? "same" : "different", dllPath, installedSha, payloadSha };
+}
+
+/** 只清理本工具改名保留的旧 DLL，保留最近 KEEP_OLD_DLLS 份；仍被运行中的客户端占用而删不掉时静默跳过 */
+function pruneOldDlls(clientDir) {
+  try {
+    const names = fs.readdirSync(clientDir).filter((n) => n.startsWith(OLD_DLL_PREFIX)).sort();
+    for (const n of names.slice(0, Math.max(0, names.length - KEEP_OLD_DLLS))) fs.unlinkSync(path.join(clientDir, n));
+  } catch { /* 清理失败不影响更新结果 */ }
+}
+
+/**
+ * 用插件内置的 version.dll 更新客户端目录里的 DLL（仅在用户明确点击后调用；deployClientPatch 仍然只补缺失）。
+ * 顺序：校验新文件 → 旧 DLL 改名保留 → 新文件 rename 换入；换入失败时把旧 DLL 改回。
+ * Windows 上运行中的 DLL 通常可以改名、不能覆盖（待在隔离副本实测）；新 DLL 要等客户端下次启动才会加载，本函数不结束任何进程。
+ * 失败原因 reason：noDllSource / archMismatch / io。
+ * @param {string} clientDir
+ * @param {string} payloadDll
+ * @param {(key: string, params?: Record<string, any>) => string} [t]
+ * @returns {{ ok: true, changed: boolean, backupPath?: string } | { ok: false, reason: string, error?: string }}
+ */
+function updateClientDll(clientDir, payloadDll, t) {
+  const cmp = compareClientDll(clientDir, payloadDll);
+  if (cmp.status === "noPayload") return { ok: false, reason: "noDllSource" };
+  if (cmp.status === "same") return { ok: true, changed: false };
+  // 架构必须一致：x86 的 version.dll 被 x64 主程序加载会直接启动失败；读不到架构时同样保守拒绝
+  const exeMachine = readPeMachine(path.join(clientDir, CLIENT_EXE_NAME));
+  const dllMachine = readPeMachine(payloadDll);
+  if (exeMachine === null || dllMachine === null || exeMachine !== dllMachine) {
+    return { ok: false, reason: "archMismatch", error: `exe=${hex(exeMachine)}, dll=${hex(dllMachine)}` };
+  }
+  const tmp = `${cmp.dllPath}.agp-${process.pid}-${Date.now()}.tmp`;
+  let oldPath = "";
+  try {
+    fs.copyFileSync(payloadDll, tmp);
+    if (sha256OrUndefined(tmp) !== cmp.payloadSha) throw new Error(t ? t("guard.shaMismatch") : "SHA-256 mismatch");
+    if (cmp.status === "different") {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+      oldPath = path.join(clientDir, OLD_DLL_PREFIX + stamp);
+      fs.renameSync(cmp.dllPath, oldPath);
+    }
+    try {
+      fs.renameSync(tmp, cmp.dllPath);
+    } catch (e) {
+      if (oldPath) { try { fs.renameSync(oldPath, cmp.dllPath); } catch { /* 改回失败时旧 DLL 仍以改名后的文件保留 */ } }
+      throw e;
+    }
+    pruneOldDlls(clientDir);
+    return { ok: true, changed: true, ...(oldPath ? { backupPath: oldPath } : {}) };
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* 临时文件可能不存在 */ }
+    const err = /** @type {NodeJS.ErrnoException} */ (e);
+    return { ok: false, reason: "io", error: `${err.code || "ERROR"}: ${err.message}` };
+  }
+}
+
 module.exports = {
   CLIENT_EXE_NAME,
   statOrNull,
@@ -186,4 +259,6 @@ module.exports = {
   checkClientPatch,
   readPeMachine,
   deployClientPatch,
+  compareClientDll,
+  updateClientDll,
 };

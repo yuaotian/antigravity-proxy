@@ -134,14 +134,43 @@ async function linkStatus(opts) {
   };
 }
 
+/** IDE 注册的 URL 协议打开配套插件详情页的固定地址（常量，没有用户输入）；该协议只打开详情页，不会自动安装，仍需用户点「安装」 */
+const IDE_EXTENSION_URL = `antigravity-ide:extension/${IDE_EXTENSION_ID}`;
+
+/** 默认打开方式：explorer.exe 交给系统协议处理器。explorer 成功时也常返回退出码 1，所以进程确实跑起来（退出码为数字）就算成功，启动失败（ENOENT 等字符串错误码）才算失败 */
+function defaultOpen(file, args, env) {
+  return new Promise((resolve) => {
+    execFile(file, args, { env, timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+      const launched = !err || typeof err.code === 'number';
+      resolve({ ok: launched, output: String(stdout || '') + String(stderr || '') });
+    });
+  });
+}
+
+/**
+ * 经系统 URL 协议处理器在 IDE 里打开配套插件详情页（须在用户点击后调用；不安装、不联网、不结束任何进程）。
+ * 本地没有 VSIX 时作为兜底；失败原因 reason：noIde / openFailed。
+ * @param {{ ideDir: string, run?: Function, env?: NodeJS.ProcessEnv }} opts
+ */
+async function openIdeExtensionPage(opts) {
+  if (!opts.ideDir) return { ok: false, reason: 'noIde' };
+  // 这里不是跑 cli.js，不设置 ELECTRON_RUN_AS_NODE，避免把 Node 模式带给协议处理器启动的 IDE
+  const env = ideEnv(opts.env);
+  delete env.ELECTRON_RUN_AS_NODE;
+  const r = await (opts.run || defaultOpen)('explorer.exe', [IDE_EXTENSION_URL], env);
+  return r.ok ? { ok: true } : { ok: false, reason: 'openFailed', error: tail(r) };
+}
+
 module.exports = {
   IDE_EXE_NAME,
   IDE_EXTENSION_ID,
+  IDE_EXTENSION_URL,
   findIdeDir,
   findVsix,
   ideEnv,
   listIdeExtension,
   installIdeExtension,
+  openIdeExtensionPage,
   restoreClientPatch,
   linkStatus,
 };

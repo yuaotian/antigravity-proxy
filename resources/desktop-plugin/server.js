@@ -16,6 +16,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { buildDesktopAppHtml } = require("./ui-builder");
+const { detectIdeActivity } = require("./usage-client");
+const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
+const { createAssistantTools } = require("./activity-tools");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -35,10 +38,13 @@ const HttpClient = loadShared("shared/httpClient.js", "../ide-extension/lib/http
 const I18n = loadShared("media/i18n.js", "../ide-extension/media/i18n.js");
 const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
 const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-link-core.js");
-const LinkPref = loadShared("shared/link-pref.js", "../shared/link-pref.js");
 
 const APP_RESOURCE_URI = "ui://antigravity-proxy-monitor/app.html";
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
+// 子智能体直系清单的有效期（毫秒）；hostObservations.js、summary-core.js、activity-tools.js 各有同名常量，改动时须一起改
+const SUBAGENT_CALLS_TTL_MS = 35000;
+// 会话 ID 的合法形态，与摘要桥、摘要数据层口径一致
+const SESSION_ID_PATTERN = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 
 /** 读取桌面客户端同级 config.json 的只读代理摘要与近期日志行（不写盘、不改安装目录） */
@@ -93,6 +99,9 @@ function readDesktopProxyReadOnly(opts = {}) {
  * 创建可测试的桌面 MCP App 服务端实例。
  * @param {{
  *   stateDir?: string,
+ *   dataDir?: string,
+ *   usageClient?: any,
+ *   inspectOwner?: () => Promise<number|null>,
  *   sessionReader?: any,
  *   fetcher?: (url: string, opts: any) => Promise<any>,
  *   proxyInfoProvider?: () => any,
@@ -104,25 +113,26 @@ function readDesktopProxyReadOnly(opts = {}) {
  * }} [opts]
  */
 function createDesktopMcpServer(opts = {}) {
-  const version = String(opts.version || "2.6.7");
+  // 自检和资源展示统一报告实际打包清单版本，而不是源码模板的旧版本号。
+  const version = String(opts.version || require("./plugin.json").version);
   const now = opts.now || Date.now;
   const fetcher = opts.fetcher || HttpClient.request;
-  const reader = opts.sessionReader || new SessionReaderMod.SessionReader();
+  const reader = opts.sessionReader || new SessionReaderMod.SessionReader({ metadataOnly: true });
   const announcements = new AnnouncementCore.AnnouncementStore({
     stateDir: opts.stateDir,
     hostId: opts.hostId || `desktop-${process.pid}`,
     now,
   });
   const getProxyInfo = opts.proxyInfoProvider || (() => readDesktopProxyReadOnly());
-  /** 联动上下文（桌面客户端目录、IDE 目录、本地 VSIX）；可注入以便单测，默认只做目录探测，不联网 */
+  // 公告继续按设备共享，桌面设置、指标和自检只归本插件；实例创建不启动监听。
+  const home = opts.home || os.homedir();
+  const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null });
+  const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
+  /** 只列出本机两个宿主的安装状态，不下载文件、不安装或修复对端。 */
   const getLinkContext = opts.linkContextProvider || (() => ({
     clientDir: ClientPatch.findClientDirs()[0] || "",
     ideDir: LinkCore.findIdeDir(),
-    vsixPath: LinkCore.findVsix([
-      path.join(__dirname, "..", "ide"),
-      path.join(__dirname, ".."),
-      path.join(os.homedir(), ".gemini", "antigravity-proxy"),
-    ]),
   }));
 
   // P1-1：按面板隔离绑定（Map<panelId, BindingController>）
@@ -261,6 +271,7 @@ function createDesktopMcpServer(opts = {}) {
   }
 
   const tools = [
+    ...assistant.tools,
     {
       name: "open_session_monitor",
       title: "Session Monitor",
@@ -352,36 +363,48 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "monitor_link_status",
       title: "Get Link Status (Read-Only)",
-      description: "App-only tool returning desktop client patch status, IDE extension install status and the link preference. With auto=true it also restores the missing client patch when the user has enabled auto-restore.",
+      description: "App-only read of companion installation and observed activity. An unavailable signal does not prove the extension is disabled.",
       inputSchema: {
         type: "object",
-        properties: { auto: { type: "boolean" } },
+        properties: {},
         additionalProperties: false,
       },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
-      name: "monitor_link_restore_dll",
-      title: "Restore Missing Client Patch Files",
-      description: "App-only tool that copies only the missing version.dll / config.json into the desktop client folder (never overwrites existing files).",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      name: "monitor_get_host_meta",
+      title: "Read Host Measurements",
+      description: "App-only read of recent numeric quota and optional direct subagent metadata. No conversation text.",
+      inputSchema: { type: "object", properties: { panelId: { type: "string", maxLength: 96 }, hostSource: { type: "string", enum: ["ide", "desktop", ""] }, sessionId: { type: "string", maxLength: 81 }, childId: { type: "string", maxLength: 81 } }, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
-      name: "monitor_link_install_ide",
-      title: "Install IDE Companion Extension",
-      description: "App-only tool that installs the Antigravity Proxy IDE extension from a local VSIX through the IDE command line. It never downloads anything.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      name: "monitor_get_usage",
+      title: "Get Usage View (Read-Only)",
+      description: "App-only read of local usage, prices and desktop-owned summary settings.",
+      inputSchema: { type: "object", properties: { lang: { enum: ["zh-cn", "en", "ru"] } }, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
-      name: "monitor_link_set_pref",
-      title: "Save Link Preference",
-      description: "App-only tool that saves the opt-in auto-restore switch (off by default).",
+      name: "monitor_save_config",
+      title: "Save Summary Settings and Prices",
+      description: "App-only tool saving desktop summary settings and user prices in this plugin's own data directory.",
       inputSchema: {
         type: "object",
-        properties: { autoRestoreDll: { type: "boolean" } },
-        required: ["autoRestoreDll"],
+        properties: {
+          lang: { enum: ["zh-cn", "en", "ru"] },
+          enabled: { type: "boolean" },
+          style: { type: "string" },
+          unit: { type: "string" },
+          clientPlacement: { type: "string" },
+          clientTitleFloat: { type: "boolean" },
+          clientUsageFloat: { type: "boolean" },
+          clientAutoSide: { type: "boolean" },
+          clientRailPinned: { type: "boolean" },
+          clientTitleFields: { type: "array" },
+          clientUsageFields: { type: "array" },
+          prices: { type: "object" },
+        },
         additionalProperties: false,
       },
       _meta: { ui: { visibility: ["app"] } },
@@ -502,8 +525,11 @@ function createDesktopMcpServer(opts = {}) {
       const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
 
       if (name === "open_session_monitor") {
-        // 手动打开传入 {} 时严格保持未关联态，仅在显式提供 sessionId 时绑定
-        const binding = getOrCreatePanelBinding(args.panelId || "default");
+        // 模型可见的打开工具不接受面板 ID，避免未知参数劫持已打开的 App 面板。
+        if (Array.isArray(args) || Object.keys(args).some((k) => !["sessionId", "hostSource", "lang"].includes(k))) {
+          return { jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid monitor launch parameters" } };
+        }
+        const binding = getOrCreatePanelBinding("default");
         if (args.sessionId) {
           binding.applyLaunchParams(args, "desktop");
         } else {
@@ -603,37 +629,90 @@ function createDesktopMcpServer(opts = {}) {
         };
       }
 
-      if (["monitor_link_status", "monitor_link_restore_dll", "monitor_link_install_ide", "monitor_link_set_pref"].includes(name)) {
-        const ctx = getLinkContext();
-        /** @type {any} */
-        let action = null;
-        if (name === "monitor_link_restore_dll") {
-          const r = ctx.clientDir
-            ? LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir })
-            : { ok: false, reason: "noClient" };
-          action = { kind: "restoreDll", ...r };
-        } else if (name === "monitor_link_install_ide") {
-          const r = await LinkCore.installIdeExtension({ ideDir: ctx.ideDir, vsixPath: ctx.vsixPath, run: ctx.run });
-          action = { kind: "installIde", ...r };
-        } else if (name === "monitor_link_set_pref") {
-          const w = LinkPref.writeLinkPref({ autoRestoreDll: args.autoRestoreDll }, opts.home);
-          action = { kind: "setPref", ok: w.ok };
-        } else if (args.auto === true && ctx.clientDir && LinkPref.readLinkPref(opts.home).autoRestoreDll && ClientPatch.checkClientPatch(ctx.clientDir).needsPatch) {
-          // 自动模式：仅在用户显式开启偏好且客户端确实缺文件时补齐（只补缺、不覆盖）
-          const r = LinkCore.restoreClientPatch({ clientDir: ctx.clientDir, ideDir: ctx.ideDir });
-          action = { kind: "autoRestoreDll", ...r };
+      if (name === "monitor_get_host_meta") {
+        // 额度属于桌面账户；子调用只对明确绑定的桌面会话返回。
+        const sessionId = args.hostSource === "desktop" && typeof args.sessionId === "string" && SESSION_ID_PATTERN.test(args.sessionId) ? args.sessionId : "";
+        let hostMeta = usageClient.getHostMeta ? await usageClient.getHostMeta(sessionId) : null;
+        const childId = typeof args.childId === "string" && SESSION_ID_PATTERN.test(args.childId) ? args.childId : "";
+        const calls = hostMeta?.subagentCalls;
+        if (calls) {
+          // 读取子库前同时核对本面板实际绑定、宿主来源及本次有效父子清单；任意 ID、过期响应均不读库。
+          const owner = typeof args.panelId === "string" ? panelBindings.get(args.panelId) : null;
+          const bound = owner && Date.now() - owner.lastUsedAt <= PANEL_TTL_MS ? owner.binding.getState().bound : null;
+          const age = Number.isFinite(calls.sampledAt) ? Date.now() - calls.sampledAt : Infinity;
+          const valid = !!sessionId && calls.hostSource === "desktop" && calls.sessionId === sessionId && bound?.hostSource === "desktop" && bound.sessionId === sessionId && age >= 0 && age < SUBAGENT_CALLS_TTL_MS && Array.isArray(calls.rows);
+          let metrics = null;
+          if (valid && reader.metadataOnly === true && childId && childId !== sessionId && calls.rows.some((row) => row?.id === childId)) {
+            try {
+              const snap = reader.readSessionSnapshot("desktop", childId);
+              if (snap?.hostSource === "desktop" && snap.sessionId === childId) {
+                const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : null;
+                metrics = { childId, model: typeof snap.model === "string" ? snap.model.trim().slice(0, 128) || null : null,
+                  input: count(snap.totals?.inputTokens), output: count(snap.totals?.outputTokens), cache: count(snap.totals?.cacheReadTokens) };
+              }
+            } catch { /* 单个子库关闭或损坏时仍保留已证实的调用清单。 */ }
+          }
+          hostMeta = { ...hostMeta, subagentCalls: valid ? { ...calls, metrics } : null };
         }
-        const link = await LinkCore.linkStatus(ctx);
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { hostMeta } } };
+      }
+
+      if (name === "monitor_get_usage") {
+        // 直接读取桌面自己的聚合器与设置，IDE 关闭不影响配置读写。
+        const usage = await usageClient.getUsage(args.lang);
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: usage && usage.available ? "Usage view ready" : "Desktop usage unavailable" }],
+            structuredContent: { usage },
+          },
+        };
+      }
+
+      if (name === "monitor_save_config") {
+        // 只允许当前宿主的键；保存后回读使前端呈现实际落盘状态。
+        const { lang, ...patch } = args;
+        const saved = await usageClient.saveConfig(patch);
+        const ok = Boolean(saved && saved.ok);
+        const usage = ok ? await usageClient.getUsage(lang) : undefined;
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: ok ? "saved" : `save failed: ${(saved && saved.reason) || "unknown"}` }],
+            structuredContent: { configSaved: { ok, reason: (saved && saved.reason) || "" }, usage },
+          },
+        };
+      }
+
+      if (name === "monitor_link_status") {
+        // 旧面板即使仍发送 auto 标志，也只读；安装与活跃是两个独立证据。
+        const [link, active] = await Promise.all([LinkCore.linkStatus(getLinkContext()), detectIdeActivity(home)]);
+        link.ide.active = active;
         const ideText = link.ide.installed === null ? "unknown" : (link.ide.installed ? "installed" : "missing");
         return {
           jsonrpc: "2.0",
           id,
           result: {
             content: [{ type: "text", text: `Link: client patch ${link.client.needsPatch ? "missing " + link.client.missing.join(",") : "ok"}; IDE extension ${ideText}` }],
-            structuredContent: { link, linkPref: LinkPref.readLinkPref(opts.home), linkAction: action },
+            structuredContent: { link },
           },
         };
       }
+
+      if (name === "monitor_get_session_activity") {
+        // MCP App 的入参并非绑定凭据。只有本面板刚刚确认的桌面会话可查询。
+        const owner = typeof args.panelId === "string" && args.panelId !== "default" && panelBindings.get(args.panelId);
+        const view = owner && Date.now() - owner.lastUsedAt <= PANEL_TTL_MS ? owner.binding.getState() : null;
+        // bind() 会先记下请求的 ID；没有实际匹配候选及快照时 reconcile() 将其标为 stale，不能视为已证实绑定。
+        if (!view || view.bindState !== "bound" || !view.snapshot || args.hostSource !== "desktop" || view.bound?.hostSource !== "desktop" ||
+            view.bound.sessionId !== args.sessionId || view.snapshot.hostSource !== "desktop" || view.snapshot.sessionId !== args.sessionId) {
+          return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { activity: null } } };
+        }
+      }
+      const extra = await assistant.call(name, args);
+      if (extra) return { jsonrpc: "2.0", id, result: extra };
 
       return {
         jsonrpc: "2.0",
@@ -651,6 +730,8 @@ function createDesktopMcpServer(opts = {}) {
 
   return {
     handleMessage,
+    start: () => usageClient.start?.(),
+    dispose: () => usageClient.dispose?.(),
     getClientState: () => ({ ...clientState }),
     announcements,
     binding: getOrCreatePanelBinding("default"),
@@ -663,12 +744,19 @@ function createDesktopMcpServer(opts = {}) {
 function startStdioServer() {
   const args = process.argv.slice(2);
   let stateDir;
+  let dataDir;
   for (const arg of args) {
     if (arg.startsWith("--state-dir=")) {
       stateDir = arg.slice("--state-dir=".length).trim() || undefined;
     }
+    if (arg.startsWith("--data-dir=")) dataDir = arg.slice("--data-dir=".length).trim();
   }
-  const server = createDesktopMcpServer({ stateDir });
+  const server = createDesktopMcpServer({ stateDir, dataDir });
+  // 摘要传输失败不影响 MCP 本身；仅写 stderr，不污染 JSON-RPC stdout。
+  Promise.resolve(server.start()).catch(() => process.stderr.write("桌面摘要数据桥启动失败。\n"));
+  process.once("exit", () => server.dispose());
+  process.once("SIGTERM", () => process.exit(0));
+  process.once("SIGINT", () => process.exit(0));
   let framingMode = "line";
   let rawBuffer = Buffer.alloc(0);
 
