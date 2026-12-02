@@ -3,7 +3,7 @@
  *
  * 安全约束：
  * - 只做词典精确匹配（见 i18n-engine-core.js），不联网；跳过 script/style/pre/code/textarea、
- *   contenteditable、Monaco 编辑器、终端与 role=textbox，不改写代码与输入内容；
+ *   contenteditable、Monaco 编辑器、终端、role=textbox 以及对话正文/用户消息/引用与项目名容器，不改写代码、输入与对话内容；
  * - 记录被改写节点的原文，stop(true) 可完整还原为英文；切换语言时先还原再按新词典重译；
  * - MutationObserver 批处理，单次执行有时间预算，避免拖慢界面；
  * - 采集模式（collect）只记录按钮、链接、标题、菜单等控件上的未命中短文本，仅保存在页面内存，由宿主按需读取。
@@ -19,7 +19,20 @@
   'use strict';
 
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'PRE', 'CODE', 'KBD', 'SAMP', 'CANVAS', 'IFRAME', 'OBJECT', 'TEMPLATE', 'SVG']);
-  const SKIP_SELECTOR = '[contenteditable]:not([contenteditable=false]),[data-agp-no-i18n],[translate=no],.monaco-editor,.xterm,[role=textbox]';
+  const SKIP_SELECTOR = [
+    '[contenteditable]:not([contenteditable=false])',
+    '[data-agp-no-i18n]',
+    '[translate=no]',
+    '.monaco-editor',
+    '.xterm',
+    '[role=textbox]',
+    '[data-markdown-root]',
+    '[data-testid=planner-response-text]',
+    '[data-testid=user-message-content]',
+    '[data-quotable-inline]',
+    '.context-scope-mention',
+    '[data-project-label]',
+  ].join(',');
   const COLLECT_SELECTOR = 'button,a,label,th,legend,summary,h1,h2,h3,h4,h5,h6,option,[role=button],[role=menuitem],[role=tab],[role=option],[role=tooltip],[role=treeitem]';
   const ATTRS = ['placeholder', 'title', 'aria-label'];
   const OBSERVE_OPTS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS };
@@ -280,5 +293,5 @@
     return active ? active.stats() : null;
   }
 
-  return { createEngine, start, stopActive, getMisses, status };
+  return { SKIP_SELECTOR, createEngine, start, stopActive, getMisses, status };
 });

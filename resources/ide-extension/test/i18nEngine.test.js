@@ -7,12 +7,28 @@ const Core = require('../../shared/i18n-engine-core.js');
 const Engine = require('../../shared/dom-translator.js');
 
 const DICT = {
-  exact: { 'New conversation': '新建对话', Settings: '设置' },
+  exact: { 'New conversation': '新建对话', Settings: '设置', Project: '项目', Models: '模型' },
   templates: [['Delete {name}?', '删除 {name}？']],
 };
 
 function textNode(value) {
   return { nodeType: 3, nodeValue: value, parentNode: null, isConnected: true };
+}
+
+function matchesSelectorList(el, sel) {
+  return String(sel || '').split(',').some((raw) => {
+    const part = raw.trim();
+    if (!part) return false;
+    if (part.startsWith('.')) {
+      const cls = String(el.attrs.class || '').split(/\s+/);
+      return cls.includes(part.slice(1));
+    }
+    const eq = /^\[([a-z0-9-]+)=([^\]]+)\]$/i.exec(part);
+    if (eq) return el.getAttribute(eq[1]) === eq[2].replace(/^['"]|['"]$/g, '');
+    const attrOnly = /^\[([a-z0-9-]+)\]$/i.exec(part);
+    if (attrOnly) return el.getAttribute(attrOnly[1]) !== null;
+    return false;
+  });
 }
 
 function element(tag, kids = [], attrs = {}, noI18n = false) {
@@ -24,7 +40,7 @@ function element(tag, kids = [], attrs = {}, noI18n = false) {
     shadowRoot: null,
     isConnected: true,
     attrs: { ...attrs },
-    matches() { return noI18n; },
+    matches(sel) { return Boolean(noI18n) || matchesSelectorList(this, sel); },
     closest() { return this; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
     setAttribute(k, v) { this.attrs[k] = v; },
@@ -83,6 +99,34 @@ test('引擎：翻译文本与 placeholder，跳过 pre 与排除区，幂等且
   engine.stop(true);
   assert.equal(btn.childNodes[0].nodeValue, 'New conversation');
   assert.equal(input.attrs.placeholder, 'Settings');
+});
+
+test('引擎：跳过 AI 对话正文、用户消息气泡、文件引用与项目名，防止流式英文单词被误译', () => {
+  const aiWord1 = textNode('project');
+  const aiWord2 = textNode('models');
+  const aiProse = element('DIV', [
+    element('P', [element('SPAN', [textNode('recent ')]), element('SPAN', [aiWord1]), element('SPAN', [aiWord2])]),
+  ], { 'data-markdown-root': '' });
+  const userWord = textNode('Settings');
+  const userMsg = element('DIV', [element('SPAN', [userWord])], { 'data-testid': 'user-message-content' });
+  const mentionWord = textNode('Models');
+  const mention = element('BDI', [mentionWord], { class: 'context-scope-mention' });
+  const projWord = textNode('Project');
+  const projLabel = element('SPAN', [projWord], { 'data-project-label': 'true' });
+  const uiBtn = element('BUTTON', [textNode('Settings')]);
+  const body = element('BODY', [aiProse, userMsg, mention, projLabel, uiBtn]);
+
+  const engine = Engine.createEngine(DICT, {}, makeEnv(body));
+  engine.begin();
+  engine.flush();
+
+  assert.equal(aiWord1.nodeValue, 'project');
+  assert.equal(aiWord2.nodeValue, 'models');
+  assert.equal(userWord.nodeValue, 'Settings');
+  assert.equal(mentionWord.nodeValue, 'Models');
+  assert.equal(projWord.nodeValue, 'Project');
+  assert.equal(uiBtn.childNodes[0].nodeValue, '设置');
+  assert.equal(engine.stats().translated, 1);
 });
 
 test('引擎：采集模式只记录控件上的未命中短文本', () => {
