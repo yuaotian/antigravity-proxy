@@ -10,13 +10,23 @@ const vm = require("vm");
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 
+/** 提取函数返回的原始字符串；长脚本拆成多个相邻的原始字符串（编译期拼接），这里按同样顺序拼回 */
 function rawString(name) {
   const src = fs.readFileSync(path.join(REPO, "src", "ide", "ClientHookJs.hpp"), "utf8");
   const start = src.indexOf(`inline const char* ${name}()`);
   assert.ok(start >= 0, `缺少 ${name}`);
-  const open = src.indexOf('R"AGPJS(', start) + 'R"AGPJS('.length;
-  const close = src.indexOf(')AGPJS"', open);
-  return src.slice(open, close);
+  const OPEN = 'R"AGPJS(', CLOSE = ')AGPJS"';
+  const parts = [];
+  let open = src.indexOf(OPEN, start) + OPEN.length;
+  for (;;) {
+    const close = src.indexOf(CLOSE, open);
+    parts.push(src.slice(open, close));
+    // 相邻段之间只允许空白与 // 注释
+    const next = /^(?:\s|\/\/[^\n]*\n)*R"AGPJS\(/.exec(src.slice(close + CLOSE.length));
+    if (!next) break;
+    open = close + CLOSE.length + next[0].length;
+  }
+  return parts.join("");
 }
 
 /** 假的 webContents：记录被注入的代码 */
@@ -71,11 +81,14 @@ function setup({ lang = "zh-cn", summary = true, scripts, bridges = [] } = {}) {
 }
 
 /** 用假的 electron 运行钩子；fs.watch 换成空实现，避免测试进程被目录监听挂住 */
-function runHook(home) {
+function runHook(home, { ready = false, preset = [] } = {}) {
   const handlers = {};
   const wcs = [];
+  // 记录钩子追加的 Chromium 命令行开关；preset 模拟启动参数里已有的开关
+  const appended = [];
+  const commandLine = { appendSwitch: (k, v) => appended.push([k, v]), hasSwitch: (k) => preset.includes(k) };
   const fakeElectron = {
-    app: { on: (ev, fn) => { handlers[ev] = fn; }, whenReady: () => Promise.resolve(), getAppPath: () => "asar", getVersion: () => "2.36.0" },
+    app: { on: (ev, fn) => { handlers[ev] = fn; }, whenReady: () => Promise.resolve(), getAppPath: () => "asar", getVersion: () => "2.36.0", isReady: () => ready, commandLine },
     webContents: { getAllWebContents: () => wcs },
   };
   // 隔离：homedir / tmpdir 指向临时目录；execPath 指向临时“客户端目录”，钩子读取客户端 logs 里的加载状态时不会碰到真实机器上的文件
@@ -94,11 +107,35 @@ function runHook(home) {
     setInterval: (fn, ms) => { const h = setInterval(fn, ms); intervals.push(h); return h; },
   }, { filename: "agp-client-hook.cjs" });
   return {
+    handlers,
+    appended,
     open: (wc) => { wcs.push(wc); handlers["web-contents-created"]({}, wc); },
     domReady: (wc) => wc.handlers["dom-ready"](),
     stop: () => intervals.forEach(clearInterval),
   };
 }
+
+/** 在临时客户端目录写 config.json（undefined 表示不写），运行钩子，返回追加的开关、login 处理器与钩子日志 */
+function proxyRun(config, opts = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-client-proxy-"));
+  try {
+    fs.mkdirSync(path.join(home, "client"), { recursive: true });
+    if (config !== undefined) fs.writeFileSync(path.join(home, "client", "config.json"), (opts.bom ? "\uFEFF" : "") + JSON.stringify(config));
+    const hook = runHook(home, opts);
+    hook.stop();
+    let log = "";
+    try { log = fs.readFileSync(path.join(home, ".gemini", "antigravity-proxy", "desktop-summary-bridge", "client-hook.log"), "utf8"); } catch { /* 没写日志 */ }
+    return { switches: Object.fromEntries(hook.appended), login: hook.handlers.login, log };
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** 与安装默认值一致的客户端配置（SOCKS5 127.0.0.1:7890，路由开启、默认走代理、私网直连） */
+const baseConfig = (over = {}) => ({
+  proxy: { host: "127.0.0.1", port: 7890, type: "socks5", username: "", password: "", ...(over.proxy || {}) },
+  proxy_rules: { routing: { enabled: true, default_action: "proxy", use_default_private: true, rules: [], ...(over.routing || {}) } },
+});
 
 /** 打开一个主界面并触发 dom-ready，返回被注入的代码列表（临时目录用完即删） */
 function loadHub(opts) {
@@ -246,4 +283,69 @@ test("入口模板与钩子：先改回 AppPath 再加载钩子和原入口；�
   const hook = rawString("HookScript");
   assert.doesNotThrow(() => new vm.Script(hook, { filename: "agp-client-hook.cjs" }));
   assert.doesNotMatch(hook, /require\("(?:https?|net|tls|child_process)"\)/);
+});
+
+test("钩子源码：每段原始字符串不超过 16000 字节（MSVC 单个字符串字面量上限约 16 KB，超了要再拆段）", () => {
+  for (const f of ["ClientHookJs.hpp", "ConversationSummaryHookJs.hpp"]) {
+    const src = fs.readFileSync(path.join(REPO, "src", "ide", f), "utf8");
+    for (const m of src.matchAll(/R"AGPJS\(([\s\S]*?)\)AGPJS"/g)) assert.ok(Buffer.byteLength(m[1]) < 16000, `${f} 有一段 ${Buffer.byteLength(m[1])} 字节`);
+  }
+});
+
+test("渲染端代理：默认 SOCKS5 配置在就绪前加 proxy-server 与直连名单（<local> + 与 DLL 一致的私网网段），容忍 BOM", () => {
+  const r = proxyRun(baseConfig(), { bom: true });
+  assert.equal(r.switches["proxy-server"], "socks5://127.0.0.1:7890");
+  const bypass = r.switches["proxy-bypass-list"].split(";");
+  for (const x of ["<local>", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"]) assert.ok(bypass.includes(x), x);
+  assert.equal(r.login, undefined);
+  assert.match(r.log, /渲染端网络经 socks5:\/\/127\.0\.0\.1:7890/);
+  // IPv6 地址加方括号；路由关闭时不加私网网段，只留 <local>
+  const v6 = proxyRun(baseConfig({ proxy: { host: "::1" }, routing: { enabled: false } }));
+  assert.equal(v6.switches["proxy-server"], "socks5://[::1]:7890");
+  assert.equal(v6.switches["proxy-bypass-list"], "<local>");
+});
+
+test("渲染端代理：端口为 0、路由默认直连、SOCKS5 带认证、缺少或损坏的 config.json 时不设开关，并写明原因（不写密码）", () => {
+  for (const [cfg, why] of [
+    [baseConfig({ proxy: { port: 0 } }), /已禁用代理/],
+    [baseConfig({ routing: { default_action: "direct" } }), /默认动作为直连/],
+    [baseConfig({ proxy: { username: "u", password: "s3cret" } }), /SOCKS5 代理带认证/],
+    [baseConfig({ proxy: { type: "https" } }), /不支持的代理类型/],
+    [undefined, /读取 .*config\.json 失败/],
+  ]) {
+    const r = proxyRun(cfg);
+    assert.deepEqual(r.switches, {});
+    assert.match(r.log, why);
+    assert.doesNotMatch(r.log, /s3cret/);
+  }
+});
+
+test("渲染端代理：启动参数已指定代理、或客户端已就绪时不覆盖", () => {
+  const preset = proxyRun(baseConfig(), { preset: ["proxy-server"] });
+  assert.deepEqual(preset.switches, {});
+  assert.match(preset.log, /启动参数已指定代理/);
+  assert.deepEqual(proxyRun(baseConfig(), { ready: true }).switches, {});
+});
+
+test("渲染端代理：HTTP 代理带认证时只应答本代理的认证质询，日志不含密码", () => {
+  const r = proxyRun(baseConfig({ proxy: { type: "http", port: 8080, username: "u", password: "s3cret" } }));
+  assert.equal(r.switches["proxy-server"], "http://127.0.0.1:8080");
+  assert.doesNotMatch(r.log, /s3cret/);
+  const call = (info) => {
+    let prevented = false, creds = null;
+    r.login({ preventDefault: () => { prevented = true; } }, null, {}, info, (u, p) => { creds = [u, p]; });
+    return { prevented, creds };
+  };
+  assert.deepEqual(call({ isProxy: false, host: "127.0.0.1", port: 8080 }), { prevented: false, creds: null });
+  assert.deepEqual(call({ isProxy: true, host: "10.0.0.2", port: 8080 }), { prevented: false, creds: null });
+  assert.deepEqual(call({ isProxy: true, host: "127.0.0.1", port: 8080 }), { prevented: true, creds: ["u", "s3cret"] });
+});
+
+test("渲染端代理：路由规则里的直连域名 / CIDR 按 DLL 语义映射；代理规则、停用规则、非法项与 ? 通配一律不进直连名单", () => {
+  const r = proxyRun(baseConfig({ routing: { use_default_private: false, rules: [
+    { action: "direct", domains: [".corp.example.com", "intranet.local", "*.cdn.test", "bad;evil.com", "a?.com"], ip_cidrs_v4: ["100.64.0.0/10"], ip_cidrs_v6: ["2001:db8::/32"] },
+    { action: "proxy", domains: ["x.com"] },
+    { action: "direct", enabled: false, domains: ["off.com"] },
+  ] } }));
+  assert.deepEqual(r.switches["proxy-bypass-list"].split(";"), ["<local>", "corp.example.com", "*.corp.example.com", "intranet.local", "*.cdn.test", "100.64.0.0/10", "2001:db8::/32"]);
 });

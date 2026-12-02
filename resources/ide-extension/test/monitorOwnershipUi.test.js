@@ -156,3 +156,37 @@ test("客户端摘要页：悬浮与自动展开右侧栏设置随桥配置进�
   const after = window.__agpSummary.debug().config;
   assert.deepEqual([after.clientTitleFloat, after.clientUsageFloat, after.clientAutoSide], [true, true, false]);
 });
+
+test("会话监控加载动画：数据桥先后上报 connect / snapshot 阶段；服务端调用超过 400ms 才置 data-agp-busy，全部返回后撤掉", async () => {
+  const messages = [];
+  const timers = [];
+  let receive;
+  let hold = null; // 扣住的快照请求：模拟慢调用
+  const window = { addEventListener(_type, fn) { receive = fn; } };
+  const parent = { postMessage(req) {
+    if (!req.id) return;
+    const reply = (result) => queueMicrotask(() => receive({ source: parent, data: { jsonrpc: "2.0", id: req.id, result } }));
+    if (req.params && req.params.name === "monitor_get_snapshot") { hold = () => reply({ structuredContent: {} }); return; }
+    reply({});
+  } };
+  window.parent = parent;
+  const root = { dataset: {}, style: { setProperty() {} } };
+  vm.runInNewContext(read("../../desktop-plugin/desktop-bridge.js"), {
+    window, document: { visibilityState: "visible", documentElement: root },
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {}, clearInterval() {}, setInterval() { return 1; },
+  });
+  window.AGPMonitorHost.onMessage((m) => messages.push(m));
+  window.AGPMonitorHost.postMessage({ type: "ready" });
+  await settle();
+  assert.deepEqual(messages.filter((m) => m.type === "loadStage").map((m) => m.stage), ["connect", "snapshot"]);
+  // 快照请求未返回：400ms 计时到点前不显示，到点后显示
+  assert.ok(hold, "应已发出快照请求");
+  assert.equal(root.dataset.agpBusy, undefined);
+  const busy = timers.find((t) => t.ms === 400);
+  assert.ok(busy, "应登记 400ms 的进度条计时");
+  busy.fn();
+  assert.equal(root.dataset.agpBusy, "1");
+  hold();
+  await settle();
+  assert.equal(root.dataset.agpBusy, undefined);
+});

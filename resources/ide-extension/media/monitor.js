@@ -51,6 +51,10 @@
 
   const state = {
     initialized: false,
+    /** 首批数据到达前的加载阶段（桌面数据桥上报：connect / snapshot；IDE 不上报，加载卡只显示通用文字） */
+    loadStage: "",
+    /** 页面启动时刻：首批数据迟迟不到时，加载卡补一句「仍在等待」 */
+    bootAt: Date.now(),
     /** @type {any} */
     monitor: { bindState: "unbound", paused: false, bound: null, snapshot: null, candidates: [] },
     /** @type {any} */
@@ -1102,7 +1106,8 @@
       stale: { cls: "warn", text: T("mon.stateStale") },
       paused: { cls: "warn", text: T("mon.statePaused") },
     };
-    const st = statusMap[mon.bindState] || statusMap.unbound;
+    // 首批数据到达前还不知道绑定状态：显示「加载中」，不能先说「未关联会话」
+    const st = !state.initialized ? { cls: "", text: T("mon.stateLoading") } : statusMap[mon.bindState] || statusMap.unbound;
     const inProxy = HOST_TYPE === "desktop" && state.desktopSubView === "proxy";
     const cur = G_NAV.find((n) => n[0] === state.page) || G_NAV[0];
     const btn = (iconName, label, onClick) => h("button", { type: "button", class: "g-tbtn", title: label, on: { click: onClick } }, gIcon(iconName), h("span", { text: label }));
@@ -1132,8 +1137,19 @@
     );
   }
 
-  /** 当前页内容：桌面代理子视图优先；其次取 monitor-pages.js 登记的页面；否则回落到旧板块 */
+  /** 加载卡：首批数据到达前代替页面内容（静态 HTML 里有同款占位，ui-builder.js）；超过 12 秒补一句仍在等待，避免看起来卡死 */
+  function buildBoot() {
+    const stageKey = { connect: "mon.loadConnect", snapshot: "mon.loadSnapshot" }[state.loadStage];
+    return h("div", { class: "g-boot", role: "status", "aria-live": "polite", "aria-busy": "true" },
+      h("div", { class: "g-boot-title" }, h("span", { class: "g-spin", "aria-hidden": "true" }), h("span", { text: T("mon.loading") })),
+      h("div", { class: "g-boot-stage", text: stageKey ? T(stageKey) : "" }),
+      h("div", { class: "g-boot-bar", "aria-hidden": "true" }, h("i")),
+      Date.now() - state.bootAt > 12000 ? h("div", { class: "g-boot-slow", text: T("mon.loadSlow") }) : null);
+  }
+
+  /** 当前页内容：首批数据到达前显示加载卡；桌面代理子视图优先；其次取 monitor-pages.js 登记的页面；否则回落到旧板块 */
   function buildGPage() {
+    if (!state.initialized) return buildBoot();
     if (HOST_TYPE === "desktop" && state.desktopSubView === "proxy") return buildDesktopProxyView();
     const builder = Pages && Pages.builders[state.page];
     if (!builder) return buildGLegacy();
@@ -1163,6 +1179,8 @@
     app.textContent = "";
 
     app.append(
+      // 顶部细进度条：数据桥在服务端调用超过 400ms 时给 <html> 置 data-agp-busy 才显示（monitor.css）
+      h("div", { class: "g-busybar", "aria-hidden": "true" }, h("i")),
       buildGLayout(),
       // 弹窗没打开时返回 null：不能直接传给 append，否则页面底部会多出一个文本节点“null”
       ...[buildAnnouncementModal()].filter(Boolean),
@@ -1207,6 +1225,13 @@
   hostBridge.onMessage((msg) => {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
+      case "loadStage":
+        // 只在首批数据到达前更新加载卡的阶段文字
+        if (!state.initialized && typeof msg.stage === "string" && msg.stage !== state.loadStage) {
+          state.loadStage = msg.stage;
+          render();
+        }
+        break;
       case "init":
         if (msg.lang) LANG = msg.lang;
         T = I18n ? I18n.createT(LANG) : T;
@@ -1301,6 +1326,8 @@
 
   // 首帧骨架立即以 data-lang 渲染（等待宿主 init，绝不混入示例数据）
   render();
+  // 首批数据 12 秒后仍未到达：重绘一次，加载卡补上「仍在等待」提示
+  setTimeout(() => { if (!state.initialized) render(); }, 12500);
   post({ type: "ready" });
   // 紧跟 ready 再要一次用量：消息按顺序处理，宿主先完成 init，再推送 usageUpdate
   post({ type: "getUsage" });

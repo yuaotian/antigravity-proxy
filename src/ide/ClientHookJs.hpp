@@ -4,6 +4,7 @@
 // - 入口 agp-client-entry.cjs：把 AppPath 改回 app.asar → 加载主进程钩子 → 加载 asar 里的原入口；
 // - 钩子 agp-client-hook.cjs：客户端主界面加载后注入界面翻译与会话摘要脚本；任何异常都吞掉，绝不影响客户端启动。
 // 注意：正文里不要出现 )AGPJS" 字样（原始字符串结束符）。
+// 注意：MSVC 单个字符串字面量上限约 16 KB（C2026），长脚本拆成多个相邻的原始字符串（编译期自动拼接），每段保持在 16000 字节以内（单测会检查）。
 
 namespace ClientHook {
 
@@ -44,8 +45,9 @@ inline const char* HookScript() {
     return R"AGPJS(// 桌面客户端 · 主进程钩子（antigravity-proxy 的 version.dll 生成，勿手改）
 // 作用：客户端主界面（https://127.0.0.1:<端口>/）加载后注入
 //   1) 界面翻译：语言取 ~/.gemini/antigravity-proxy/i18n-pref.json（IDE 插件按界面语言写入；zh-cn / ru 注入词典，off 还原英文）；
-//   2) 会话摘要：只从已安装桌面插件的固定资源加载，配置和指标仅来自桌面插件自己的桥。
-// 约束：只读文件，不联网；只注入主界面，不碰内置浏览器等 webview；任何异常都吞掉，绝不影响客户端启动。
+//   2) 会话摘要：只从已安装桌面插件的固定资源加载，配置和指标仅来自桌面插件自己的桥；
+//   3) 渲染端代理：客户端就绪前按客户端目录的 config.json 给 Chromium 加代理开关（见 applyChromiumProxy）。
+// 约束：只读文件，自身不联网；只注入主界面，不碰内置浏览器等 webview；任何异常都吞掉，绝不影响客户端启动。
 "use strict";
 (function () {
   let electron = null;
@@ -91,6 +93,84 @@ inline const char* HookScript() {
       if (!st.isFile() || st.size > MAX_SCRIPT) return null;
       return JSON.parse(fs.readFileSync(file, "utf8"));
     } catch { return null; }
+  }
+
+  // ---------------- 渲染端代理 ----------------
+  // DLL 对 Chromium 网络服务进程是旁路模式（避免干扰宿主与语言服务器之间的本地自签名 TLS），渲染端请求因此直连；
+  // MCP App 视图要先加载远端沙箱 *.scf.usercontent.goog，直连不通时宿主等 15 秒才降级，表现为「代理设置 / 会话监控」首次打开很慢。
+  // 这里在客户端就绪前给 Chromium 加 proxy-server 开关；回环地址（127.0.0.1 / localhost / ::1）Chromium 默认直连，本地 TLS 不受影响；
+  // 客户端自己用 setProxy 的会话（SSH 远程连接）仍按它自己的设置走。
+  /** 与 DLL 默认私网规则一致（src/core/Config.hpp），路由开启且 use_default_private 未关闭时直连 */
+  const PRIVATE_BYPASS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128"];
+  /** 直连名单单项只允许主机名 / 通配 / CIDR 字符，防止分隔符注入 */
+  const BYPASS_ITEM = /^[A-Za-z0-9.*:\/\[\]_-]{1,253}$/;
+
+  /** 路由规则里的直连域名按 DLL 语义转成 Chromium 写法：.a.com = a.com 及其子域；a.com 只匹配自身；含 ? 的通配 Chromium 不支持，跳过 */
+  function bypassDomain(d) {
+    const s = String(d || "").trim().toLowerCase().replace(/\.$/, "");
+    if (!s || s.includes("?")) return [];
+    if (s.startsWith(".") && !s.includes("*")) return [s.slice(1), `*${s}`];
+    return [s];
+  }
+
+  /**
+   * 由客户端 config.json 推出 Chromium 代理设置；不适用时返回 { skip: 原因 }。
+   * @returns {{ server: string, bypass: string, auth: null | { host: string, port: number, username: string, password: string } } | { skip: string }}
+   */
+  function chromiumProxy(cfg) {
+    const p = cfg && cfg.proxy;
+    if (!p || typeof p !== "object") return { skip: "config.json 里没有 proxy" };
+    const host = String(p.host || "").trim();
+    const port = Number(p.port);
+    const type = String(p.type || "socks5").toLowerCase();
+    if (!host || !BYPASS_ITEM.test(host)) return { skip: "代理地址为空或无效" };
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return { skip: "代理端口为 0 或无效（已禁用代理）" };
+    if (type !== "socks5" && type !== "http") return { skip: `不支持的代理类型 ${type}` };
+    const username = typeof p.username === "string" ? p.username : "";
+    const password = typeof p.password === "string" ? p.password : "";
+    if (type === "socks5" && (username || password)) return { skip: "SOCKS5 代理带认证，Chromium 不支持" };
+    const rt = cfg.proxy_rules && cfg.proxy_rules.routing;
+    const routing = rt && typeof rt === "object" && rt.enabled !== false ? rt : null;
+    if (routing && routing.default_action === "direct") return { skip: "路由默认动作为直连" };
+    const bypass = ["<local>"];
+    if (routing && routing.use_default_private !== false) bypass.push(...PRIVATE_BYPASS);
+    for (const r of (routing && Array.isArray(routing.rules) ? routing.rules : [])) {
+      if (!r || typeof r !== "object" || r.enabled === false || r.action !== "direct") continue;
+      for (const d of Array.isArray(r.domains) ? r.domains : []) bypass.push(...bypassDomain(d));
+      for (const c of [].concat(r.ip_cidrs_v4 || [], r.ip_cidrs_v6 || [])) bypass.push(String(c).trim());
+    }
+    const server = `${type}://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
+    const auth = type === "http" && (username || password) ? { host: host.replace(/^\[|\]$/g, ""), port, username, password } : null;
+    return { server, bypass: [...new Set(bypass.filter((x) => BYPASS_ITEM.test(x) || x === "<local>"))].join(";"), auth };
+  }
+
+  /** 客户端就绪前调用：启动参数里已手动指定代理时不覆盖；只记录决策，不记录账号密码 */
+  function applyChromiumProxy() {
+    try {
+      const cl = app.commandLine;
+      if (!cl || typeof cl.appendSwitch !== "function") return;
+      if (typeof app.isReady === "function" && app.isReady()) { log("代理：客户端已就绪，无法再设置渲染端代理"); return; }
+      if (typeof cl.hasSwitch === "function" && ["proxy-server", "proxy-pac-url", "no-proxy-server"].some((s) => cl.hasSwitch(s))) { log("代理：启动参数已指定代理，保持不变"); return; }
+      const file = path.join(path.dirname(process.execPath), "config.json");
+      let cfg = null;
+      try { cfg = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch (e) { log(`代理：读取 ${file} 失败（${e && e.message}），渲染端保持直连`); return; }
+      const r = chromiumProxy(cfg);
+      if (r.skip) { log(`代理：${r.skip}，渲染端保持直连`); return; }
+      cl.appendSwitch("proxy-server", r.server);
+      cl.appendSwitch("proxy-bypass-list", r.bypass);
+      if (r.auth) {
+        const a = r.auth;
+        // 只应答本代理的认证质询，其它站点的登录框不碰
+        app.on("login", (event, _wc, _details, info, callback) => {
+          if (!info || !info.isProxy || String(info.host) !== a.host || Number(info.port) !== a.port) return;
+          event.preventDefault();
+          callback(a.username, a.password);
+        });
+      }
+      log(`代理：渲染端网络经 ${r.server}（直连名单 ${r.bypass.split(";").length} 项${r.auth ? "，含代理认证" : ""}）`);
+    } catch (e) {
+      log(`代理：设置失败：${e && e.message}`);
+    }
   }
 
   /** 只接受插件目录内、文件名在白名单里的绝对路径 */
@@ -157,7 +237,9 @@ inline const char* HookScript() {
     return { code, bridges: bridges.length };
   }
 
-  // DLL 加载状态：DLL 把加载结果写进客户端日志目录的 load-status.json，这里读取后在主界面里用页面内 toast 提示（取代原来的 Windows 原生弹窗）。
+)AGPJS"
+    // 第二段（与上一段在编译期拼接成同一份脚本；分段只是为了避开 MSVC 单个字符串字面量约 16 KB 的上限）
+    R"AGPJS(  // DLL 加载状态：DLL 把加载结果写进客户端日志目录的 load-status.json，这里读取后在主界面里用页面内 toast 提示（取代原来的 Windows 原生弹窗）。
   // 成功按 DLL 版本标识只提示一次，失败（BYPASS 模式）每个新状态提示一次；已提示记录写在登记目录下，写不进去最多重复提示。
   const SEEN = path.join(ROOT, "client-load-seen.json");
   const TOAST_TEXT = {
@@ -252,6 +334,9 @@ inline const char* HookScript() {
     } catch { /* 目录不存在 */ }
     return parts.join("|");
   }
+
+  // 渲染端代理必须在客户端就绪前设置（钩子由入口在原入口之前同步加载，此时尚未就绪）
+  applyChromiumProxy();
 
   try {
     app.on("web-contents-created", (_e, wc) => {

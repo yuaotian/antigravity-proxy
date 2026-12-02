@@ -349,6 +349,11 @@
     "mon.selectSessionPlaceholder": ["选择会话（共 {count} 条）…", "Select a session ({count})…", "Выберите сессию ({count})…"],
     "mon.noCandidates": ["暂无可选会话", "No sessions available", "Нет доступных сессий"],
     "mon.loading": ["正在加载会话状态…", "Loading session state…", "Загрузка состояния сессии…"],
+    // 会话监控加载卡的阶段文字（桌面数据桥上报）与慢加载提示
+    "mon.stateLoading": ["加载中", "Loading", "Загрузка"],
+    "mon.loadConnect": ["正在连接客户端…", "Connecting to the client…", "Подключение к клиенту…"],
+    "mon.loadSnapshot": ["正在读取会话数据…", "Reading session data…", "Чтение данных сессии…"],
+    "mon.loadSlow": ["仍在等待客户端响应，数据较多时可能需要几秒…", "Still waiting for the client; this can take a few seconds with lots of data…", "Ожидание ответа клиента; при большом объёме данных это может занять несколько секунд…"],
     "mon.unboundTitle": ["尚未关联会话", "No session bound yet", "Сессия не привязана"],
     "mon.unboundDesc": ["请从下拉菜单选择要跟随的会话；手动打开不会自动猜测当前窗口。", "Pick a session from the selector; manual open never guesses the active window.", "Выберите сессию из списка; ручное открытие не угадывает активное окно."],
     "mon.workspace": ["工作区", "Workspace", "Проект"],

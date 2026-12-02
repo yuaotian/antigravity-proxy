@@ -122,10 +122,14 @@ function buildDesktopAppHtml(opts = {}) {
     path.join(baseDir, "media", "monitor.css"),
     path.join(baseDir, "..", "ide-extension", "media", "monitor.css"),
   ]);
-  const i18nJs = readAsset([
+  const i18nPath = findAsset([
     path.join(baseDir, "media", "i18n.js"),
     path.join(baseDir, "..", "ide-extension", "media", "i18n.js"),
   ]);
+  const i18nJs = fs.readFileSync(i18nPath, "utf8");
+  // 加载卡占位：与 monitor.js 的 buildBoot 同款，脚本解析执行期间也有加载动画；monitor.js 首次渲染时整体替换
+  const bootText = escAttr(require(i18nPath).createT(lang)("mon.loading"));
+  const boot = `<div class="g-boot" role="status" aria-busy="true"><div class="g-boot-title"><span class="g-spin" aria-hidden="true"></span><span>${bootText}</span></div><div class="g-boot-stage"></div><div class="g-boot-bar" aria-hidden="true"><i></i></div></div>`;
   const monitorCoreJs = readAsset([
     path.join(baseDir, "shared", "monitor-core.js"),
     path.join(baseDir, "..", "shared", "monitor-core.js"),
@@ -158,7 +162,7 @@ ${safeInlineStyle(monitorCss)}
   </style>
 </head>
 <body class="monitor-body host-desktop">
-  <div id="app" data-host="desktop" data-lang="${lang}" data-version="${version}"></div>
+  <div id="app" data-host="desktop" data-lang="${lang}" data-version="${version}">${boot}</div>
   <script>
 ${safeInlineScript(i18nJs)}
   </script>

@@ -102,3 +102,19 @@ test("打包与内联：桌面插件带上数据桥客户端与监控页面模�
   const panel = fs.readFileSync(path.join(__dirname, "..", "lib", "monitorPanel.js"), "utf8");
   assert.ok(panel.indexOf('"monitor-pages.js"') > 0 && panel.indexOf('"monitor-pages.js"') < panel.indexOf('"monitor.js"'));
 });
+
+test("会话监控静态加载卡：#app 里预置与 monitor.js 同款的加载卡，文字随语言", () => {
+  const { buildDesktopAppHtml } = require("../../desktop-plugin/ui-builder");
+  assert.match(buildDesktopAppHtml({ lang: "zh-cn" }), /<div id="app"[^>]*><div class="g-boot" role="status" aria-busy="true"><div class="g-boot-title"><span class="g-spin" aria-hidden="true"><\/span><span>正在加载会话状态…<\/span>/);
+  assert.match(buildDesktopAppHtml({ lang: "en" }), /<span>Loading session state…<\/span><\/div><div class="g-boot-stage"><\/div><div class="g-boot-bar" aria-hidden="true"><i><\/i><\/div><\/div><\/div>/);
+  // monitor.js 的加载卡用同一套类名，首次渲染时整体替换静态占位
+  const mon = fs.readFileSync(path.join(__dirname, "../media/monitor.js"), "utf8");
+  // 新增类名必须独有：不能与监控页原有类名撞名（曾把页面工具栏 .g-bar 压成一条细线）
+  const pages = fs.readFileSync(path.join(__dirname, "../media/monitor-pages.js"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "../media/monitor.css"), "utf8");
+  for (const cls of ["g-boot", "g-boot-title", "g-spin", "g-boot-stage", "g-boot-slow", "g-boot-bar", "g-busybar"]) {
+    assert.ok(cls === "g-boot-slow" || mon.includes(`class: "${cls}"`), cls);
+    assert.ok(!pages.includes(`"${cls}"`) && !pages.includes(`${cls} `), `${cls} 与页面模块撞名`);
+  }
+  assert.equal((css.match(/^\.g-bar\s*\{/gm) || []).length, 1, "页面工具栏 .g-bar 只能有原来那一条规则");
+});

@@ -106,15 +106,35 @@
     sendRaw({ jsonrpc: "2.0", method, params: params || {} });
   }
 
+  /**
+   * 数据加载进度条：有服务端调用超过 400ms 仍未返回时在 <html> 上置 data-agp-busy（页面顶部显示细进度条），全部返回后撤掉；
+   * 快速返回的调用（例如 5 秒一次的轮询）不显示，避免进度条闪烁。
+   */
+  let busyTimer = 0;
+  function syncBusy() {
+    const root = document.documentElement;
+    // 进度条只是界面提示：拿不到根节点（例如单元测试的精简 document）时直接跳过，绝不影响调用本身
+    if (!root || !root.dataset) return;
+    if (inFlightCalls > 0) {
+      if (!busyTimer) busyTimer = /** @type {any} */ (setTimeout(() => { busyTimer = 0; if (inFlightCalls > 0) root.dataset.agpBusy = "1"; }, 400));
+    } else {
+      if (busyTimer) clearTimeout(busyTimer);
+      busyTimer = 0;
+      delete root.dataset.agpBusy;
+    }
+  }
+
   /** 调用插件自有 app-only 工具（限制并发 <= 4） */
   async function callServerTool(name, args) {
     if (inFlightCalls >= MAX_IN_FLIGHT) return null;
     inFlightCalls += 1;
+    syncBusy();
     try {
       const res = await rpcRequest("tools/call", { name, arguments: args || {} });
       return res && res.structuredContent ? res.structuredContent : res;
     } finally {
       inFlightCalls = Math.max(0, inFlightCalls - 1);
+      syncBusy();
     }
   }
 
@@ -230,6 +250,8 @@
   });
 
   async function connectHost() {
+    // 首批数据到达前页面显示加载卡：这里上报当前阶段（连接客户端 → 读取会话数据）
+    emitToApp({ type: "loadStage", stage: "connect" });
     try {
       const initRes = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
@@ -241,6 +263,7 @@
         if (initRes.hostContext) applyHostContext(initRes.hostContext);
       }
       rpcNotify("ui/notifications/initialized", {});
+      emitToApp({ type: "loadStage", stage: "snapshot" });
       startPolling();
       // P1-8：首次快照必须延迟到前端 ready 之后，否则动效认领可能丢失
       void refreshSnapshot(true);
