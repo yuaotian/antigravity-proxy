@@ -127,7 +127,9 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
     // 旧版 steps 缺少 status；仍可读时间，但不可将没有结束时间的旧行断言为正在执行。
     const cols = db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name);
     if (!cols.includes("idx") || !cols.includes("metadata")) return null;
-    const select = cols.includes("status") ? "SELECT idx, metadata, status FROM steps" : "SELECT idx, metadata FROM steps";
+    // step_type 只是一个整数列（步骤类型编号，不含内容）；旧库没有该列时行里不带 type
+    const hasType = cols.includes("step_type");
+    const select = `SELECT idx, metadata${cols.includes("status") ? ", status" : ""}${hasType ? ", step_type" : ""} FROM steps`;
     const raw = db.prepare(select + " ORDER BY idx DESC LIMIT ?").all(limit + 1);
     const rows = [];
     for (const step of raw.slice(0, limit)) {
@@ -135,7 +137,9 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
       if (!Number.isSafeInteger(index) || index < 0) continue;
       const m = decodeStepMetadata(step.metadata);
       if (m.isGeneration && foreignGenerations.has(m.genIndex)) continue;
-      rows.push({ index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === STEP_STATUS_RUNNING && m.completedMs === null });
+      const row = { index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === STEP_STATUS_RUNNING && m.completedMs === null };
+      if (hasType) row.type = step.step_type !== null && step.step_type !== undefined && Number.isSafeInteger(Number(step.step_type)) ? Number(step.step_type) : null; // NULL 记为未知，不能被 Number(null) 当成类型 0
+      rows.push(row);
     }
     return { rows, truncated: raw.length > limit, sampledAt: Date.now() };
   } catch { return null; }

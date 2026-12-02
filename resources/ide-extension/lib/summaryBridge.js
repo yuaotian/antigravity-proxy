@@ -56,6 +56,7 @@ class SummaryBridge {
    *   scripts: string[],
    *   log: (level: "debug" | "info" | "warn" | "error", text: string) => void,
    *   registryDir?: string,
+   *   netDoctor?: { health: (o: { fresh?: boolean, lang?: string }) => Promise<any>, plan: (o: { lang?: string }) => Promise<any>, apply: (id: string, o: { lang?: string }) => Promise<any>, restart: () => Promise<any> },
    * }} deps
    */
   constructor(deps) {
@@ -220,6 +221,25 @@ class SummaryBridge {
     const url = new URL(req.url || "/", `http://127.0.0.1:${this.port}`);
     // 互检只返回本宿主在线事实，不必读取对方任何设置。
     if (req.method === "GET" && url.pathname === "/v1/status") return this.send(res, req, 200, { host: this.host, active: true });
+    // 联网自检（只读）：DLL / 配置 / 端口 / 协议四步；结果由宿主侧缓存，多个页面同时轮询也只探测一次
+    if (req.method === "GET" && url.pathname === "/v1/net-health") {
+      if (!this.deps.netDoctor) return this.send(res, req, 404, { error: "net" });
+      const lang = /^(zh|en|ru)$/.test(String(url.searchParams.get("lang"))) ? String(url.searchParams.get("lang")) : "";
+      return this.send(res, req, 200, { health: await this.deps.netDoctor.health({ fresh: url.searchParams.get("fresh") === "1", lang }) });
+    }
+    // 联网修复（写操作，只接受页面发起）：plan 生成方案（必要时扫描本机代理）；apply 只认宿主刚生成的方案 ID，页面不能指定代理地址；restart 重启本宿主
+    if (url.pathname === "/v1/net-repair") {
+      if (!this.deps.netDoctor) return this.send(res, req, 404, { error: "net" });
+      if (req.method !== "POST" || !origin) return this.send(res, req, 403, { error: "origin" });
+      if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
+      const body = /** @type {any} */ (await this.readJson(req));
+      const action = String(body && body.action || "");
+      const lang = /^(zh|en|ru)$/.test(String(body && body.lang)) ? String(body.lang) : "";
+      if (action === "plan") return this.send(res, req, 200, { plan: await this.deps.netDoctor.plan({ lang }) });
+      if (action === "apply") return this.send(res, req, 200, { result: await this.deps.netDoctor.apply(typeof body.id === "string" ? body.id : "", { lang }) });
+      if (action === "restart") return this.send(res, req, 200, { result: await this.deps.netDoctor.restart() });
+      return this.send(res, req, 400, { error: "action" });
+    }
     const cfg = this.deps.getConfig();
     if (req.method === "GET" && url.pathname === "/v1/activity") {
       const id = url.searchParams.get("id") || "";
@@ -291,7 +311,7 @@ class SummaryBridge {
     if (req.method === "POST" && url.pathname === "/v1/config") {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
-      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"];
+      const allowed = this.host === "ide" ? ["titleFields", "usageFields"] : ["clientTitleFields", "clientUsageFields", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "clientUiLang"];
       // 混入越界字段时拒绝整次提交，不能部分写入另一组或伪报保存成功。
       if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => ![...allowed, "enabled", "style", "unit", "prices"].includes(k))) return this.send(res, req, 400, { error: "scope" });
       /** @type {any} */
@@ -305,6 +325,8 @@ class SummaryBridge {
       // 会话概览与额度与用量各自的放置位置（取值由桌面设置层再按注册表校验）
       if (typeof body.clientTitlePlacement === "string") patch.clientTitlePlacement = body.clientTitlePlacement;
       if (typeof body.clientUsagePlacement === "string") patch.clientUsagePlacement = body.clientUsagePlacement;
+      // 桌面客户端面板语言（auto / zh / en / ru）：持久保存，取值由桌面设置层校验
+      if (typeof body.clientUiLang === "string") patch.clientUiLang = body.clientUiLang;
       // 桌面客户端的悬浮与自动展开右侧栏开关（布尔，非布尔值由桌面设置层整笔拒绝）
       for (const k of ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"]) if (k in body) patch[k] = body[k];
       if (Array.isArray(body.clientTitleFields)) patch.clientTitleFields = body.clientTitleFields.filter((x) => typeof x === "string").slice(0, 16);
@@ -320,7 +342,8 @@ class SummaryBridge {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
       const type = String(body.type || "");
-      if (!["openMonitor", "openPrices", "openSettings"].includes(type)) return this.send(res, req, 400, { error: "action" });
+      // openProxy：联网自检浮窗「打开代理设置」（IDE 配置面板）
+      if (!["openMonitor", "openPrices", "openSettings", "openProxy"].includes(type)) return this.send(res, req, 400, { error: "action" });
       const id = typeof body.id === "string" && SESSION_ID_RE.test(body.id) ? body.id : undefined;
       // 老客户端也不得借 IDE 打开页面。
       if (body.client === true) return this.send(res, req, 403, { error: "scope" });

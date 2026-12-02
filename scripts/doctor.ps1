@@ -40,8 +40,8 @@
     只加载函数定义不执行主流程，供测试脚本点源引用。
 
 .PARAMETER SkipExtension
-    Setup / Repair 时不安装 IDE 配套插件（antigravity-proxy.vsix）。
-    插件仅适用于 Antigravity IDE（VS Code 二开）；桌面版 Antigravity.exe 与 CLI 会自动跳过。
+    Setup / Repair 时不安装配套插件：IDE 目录不装 antigravity-proxy.vsix，客户端目录不装桌面插件
+    antigravity-proxy-monitor（从 VSIX 载荷 payload/desktop-plugin 提取）。CLI 没有配套插件。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\doctor.ps1
@@ -481,17 +481,22 @@ function Find-InstallDirs {
         Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | ForEach-Object {
             $display = [string]$_.DisplayName
             if ($display -notmatch '(?i)antigravity') { return }
-            $location = [string]$_.InstallLocation
+            # 部分安装器（实测第三方「Antigravity Tools」）把路径连同引号写进 InstallLocation：先去掉两端引号与空白
+            $location = ([string]$_.InstallLocation).Trim().Trim('"')
             if ([string]::IsNullOrWhiteSpace($location)) { return }
             Add-Candidate $location
             # 部分安装器把 InstallLocation 写成父目录，主程序在一级子目录里。
-            Get-ChildItem -LiteralPath $location -Directory -ErrorAction SilentlyContinue |
-                ForEach-Object { Add-Candidate $_.FullName }
+            # 路径非法时 -Directory 动态参数无法绑定会抛出终止错误（脚本级 ErrorAction=Stop），这里吞掉，不能让整个体检中断
+            try {
+                Get-ChildItem -LiteralPath $location -Directory -ErrorAction Stop |
+                    ForEach-Object { Add-Candidate $_.FullName }
+            } catch { }
         }
     }
 
     $knownPaths = @(
         (Join-Path $env:LOCALAPPDATA "Programs\antigravity"),
+        (Join-Path $env:ProgramFiles "Antigravity"),
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"),
         (Join-Path $env:ProgramFiles "Antigravity IDE"),
         (Join-Path ${env:ProgramFiles(x86)} "Antigravity IDE")
@@ -1096,6 +1101,13 @@ function Install-IdeExtension {
         Add-Finding -Level "Warn" -Code "ExtensionCliMissing" -Message "IDE 命令行工具不存在: $cli" -Hint $manualHint
         return
     }
+    # 已安装且不比发布包旧时不重装：--force 会把新版本降级成发布包里的旧版本
+    $installed = Get-IdeExtensionState -BaseDir $BaseDir
+    $bundled = Get-VersionFromJsonText (Get-ZipEntryText -Zip $vsix -Entry "extension/package.json")
+    if ($installed.Installed -and $bundled -and (Compare-SemVer $bundled $installed.Version) -le 0) {
+        Add-Finding -Level "Info" -Code "ExtensionPresent" -Message ("IDE 配套插件已安装 v{0}（发布包内为 v{1}），无需重装。" -f $installed.Version, $bundled)
+        return
+    }
     # IDE 命令行会向 stderr 输出无害告警（实测 2.6.0：antigravityAnalytics ... NOT registered）。PS 5.1 下 2>&1
     # 会把每行 stderr 包装成 NativeCommandError，在脚本级 $ErrorActionPreference=Stop 时直接中断整个部署；
     # 这里临时改为 Continue，只以退出码判定成败
@@ -1114,6 +1126,310 @@ function Install-IdeExtension {
         $tail = (@($output) | Select-Object -Last 2) -join " "
         Add-Finding -Level "Warn" -Code "ExtensionInstallFailed" `
             -Message ("IDE 配套插件安装失败（退出码 {0}）：{1}" -f $exitCode, $tail) -Hint $manualHint
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 产品识别与配套插件（IDE 插件 / 桌面插件 / 客户端钩子）
+# IDE（Antigravity IDE.exe）与桌面客户端（Antigravity.exe）共用 ide\ 补丁包（version.dll），但配套插件不同：
+#   - IDE：VSIX 插件 yuaotian.antigravity-proxy（装在 IDE 用户数据目录的 extensions 下）；
+#   - 客户端：桌面插件 antigravity-proxy-monitor（~/.gemini/config/plugins 下），以及 DLL 启动时改写的客户端入口（会话摘要与界面翻译靠它挂载）。
+# 补丁变体（Get-VariantOfDir：ide / cli）只决定补丁文件；这里的产品类型（ide / desktop / cli）只用于识别与配套插件。
+# ---------------------------------------------------------------------------
+
+$script:IdeExtensionId = "yuaotian.antigravity-proxy"
+$script:DesktopPluginName = "antigravity-proxy-monitor"
+
+function Get-ProductOfDir {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return "unknown" }
+    if (Test-FileExists (Join-Path $Dir "agy.exe")) { return "cli" }
+    if (Test-FileExists (Join-Path $Dir "Antigravity IDE.exe")) { return "ide" }
+    if (Test-FileExists (Join-Path $Dir "Antigravity.exe")) { return "desktop" }
+    return "unknown"
+}
+
+function Get-ProductLabel {
+    param([string]$Product)
+    switch ($Product) {
+        "ide" { return "Antigravity IDE（Antigravity IDE.exe）" }
+        "desktop" { return "Antigravity 客户端（Antigravity.exe）" }
+        "cli" { return "Antigravity CLI（agy.exe）" }
+        default { return "未知产品" }
+    }
+}
+
+function Read-JsonFile {
+    param([string]$Path)
+    if (-not (Test-FileExists $Path)) { return $null }
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+# 读取 zip（VSIX）里单个条目的文本；读不到返回空串
+function Get-ZipEntryText {
+    param([string]$Zip, [string]$Entry)
+    if (-not (Test-FileExists $Zip)) { return "" }
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($Zip)
+        try {
+            $item = $archive.GetEntry($Entry)
+            if (-not $item) { return "" }
+            $reader = New-Object IO.StreamReader($item.Open(), [Text.Encoding]::UTF8)
+            try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $archive.Dispose() }
+    } catch { return "" }
+}
+
+# 版本比较：a 比 b 新返回 1，相同 0，更旧 -1；任一无法解析返回 0（不据此做升降级判断）
+function Compare-SemVer {
+    param([string]$A, [string]$B)
+    $pa = $null; $pb = $null
+    if (-not [version]::TryParse(($A -replace '[^0-9.].*$', ''), [ref]$pa)) { return 0 }
+    if (-not [version]::TryParse(($B -replace '[^0-9.].*$', ''), [ref]$pb)) { return 0 }
+    return $pa.CompareTo($pb)
+}
+
+function Get-VersionFromJsonText {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    try { return [string]($Text | ConvertFrom-Json).version } catch { return "" }
+}
+
+# IDE 配套插件状态：读 IDE 用户数据目录下 extensions\extensions.json（目录名取 product.json 的 dataFolderName，
+# 与 DLL 侧 IdeExtensionLogic.hpp 的 ParseDataFolderName 一致），缺失时退回扫描插件目录；.obsolete 里标记待删的版本不算已安装
+function Get-IdeExtensionState {
+    param([string]$BaseDir)
+    $folder = ".antigravity-ide"
+    $product = Read-JsonFile (Join-Path $BaseDir "resources\app\product.json")
+    if ($product -and $product.dataFolderName -and ([string]$product.dataFolderName) -notmatch '[\\/:*?<>|]' -and ([string]$product.dataFolderName) -notin @(".", "..")) {
+        $folder = [string]$product.dataFolderName
+    }
+    $extDir = Join-Path $env:USERPROFILE (Join-Path $folder "extensions")
+    $state = [pscustomobject]@{ Installed = $false; Version = ""; Path = ""; ExtensionsDir = $extDir }
+    $obsolete = Read-JsonFile (Join-Path $extDir ".obsolete")
+    $isObsolete = {
+        param([string]$Leaf)
+        if (-not $obsolete -or [string]::IsNullOrWhiteSpace($Leaf)) { return $false }
+        return [bool]($obsolete.PSObject.Properties | Where-Object { $_.Name -ieq $Leaf -and $_.Value -eq $true })
+    }
+    $list = Read-JsonFile (Join-Path $extDir "extensions.json")
+    foreach ($e in @($list)) {
+        if (-not $e -or -not $e.identifier -or ([string]$e.identifier.id) -ine $script:IdeExtensionId) { continue }
+        $path = ""
+        if ($e.location -and $e.location.fsPath) { $path = [string]$e.location.fsPath }
+        elseif ($e.relativeLocation) { $path = Join-Path $extDir ([string]$e.relativeLocation) }
+        if ($path -and -not (Test-Path -LiteralPath $path -PathType Container)) { continue }
+        if (& $isObsolete (Split-Path -Leaf $path)) { continue }
+        $state.Installed = $true
+        $state.Version = [string]$e.version
+        $state.Path = $path
+    }
+    if (-not $state.Installed -and (Test-Path -LiteralPath $extDir -PathType Container)) {
+        $dirs = Get-ChildItem -LiteralPath $extDir -Directory -Filter "$($script:IdeExtensionId)-*" -ErrorAction SilentlyContinue |
+            Where-Object { -not (& $isObsolete $_.Name) } | Sort-Object Name -Descending
+        $dir = @($dirs) | Select-Object -First 1
+        if ($dir) {
+            $state.Installed = $true
+            $state.Path = $dir.FullName
+            $pkg = Read-JsonFile (Join-Path $dir.FullName "package.json")
+            if ($pkg) { $state.Version = [string]$pkg.version }
+        }
+    }
+    return $state
+}
+
+function Get-DesktopPluginDir {
+    return Join-Path $env:USERPROFILE ".gemini\config\plugins\$($script:DesktopPluginName)"
+}
+
+# 桌面插件状态：目录、plugin.json 的 name / version，以及客户端会话摘要必需的文件
+function Get-DesktopPluginState {
+    $dir = Get-DesktopPluginDir
+    $state = [pscustomobject]@{ Installed = $false; Version = ""; Path = $dir; Problem = "" }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { $state.Problem = "missing"; return $state }
+    $manifest = Read-JsonFile (Join-Path $dir "plugin.json")
+    if (-not $manifest -or ([string]$manifest.name) -ne $script:DesktopPluginName) { $state.Problem = "invalid"; return $state }
+    $state.Version = [string]$manifest.version
+    foreach ($f in @("mcp_config.json", "server.js", "media\summary-page.js", "shared\summary-core.js")) {
+        if (-not (Test-FileExists (Join-Path $dir $f))) { $state.Problem = "partial"; return $state }
+    }
+    $state.Installed = $true
+    return $state
+}
+
+# 客户端入口改写状态：asar 方式在 resources\ 下有 agp-m.cjs + agp-client-hook.cjs；overlay 方式在 resources\app\ 下
+# （文件名与 src/ide/ClientHookAsarLogic.hpp、ClientHookLogic.hpp 一致）
+function Get-ClientHookState {
+    param([string]$BaseDir)
+    $res = Join-Path $BaseDir "resources"
+    if ((Test-FileExists (Join-Path $res "agp-m.cjs")) -and (Test-FileExists (Join-Path $res "agp-client-hook.cjs"))) { return "asar" }
+    if ((Test-FileExists (Join-Path $res "app\agp-client-entry.cjs")) -and (Test-FileExists (Join-Path $res "app\agp-client-hook.cjs"))) { return "overlay" }
+    return "none"
+}
+
+function Get-BundledExtensionVersion {
+    $vsix = Find-ExtensionVsix
+    if (-not $vsix) { return "" }
+    return Get-VersionFromJsonText (Get-ZipEntryText -Zip $vsix -Entry "extension/package.json")
+}
+
+# 桌面插件安装源：源码仓构建产物 output\desktop-plugin 优先；否则从 VSIX 载荷 extension/payload/desktop-plugin 解压到
+# 安装目录之外的暂存目录（按 VSIX 哈希区分版本，已解压过就复用）
+function Find-DesktopPluginSource {
+    foreach ($c in @((Join-Path $PSScriptRoot "desktop-plugin"), (Join-Path $PSScriptRoot "..\output\desktop-plugin"))) {
+        if (Test-FileExists (Join-Path $c "plugin.json")) { return (Get-NormalizedPath $c) }
+    }
+    $vsix = Find-ExtensionVsix
+    if (-not $vsix) { return "" }
+    $hash = Get-FileSha256 $vsix
+    if (-not $hash) { return "" }
+    $stage = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("antigravity-proxy\desktop-plugin-src\" + $hash.Substring(0, 16))
+    if (Test-FileExists (Join-Path $stage "plugin.json")) { return $stage }
+    $prefix = "extension/payload/desktop-plugin/"
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($vsix)
+        try {
+            $stageFull = [IO.Path]::GetFullPath($stage).TrimEnd('\') + '\'
+            foreach ($entry in $archive.Entries) {
+                if (-not $entry.FullName.StartsWith($prefix) -or $entry.FullName.EndsWith("/")) { continue }
+                $rel = $entry.FullName.Substring($prefix.Length).Replace('/', '\')
+                $target = [IO.Path]::GetFullPath((Join-Path $stage $rel))
+                # 防止条目名带 ..\ 越出暂存目录
+                if (-not $target.StartsWith($stageFull, 'OrdinalIgnoreCase')) { continue }
+                New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            }
+        } finally { $archive.Dispose() }
+    } catch {
+        return ""
+    }
+    if (Test-FileExists (Join-Path $stage "plugin.json")) { return $stage }
+    return ""
+}
+
+# 体检：按产品类型报告配套插件与客户端钩子状态（只读）
+function Test-CompanionPlugins {
+    param([string]$BaseDir)
+    $product = Get-ProductOfDir $BaseDir
+    if ($product -eq "ide") {
+        $ext = Get-IdeExtensionState -BaseDir $BaseDir
+        $bundled = Get-BundledExtensionVersion
+        if ($ext.Installed) {
+            if ($bundled -and $ext.Version -and (Compare-SemVer $bundled $ext.Version) -gt 0) {
+                Add-Finding -Level "Info" -Code "IdeExtensionOutdated" `
+                    -Message ("IDE 配套插件已安装 v{0}，发布包内有更新的 v{1}。" -f $ext.Version, $bundled) `
+                    -Hint "运行 -Action Repair 安装发布包内的版本；插件在 IDE 内也会自动检查更新。"
+            } else {
+                Add-Finding -Level "Pass" -Code "IdeExtensionInstalled" -Message ("IDE 配套插件已安装 v{0}" -f $ext.Version)
+            }
+        } else {
+            Add-Finding -Level "Warn" -Code "IdeExtensionMissing" `
+                -Message ("未安装 IDE 配套插件（检查目录: {0}）" -f $ext.ExtensionsDir) `
+                -Hint "运行 -Action Repair 安装；插件提供状态栏、可视化配置、会话摘要，以及「更新后自动补回补丁」。"
+        }
+        return
+    }
+    if ($product -ne "desktop") { return }
+
+    $plugin = Get-DesktopPluginState
+    $src = Find-DesktopPluginSource
+    $bundled = if ($src) { Get-VersionFromJsonText (Get-Content -LiteralPath (Join-Path $src "plugin.json") -Raw -Encoding UTF8) } else { "" }
+    switch ($plugin.Problem) {
+        "missing" {
+            Add-Finding -Level "Warn" -Code "DesktopPluginMissing" `
+                -Message "未安装桌面插件 antigravity-proxy-monitor：客户端标题栏摘要、进度侧卡、会话监控与 Agy-Proxy 设置页都不会出现。" `
+                -Hint "运行 -Action Repair 自动安装（来源为发布包内 antigravity-proxy.vsix 的载荷），之后重启客户端，并在「自定义 → 已安装」中确认已启用。"
+        }
+        "invalid" {
+            Add-Finding -Level "Warn" -Code "DesktopPluginInvalid" `
+                -Message ("桌面插件目录存在，但 plugin.json 无效或不是本插件: {0}" -f $plugin.Path) `
+                -Hint "运行 -Action Repair 重新安装（会先把旧目录备份到 ~/.gemini/antigravity-proxy/plugin-backup）。"
+        }
+        "partial" {
+            Add-Finding -Level "Warn" -Code "DesktopPluginPartial" `
+                -Message ("桌面插件 v{0} 文件不完整: {1}" -f $plugin.Version, $plugin.Path) `
+                -Hint "运行 -Action Repair 补齐。"
+        }
+        default {
+            if ($bundled -and (Compare-SemVer $bundled $plugin.Version) -gt 0) {
+                Add-Finding -Level "Info" -Code "DesktopPluginOutdated" `
+                    -Message ("桌面插件已安装 v{0}，发布包内有更新的 v{1}。" -f $plugin.Version, $bundled) `
+                    -Hint "运行 -Action Repair 更新（旧版会先备份）；装有 IDE 插件时也会自动同步。"
+            } else {
+                Add-Finding -Level "Pass" -Code "DesktopPluginInstalled" -Message ("桌面插件已安装 v{0}" -f $plugin.Version)
+            }
+        }
+    }
+
+    $hook = Get-ClientHookState -BaseDir $BaseDir
+    if ($hook -eq "none") {
+        Add-Finding -Level "Info" -Code "ClientHookNotApplied" `
+            -Message "客户端入口尚未被改写：会话摘要与界面翻译还没有挂载。" `
+            -Hint "放入 version.dll 后完全退出并重新打开一次客户端，DLL 会在启动时自动改写；若 config.json 的 ui.client_hook 为 false 则属预期。"
+    } else {
+        Add-Finding -Level "Pass" -Code "ClientHookApplied" -Message ("客户端入口已改写（方式: {0}），启动时会挂载会话摘要与界面翻译。" -f $hook)
+    }
+    # 桌面插件只在默认安装目录下能证明自己由客户端启动（resources/shared/client-patch-core.js 的 findClientDirs）
+    $defaultDir = Get-NormalizedPath (Join-Path $env:LOCALAPPDATA "Programs\antigravity")
+    if (-not (Get-NormalizedPath $BaseDir).Equals($defaultDir, 'OrdinalIgnoreCase')) {
+        Add-Finding -Level "Warn" -Code "ClientDirNonDefault" `
+            -Message ("客户端不在默认安装目录（{0}）：当前版本的桌面插件无法确认自己由该客户端启动，标题栏摘要不会显示。" -f $defaultDir) `
+            -Hint "代理本身不受影响；需要会话摘要时请把客户端安装到默认目录。"
+    }
+}
+
+# Setup / Repair：客户端目录缺少桌面插件或版本与发布包不同时安装（旧目录先备份到插件目录之外）；失败只告警不阻断
+function Install-DesktopPlugin {
+    param([string]$BaseDir)
+    if ((Get-ProductOfDir $BaseDir) -ne "desktop") { return }
+    if ($SkipExtension) {
+        Add-Finding -Level "Info" -Code "DesktopPluginSkipped" -Message "已按参数跳过桌面插件安装（-SkipExtension）。"
+        return
+    }
+    $before = Get-DesktopPluginState
+    $src = Find-DesktopPluginSource
+    if (-not $src) {
+        if (-not $before.Installed) {
+            Add-Finding -Level "Info" -Code "DesktopPluginSourceNotFound" `
+                -Message "未找到桌面插件安装源（发布包 ide\ 目录下的 antigravity-proxy.vsix），跳过桌面插件安装。" `
+                -Hint "重新下载完整发布包后运行 -Action Repair；或在装有 IDE 插件的机器上由插件自动部署。"
+        }
+        return
+    }
+    $bundled = Get-VersionFromJsonText (Get-Content -LiteralPath (Join-Path $src "plugin.json") -Raw -Encoding UTF8)
+    # 已安装且不比发布包旧：不动（避免用旧发布包把新版本降级）
+    if ($before.Installed -and (Compare-SemVer $bundled $before.Version) -le 0) {
+        Add-Finding -Level "Info" -Code "DesktopPluginPresent" -Message ("桌面插件已安装 v{0}（发布包内为 v{1}），无需安装。" -f $before.Version, $bundled)
+        return
+    }
+    $dest = Get-DesktopPluginDir
+    try {
+        if (Test-Path -LiteralPath $dest) {
+            # 备份放在插件目录之外，避免客户端把备份当成插件扫描
+            $backup = Join-Path $env:USERPROFILE (".gemini\antigravity-proxy\plugin-backup\doctor-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+            New-Item -ItemType Directory -Path $backup -Force | Out-Null
+            Copy-Item -LiteralPath $dest -Destination $backup -Recurse -Force
+        }
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        # /MIR：目标与安装源保持一致（插件目录只放本插件文件，用户数据在 plugin_data 下，不受影响）
+        $null = & robocopy $src $dest /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+        if ($LASTEXITCODE -ge 8) { throw ("robocopy 退出码 {0}" -f $LASTEXITCODE) }
+        $global:LASTEXITCODE = 0
+    } catch {
+        Add-Finding -Level "Warn" -Code "DesktopPluginInstallFailed" `
+            -Message ("安装桌面插件失败: {0}" -f $_.Exception.Message) `
+            -Hint ("可手动把 {0} 的内容复制到 {1}，然后重启客户端。" -f $src, $dest)
+        return
+    }
+    $after = Get-DesktopPluginState
+    if ($after.Installed) {
+        Add-Finding -Level "Pass" -Code "DesktopPluginInstalled" `
+            -Message ("已安装桌面插件 v{0}: {1}" -f $after.Version, $dest) `
+            -Hint "重启客户端后生效；若「自定义 → 已安装」中显示未启用，请手动启用 Antigravity Proxy Monitor。"
+    } else {
+        Add-Finding -Level "Warn" -Code "DesktopPluginInstallFailed" -Message ("桌面插件安装后校验未通过（{0}）: {1}" -f $after.Problem, $dest)
     }
 }
 
@@ -1177,8 +1493,9 @@ function Invoke-Repair {
             -Message "保留安装目录内已有的 config.json，避免把你配好的端口重置回默认值。"
     }
 
-    # 部署 / 修复完成后顺带安装 IDE 配套插件（仅 Antigravity IDE 目录生效，失败只告警不阻断）
+    # 部署 / 修复完成后顺带安装配套插件：IDE 目录装 VSIX 插件，客户端目录装桌面插件（失败只告警不阻断）
     Install-IdeExtension -BaseDir $BaseDir
+    Install-DesktopPlugin -BaseDir $BaseDir
     Report-RestartNeed -AnyRunning (($state.HostRunning + $state.ChildRunning) -gt 0)
     return $true
 }
@@ -1388,8 +1705,9 @@ function Invoke-Setup {
         }
     }
 
-    # 部署 / 修复完成后顺带安装 IDE 配套插件（仅 Antigravity IDE 目录生效，失败只告警不阻断）
+    # 部署 / 修复完成后顺带安装配套插件：IDE 目录装 VSIX 插件，客户端目录装桌面插件（失败只告警不阻断）
     Install-IdeExtension -BaseDir $BaseDir
+    Install-DesktopPlugin -BaseDir $BaseDir
     Report-RestartNeed -AnyRunning (($state.HostRunning + $state.ChildRunning) -gt 0)
     if (-not (Test-PathInside $SrcDir $BaseDir)) {
         Add-Verdict "部署完成：启动 Antigravity 后再次运行本脚本体检，确认补丁已被进程加载。"
@@ -1436,6 +1754,7 @@ function Complete-TargetReport {
     if ($Json) {
         [void]$script:Results.Add([pscustomobject]@{
             install_dir = $BaseDir
+            product     = $(Get-ProductOfDir $BaseDir)
             variant     = $Variant
             source_dir  = $SrcDir
             findings    = @($script:Findings)
@@ -1476,8 +1795,11 @@ function Invoke-Diagnose {
         $script:Verdicts = New-Object System.Collections.ArrayList
 
         Write-Section "目标: $dir"
+        $product = Get-ProductOfDir $dir
         Add-Finding -Level "Info" -Code "TargetVariant" `
-            -Message ("产品类型: {0}；母本: {1}" -f $variant, $(if ($srcDir) { $srcDir } else { "未发现" }))
+            -Message ("产品: {0}；补丁包: {1}；母本: {2}" -f (Get-ProductLabel $product), $variant, $(if ($srcDir) { $srcDir } else { "未发现" }))
+        # 配套插件：IDE 看 VSIX 插件，客户端看桌面插件与客户端入口改写状态
+        Test-CompanionPlugins -BaseDir $dir
 
         [void](Test-PatchFiles -BaseDir $dir -Variant $variant -SrcDir $srcDir)
         [void](Test-ConfigContent -BaseDir $dir -Variant $variant)

@@ -274,7 +274,8 @@ if (-not $srcPatchDir -or -not (Test-Path $srcPatchDir)) {
 
 # 保留原有的代理配置
 $sourceConfigFile = Join-Path $srcPatchDir "config.json"
-if ((Test-Path $sourceConfigFile) -and $hasLocalConfig) {
+# 仅当本地母本里确实读到了 proxy 配置时才回写（原条件引用了从未定义的 $hasLocalConfig，导致该分支永不执行、升级后代理配置被覆盖）
+if ((Test-Path $sourceConfigFile) -and ($null -ne $localProxyObj)) {
     try {
         $newCfg = Get-Content -LiteralPath $sourceConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($newCfg.proxy) {

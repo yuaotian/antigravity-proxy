@@ -115,7 +115,78 @@ ${safeInlineScript(monitorJs)}
   return html;
 }
 
+/**
+ * 组装「Agy-Proxy」代理设置页（ui://antigravity-proxy-monitor/agy-proxy.html）：
+ * 直接复用 IDE 插件的配置面板（panel.css + panel.js，与 IDE「设置」页同一套界面与校验），
+ * 由 panel-desktop.css 把 --vscode-* 主题变量映射到客户端配色，由 panel-bridge.js 代替 VS Code Webview 接口。
+ * codicon 字体以 data URL 内联（MCP App 隔离 iframe 不能加载外部资源）。
+ * @param {{ baseDir?: string, lang?: string, version?: string }} [opts]
+ * @returns {string}
+ */
+function buildProxyConsoleHtml(opts = {}) {
+  const baseDir = opts.baseDir || __dirname;
+  const lang = opts.lang || "zh-cn";
+  const htmlLang = { "zh-cn": "zh-CN", en: "en", ru: "ru" }[lang] || "en";
+  const version = String(opts.version || require("./plugin.json").version);
+  const media = (/** @type {string} */ name) => [path.join(baseDir, "media", name), path.join(baseDir, "..", "ide-extension", "media", name)];
+
+  const codiconTtf = [path.join(baseDir, "media", "codicons", "codicon.ttf"), path.join(baseDir, "..", "ide-extension", "media", "codicons", "codicon.ttf")].find((p) => fs.existsSync(p));
+  if (!codiconTtf) throw new Error("Missing desktop MCP App asset: codicons/codicon.ttf");
+  const fontUrl = `data:font/ttf;base64,${fs.readFileSync(codiconTtf).toString("base64")}`;
+  // 只替换字体地址：其余图标类名原样保留
+  const codiconCss = readAsset(media(path.join("codicons", "codicon.css"))).replace(/url\(["']?\.\/codicon\.ttf[^"')]*["']?\)/, `url("${fontUrl}")`);
+  const panelCss = readAsset(media("panel.css"));
+  const desktopCss = readAsset([path.join(baseDir, "panel-desktop.css")]);
+  const i18nJs = readAsset(media("i18n.js"));
+  const configCoreJs = readAsset([path.join(baseDir, "shared", "config-core.js"), path.join(baseDir, "..", "shared", "config-core.js")]);
+  const bridgeJs = readAsset([path.join(baseDir, "panel-bridge.js")]);
+  const panelJs = readAsset(media("panel.js"));
+  // 面板标题图标：插件自带的 logo（SVG 以 data URL 内联）
+  const logoPath = path.join(baseDir, "assets", "logo.svg");
+  const icon = fs.existsSync(logoPath) ? `data:image/svg+xml;base64,${fs.readFileSync(logoPath).toString("base64")}` : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="${htmlLang}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agy-Proxy</title>
+  <style>
+${safeInlineStyle(codiconCss)}
+  </style>
+  <style>
+${safeInlineStyle(panelCss)}
+  </style>
+  <style>
+${safeInlineStyle(desktopCss)}
+  </style>
+</head>
+<body class="host-desktop">
+  <div id="app" class="app" data-phase="loading" data-lang="${lang}" data-icon="${icon}" data-version="${version}"></div>
+  <script>
+${safeInlineScript(i18nJs)}
+  </script>
+  <script>
+${safeInlineScript(configCoreJs)}
+  </script>
+  <script>
+${safeInlineScript(bridgeJs)}
+  </script>
+  <script>
+${safeInlineScript(panelJs)}
+  </script>
+</body>
+</html>`;
+
+  const size = Buffer.byteLength(html, "utf8");
+  if (size === 0 || size > MAX_MCP_APP_HTML_BYTES) {
+    throw new Error(`Agy-Proxy console HTML size out of bounds: ${size} bytes`);
+  }
+  return html;
+}
+
 module.exports = {
   buildDesktopAppHtml,
+  buildProxyConsoleHtml,
   MAX_MCP_APP_HTML_BYTES,
 };

@@ -26,8 +26,9 @@ function buildConfigView(cfg, host = "ide") {
       names[kind][id] = lang === "zh" ? f.zh : lang === "ru" ? (f.ru || f.en) : f.en;
     }
   }
+  // 设置页的两张「显示位置」卡读取 clientTitlePlacement / clientUsagePlacement，这里必须一并下发，否则分段控件没有选中项
   const pick = (/** @type {any} */ c) => ({ enabled: c.enabled, style: c.style, unit: c.unit, ...(host === "desktop"
-    ? { clientPlacement: c.clientPlacement, clientTitleFields: c.clientTitleFields, clientUsageFields: c.clientUsageFields, clientTitleFloat: c.clientTitleFloat, clientUsageFloat: c.clientUsageFloat, clientAutoSide: c.clientAutoSide, clientRailPinned: c.clientRailPinned }
+    ? { clientPlacement: c.clientPlacement, clientTitlePlacement: c.clientTitlePlacement, clientUsagePlacement: c.clientUsagePlacement, clientTitleFields: c.clientTitleFields, clientUsageFields: c.clientUsageFields, clientTitleFloat: c.clientTitleFloat, clientUsageFloat: c.clientUsageFloat, clientAutoSide: c.clientAutoSide, clientRailPinned: c.clientRailPinned, clientUiLang: c.clientUiLang }
     : { titleFields: c.titleFields, usageFields: c.usageFields }) });
   return { ...pick(cfg), defaults: pick(def), names };
 }

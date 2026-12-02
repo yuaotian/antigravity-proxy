@@ -17,8 +17,11 @@ const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
 const { readSessionActivity } = shared("session-activity.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
+// 界面翻译语言偏好（IDE 与桌面共用的 i18n-pref.json）：面板语言为 auto 时据此决定显示语言
+const I18nPref = shared("i18n-pref.js", "../shared");
 
-const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "prices"];
+// clientUiLang：客户端面板语言（auto / zh / en / ru），与其它设置一起落盘，重启后保留
+const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "clientUiLang", "prices"];
 const own = (v, key) => Object.prototype.hasOwnProperty.call(v, key);
 const root = (home) => path.join(home, ".gemini", "antigravity-proxy");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,7 +68,7 @@ function validate(patch) {
   const out = {};
   for (const k of Object.keys(patch)) {
     const v = patch[k];
-    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : ["clientPlacement", "clientTitlePlacement", "clientUsagePlacement"].includes(k) ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
+    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : ["clientPlacement", "clientTitlePlacement", "clientUsagePlacement"].includes(k) ? !Core.PLACEMENTS.includes(v) : k === "clientUiLang" ? !Core.UI_LANGS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
     if (k === "clientTitleFields" || k === "clientUsageFields") {
       const kind = k === "clientTitleFields" ? "title" : "usage";
       if (!Array.isArray(v) || v.length > 16 || v.some((x) => !own(Core.FIELDS[kind], typeof x === "string" ? x : x?.id))) throw new Error("invalid_setting");
@@ -76,6 +79,24 @@ function validate(patch) {
     } else out[k] = v;
   }
   return out;
+}
+
+/**
+ * 逐键校验已落盘的设置：单个键损坏（例如升级后字段注册表变化、手工改错）只丢弃该键并回落默认值，其余设置照常生效。
+ * 设计意图：原先整份校验失败会让所有读取抛错，页面只能显示默认值且拒绝保存，表现为“设置全部存不住”。
+ * 下一次保存会写回去掉坏键后的完整设置，文件随之自愈。
+ */
+function validateEach(settings) {
+  const out = {};
+  for (const k of KEYS) if (own(settings, k)) {
+    try { Object.assign(out, validate({ [k]: settings[k] })); } catch { /* 丢弃该键，回落默认值 */ }
+  }
+  return out;
+}
+
+/** 系统界面语言（如 zh-CN）；取不到返回空串，由 resolveUiLang 回落中文 */
+function osLocale() {
+  try { return Intl.DateTimeFormat().resolvedOptions().locale || ""; } catch { return ""; }
 }
 
 /** 登记里的价目是内置与用户项的合并值。首次迁移只带差异，避免冻结以后的内置调价。 */
@@ -125,12 +146,15 @@ function createDesktopSummary(opts = {}) {
     }
     const j = JSON.parse(text);
     if (!j || j.v !== 1 || !j.settings || typeof j.settings !== "object") throw new Error("invalid_store");
-    return validate(j.settings);
+    return validateEach(j.settings);
   }
   function getConfig() {
     // 同步价目只读本地缓存文件（不联网）；priceSync 为 false 时 sanitizeConfig 会忽略它
     const full = Core.sanitizeConfig({ ...read(), syncedPrices: PriceSync.loadPrices(priceFile) });
-    return Object.fromEntries(KEYS.map((k) => [k, full[k]]));
+    const out = Object.fromEntries(KEYS.map((k) => [k, full[k]]));
+    // 面板语言：显式选择或 auto 的解析结果（zh / en / ru）。摘要页与监控面板据此显示，不再取英文宿主的 html lang / locale
+    out.lang = Core.resolveUiLang(full.clientUiLang, I18nPref.readPref(home), osLocale());
+    return out;
   }
   async function saveConfig(patch) {
     try {
@@ -190,6 +214,8 @@ function createDesktopSummary(opts = {}) {
         }
         bridge = new SummaryBridge({ host: "desktop", desktopOwnerPid, registryDir: path.join(root(home), "desktop-summary-bridge"), data, getConfig, getUsage,
           getActivity: (id) => readSessionActivity("desktop", id, { home }), scripts: [], log: () => {}, onAction: () => ({ handled: false }),
+          // 联网自检与修复（由 server.js 注入；未注入时桥不提供 /v1/net-* 接口）
+          netDoctor: opts.netDoctor,
           updateConfig: async (p) => { const r = await saveConfig(p); if (!r.ok) throw new Error(r.reason); } });
         const port = await bridge.start();
         if (closed) { bridge.dispose(); return 0; }
@@ -208,4 +234,4 @@ function createDesktopSummary(opts = {}) {
   };
 }
 
-module.exports = { createDesktopSummary, resolveDataDir, matchDesktopOwner, KEYS };
+module.exports = { createDesktopSummary, resolveDataDir, matchDesktopOwner, KEYS, validateEach };

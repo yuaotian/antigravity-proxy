@@ -33,6 +33,8 @@ const { checkGemini } = require("./lib/geminiCheck");
 const { ExtensionUpdater, DEFAULT_MIRRORS } = require("./lib/updater");
 const { probeProxy } = require("./lib/proxyProbe");
 const { scanLocalProxies } = require("./lib/proxyScan");
+// 联网自检与修复：摘要页发现代理链路异常时弹修复浮窗（诊断 / 生成方案 / 写回 config.json / 重启 IDE）
+const { createNetDoctor } = require("./lib/netDoctor");
 const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
@@ -434,9 +436,37 @@ function activate(context) {
     const core = fs.existsSync(packagedCore) ? packagedCore : path.join(context.extensionPath, "..", "shared", "summary-core.js");
     return [core, path.join(context.extensionPath, "media", "summary-page.js")];
   };
+  // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
+  // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板
+  const netDoctor = createNetDoctor({
+    target: "ide",
+    getDir: () => info.installDir,
+    getStore: () => store,
+    dllLoaded: () => guard.check().dllLoaded,
+    repairDll: async () => {
+      const r = guard.restore();
+      if (r.ok && r.restored.length > 0) sessionPendingRestart = true;
+      await refresh();
+      ConfigPanel.refreshIfOpen();
+      return r.ok ? { ok: true } : { ok: false, reason: r.error };
+    },
+    // 扫描时带上 IDE 的 http.proxy 设置作为候选来源
+    scan: (o) => scanLocalProxies({ ...o, ideProxy: vscode.workspace.getConfiguration("http").get("proxy", "") }),
+    onWritten: () => {
+      sessionPendingRestart = true;
+      void refresh();
+      ConfigPanel.refreshIfOpen();
+    },
+    // 重启会退出 IDE：先回应页面，稍后再执行（重启器启动失败时 restartIde 自行提示且不退出 IDE）
+    restart: async () => {
+      setTimeout(() => void restart(), 400);
+      return { ok: true };
+    },
+  });
   const summaryBridge = new SummaryBridge({
     data: summaryData,
     host: "ide",
+    netDoctor,
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     getConfig: summaryConfig,
     updateConfig: updateSummaryConfig,
@@ -453,6 +483,9 @@ function activate(context) {
         openMonitor(id ? { hostSource: cand ? cand.hostSource : "ide", sessionId: id } : undefined);
       } else if (type === "openPrices") {
         await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary.prices`);
+      } else if (type === "openProxy") {
+        // 联网自检浮窗：打开代理配置面板
+        await vscode.commands.executeCommand(`${CONFIG_SECTION}.openSettings`);
       } else {
         await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary`);
       }

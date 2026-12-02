@@ -23,6 +23,8 @@
   /** @type {Record<string, any>} */
   let hostContext = {};
   let uiLang = "zh-cn";
+  // 服务端下发的持久面板语言（zh-cn / en / ru）；拿到后优先于宿主 locale（客户端界面是英文，locale 恒为 en）
+  let serverLang = "";
   let activeSelection = { hostSource: "", sessionId: "", paused: false, panelId: "" };
   let inFlightCalls = 0;
   let pollTimer = 0;
@@ -72,7 +74,7 @@
         }
       }
     }
-    if (ctx.locale && window.AGPI18n) {
+    if (ctx.locale && window.AGPI18n && !serverLang) {
       const lang = window.AGPI18n.resolveLang("auto", ctx.locale);
       const changed = lang !== uiLang;
       uiLang = lang;
@@ -116,8 +118,21 @@
     }
   }
 
+  /** 采用服务端下发的持久面板语言；语言变化时返回 true（调用方据此丢弃按旧语言生成的用量视图并重取） */
+  function applyServerLang(l, isInitial) {
+    if (l !== "zh-cn" && l !== "en" && l !== "ru") return false;
+    serverLang = l;
+    if (l === uiLang) return false;
+    uiLang = l;
+    // 首帧由 init 消息携带语言，其余时候单独通知页面重绘
+    if (!isInitial) emitToApp({ type: "lang", lang: l });
+    if (connected && usageWanted) void fetchUsage();
+    return true;
+  }
+
   function dispatchStructuredResult(sc, isInitial) {
     if (!sc || typeof sc !== "object") return;
+    if (typeof sc.uiLang === "string" && applyServerLang(sc.uiLang, isInitial) && !isInitial) delete sc.usage;
     if (sc.monitor && sc.monitor.bound) {
       activeSelection.hostSource = sc.monitor.bound.hostSource || "";
       activeSelection.sessionId = sc.monitor.bound.sessionId || "";
@@ -132,7 +147,7 @@
       emitToApp({
         type: "init",
         host: "desktop",
-        lang: hostContext.locale ? uiLang : sc.lang || undefined,
+        lang: serverLang || (hostContext.locale ? uiLang : sc.lang || undefined),
         monitor: sc.monitor,
         announcement: sc.announcement,
         proxyHealth: sc.proxyHealth,
@@ -383,6 +398,12 @@
           break;
         case "saveSetting":
           void saveConfigViaHost(msg.patch && typeof msg.patch === "object" ? msg.patch : {});
+          break;
+        case "setTranslation":
+          // 客户端界面翻译（zh-cn / ru / off）：写共享偏好，结果按 saveResult 告知页面
+          void callServerTool("monitor_set_translation", { lang: String(msg.lang || "") })
+            .then((sc) => { if (sc) dispatchStructuredResult(sc, false); else emitToApp({ type: "saveResult", ok: false, reason: "busy" }); })
+            .catch(() => emitToApp({ type: "saveResult", ok: false, reason: "rpc" }));
           break;
         default:
           break;
