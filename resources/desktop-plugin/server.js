@@ -22,6 +22,7 @@ const { createProxyConsole, relaunchClient, clientExe } = require("./proxy-conso
 const { detectIdeActivity } = require("./usage-client");
 const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
 const { createAssistantTools } = require("./activity-tools");
+const { createPatchGuard, fileLogger } = require("./patch-guard");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -171,10 +172,28 @@ function createDesktopMcpServer(opts = {}) {
     target: "client",
     getDir: netClientDir,
     getStore: (dir) => new ConfigStore(path.join(dir, "config.json"), path.join(home, ".gemini", "antigravity-proxy", "config-backups", "client")),
-    // 重启器脱离客户端进程树，正常关闭后重新打开（见 proxy-console.js relaunchClient）
+    // 重启器两跳启动、活过插件进程退出，正常关闭后经资源管理器重新打开（见 proxy-console.js relaunchClient）
     restart: async () => { const exe = clientExe(netClientDir()); return exe ? relaunchClient(exe) : { ok: false, reason: "noClient" }; },
   });
-  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor });
+  // 客户端补丁守护：客户端更新会清掉 version.dll / config.json；确认由桌面客户端启动后稍等 3 秒检查一次，
+  // 用插件自带的 DLL 副本与配置快照恢复，并弹原生提示询问是否重启（见 patch-guard.js）
+  const guardRoot = path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-proxy");
+  const patchGuard = opts.patchGuard || createPatchGuard({
+    clientDir: netClientDir,
+    payloadDll: path.join(__dirname, "payload", "version.dll"),
+    guardDir: path.join(guardRoot, "client-guard"),
+    ClientPatch,
+    defaultConfig: () => ConfigCore.exportObject(ConfigCore.defaultForm(), {}),
+    restart: async (dir) => { const exe = clientExe(dir); return exe ? relaunchClient(exe) : { ok: false, reason: "noClient" }; },
+    // 面板语言在下方定义；守护运行时（客户端会话开始后）早已可用
+    lang: () => panelUiLang() || "zh-cn",
+    log: fileLogger(path.join(guardRoot, "logs", "client-guard.log")),
+  });
+  const onDesktopOwner = (/** @type {number} */ pid) => {
+    const timer = setTimeout(() => { void patchGuard.run(pid).catch(() => {}); }, 3000);
+    if (typeof timer.unref === "function") timer.unref();
+  };
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor, onDesktopOwner });
   const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
   // 只装客户端（没有 IDE 插件）时也能用界面翻译：登记失效才补写，失败不影响其它功能
   try { ensureClientI18nRegistry(home, __dirname); } catch { /* 忽略 */ }

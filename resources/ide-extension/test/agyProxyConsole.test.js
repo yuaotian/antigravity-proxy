@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { createProxyConsole, toUiLang, toPanelPref } = require("../../desktop-plugin/proxy-console");
+const { createProxyConsole, relaunchScripts, toUiLang, toPanelPref } = require("../../desktop-plugin/proxy-console");
 const { buildProxyConsoleHtml, proxyConsoleIcons, slimI18n, CONSOLE_FONT, MAX_MCP_APP_HTML_BYTES } = require("../../desktop-plugin/ui-builder");
 const { createDesktopMcpServer } = require("../../desktop-plugin/server");
 const ConfigCore = require("../../shared/config-core");
@@ -267,4 +267,26 @@ test("词条瘦身兼容 CRLF：Windows 上 git 检出（CI 构建发布包）�
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("重启器脚本：两跳启动（不经 WMI），只关同会话同路径的客户端，经资源管理器重开；两段脚本 PowerShell 5.1 均可解析（不执行）", { skip: process.platform !== "win32" || !process.env.SystemRoot }, () => {
+  const ps = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const exe = path.win32.join("C:", "Users", "it's me", "AppData", "Local", "Programs", "antigravity", "Antigravity.exe");
+  const { restarter, launcher } = relaunchScripts(exe, ps);
+  assert.doesNotMatch(launcher + restarter, /Win32_Process|Invoke-CimMethod/);
+  assert.match(launcher, /Start-Process -FilePath '.+powershell\.exe' -WindowStyle Hidden -PassThru/);
+  // 单引号按 PowerShell 规则转义成两个
+  assert.ok(restarter.includes("$exe='" + exe.replace(/'/g, "''") + "'"));
+  assert.match(restarter, /\$p\.SessionId -eq \$session/);
+  assert.match(restarter, /CloseMainWindow/);
+  assert.doesNotMatch(restarter, /Kill\(|Stop-Process/);
+  assert.match(restarter, /Join-Path \$env:SystemRoot 'explorer\.exe'/);
+  // 只解析语法，不运行：避免测试机上的客户端被关闭
+  const check = (code) => {
+    const b64 = Buffer.from(code, "utf16le").toString("base64");
+    const probe = `$e=$null;[void][System.Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${b64}')),[ref]$null,[ref]$e);[Console]::Out.Write($e.Count)`;
+    return require("child_process").execFileSync(ps, ["-NoProfile", "-NonInteractive", "-Command", probe], { encoding: "utf8" }).trim();
+  };
+  assert.equal(check(launcher), "0");
+  assert.equal(check(restarter), "0");
 });

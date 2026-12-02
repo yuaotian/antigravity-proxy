@@ -34,6 +34,7 @@
 #include "../network/TrafficMonitor.hpp"
 #include "../injection/ProcessInjector.hpp"
 #include "ProcessName.hpp"
+#include "../ide/ClientUpdateGuard.hpp"
 
 using Hooks::GetCreateProcessTargetBaseNameA;
 using Hooks::IsAcpServerChainChildName;
@@ -3859,6 +3860,10 @@ BOOL WINAPI DetourCreateProcessW(
         modifiedFlags |= CREATE_SUSPENDED;
     }
     
+    // 客户端更新守护：桌面客户端主进程启动更新安装器（--updated）前，暂存 DLL 与 config.json（其它情况立即返回）
+    ClientUpdateGuard::Job updateJob;
+    const bool isClientUpdate = ClientUpdateGuard::Prepare(lpApplicationName, lpCommandLine, &updateJob);
+
     // 调用原始函数创建进程
     BOOL result = fpCreateProcessW(
         lpApplicationName, lpCommandLine,
@@ -3867,6 +3872,11 @@ BOOL WINAPI DetourCreateProcessW(
         lpEnvironment, lpCurrentDirectory,
         lpStartupInfo, lpProcessInformation
     );
+
+    // 安装器创建成功后启动恢复器：安装期间把被清掉的 version.dll / config.json 放回（不改安装器参数、不影响其运行）
+    if (result && isClientUpdate && lpProcessInformation) {
+        ClientUpdateGuard::LaunchRestorer(updateJob, lpProcessInformation->dwProcessId, fpCreateProcessW);
+    }
     
     if (result && needInject && lpProcessInformation) {
         // 从 CreateProcess 参数提取真实 exe 名；兼容 `Antigravity IDE.exe` 这类带空格文件名。
@@ -3975,6 +3985,9 @@ BOOL WINAPI DetourCreateProcessA(
         SetLastError(ERROR_PROC_NOT_FOUND);
         return FALSE;
     }
+    // 客户端更新守护（ANSI 版本）：同 DetourCreateProcessW
+    ClientUpdateGuard::Job updateJob;
+    const bool isClientUpdate = ClientUpdateGuard::PrepareA(lpApplicationName, lpCommandLine, &updateJob);
     BOOL result = fpCreateProcessA(
         lpApplicationName, lpCommandLine,
         lpProcessAttributes, lpThreadAttributes,
@@ -3982,6 +3995,9 @@ BOOL WINAPI DetourCreateProcessA(
         lpEnvironment, lpCurrentDirectory,
         lpStartupInfo, lpProcessInformation
     );
+    if (result && isClientUpdate && lpProcessInformation) {
+        ClientUpdateGuard::LaunchRestorer(updateJob, lpProcessInformation->dwProcessId, fpCreateProcessW);
+    }
     
     if (result && needInject && lpProcessInformation) {
         // 从 CreateProcess 参数提取真实 exe 名；兼容 `Antigravity IDE.exe` 这类带空格文件名。

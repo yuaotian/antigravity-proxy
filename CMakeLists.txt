@@ -80,6 +80,7 @@ set(SOURCES_PROXY
   "src/ide/IdeExtensionPrompt.cpp"
   "src/ide/ConversationSummaryPatch.cpp"
   "src/ide/ClientHookPatch.cpp"
+  "src/ide/ClientUpdateGuard.cpp"
 )
 
 # Resources
@@ -257,6 +258,15 @@ if(BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
   )
   add_test(NAME client_hook_tests COMMAND client_hook_tests)
+
+  # 客户端更新守护纯逻辑（识别更新安装器、拼恢复器命令行）
+  add_executable(client_update_guard_tests
+    "tests/test_client_update_guard.cpp"
+  )
+  target_include_directories(client_update_guard_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  add_test(NAME client_update_guard_tests COMMAND client_update_guard_tests)
 
   # 加载状态文件（load-status.json）生成：界面内置提示的数据源，取代 Windows 原生弹窗
   add_executable(load_status_tests

@@ -24,8 +24,8 @@ push tag vX.Y.Z
 | GitHub Secret | `OVSX_PAT`（受限发布 token） |
 | 主工作流 | `.github/workflows/release.yml` |
 | 手动兜底工作流 | `.github/workflows/publish-openvsx.yml` |
-| 当前版本 | `2.6.12` |
-| 下一个版本 | `2.6.13` |
+| 当前版本 | `2.6.13` |
+| 下一个版本 | `2.6.14` |
 | 已占用版本 | `2.6.0`、`2.6.2`（删除后不可复用） |
 
 ## 2. 标准发布流程（推荐）
@@ -181,7 +181,7 @@ https://open-vsx.org/api/yuaotian/antigravity-proxy/<version>/file/yuaotian.anti
 
 ## 9. 当前状态
 
-- 线上版本：`2.6.12`；
+- 线上版本：`2.6.13`；
 - Open VSX：x64 已发布，x86 只在 GitHub Release；
-- 下一次自动发布：`v2.6.13`；
+- 下一次自动发布：`v2.6.14`；
 - 发布后检查页面：`https://open-vsx.org/extension/yuaotian/antigravity-proxy`。

@@ -212,6 +212,8 @@ function createDesktopSummary(opts = {}) {
           if (!closed) bridgeState = process.platform === "win32" ? "ownerUnproven" : "unsupportedPlatform";
           return 0;
         }
+        // 已证实由桌面客户端启动：通知补丁守护检查本次客户端会话（server.js 注入；守护异常不影响摘要桥）
+        try { if (typeof opts.onDesktopOwner === "function") opts.onDesktopOwner(desktopOwnerPid); } catch { /* 忽略 */ }
         bridge = new SummaryBridge({ host: "desktop", desktopOwnerPid, registryDir: path.join(root(home), "desktop-summary-bridge"), data, getConfig, getUsage,
           getActivity: (id) => readSessionActivity("desktop", id, { home }), scripts: [], log: () => {}, onAction: () => ({ handled: false }),
           // 联网自检与修复（由 server.js 注入；未注入时桥不提供 /v1/net-* 接口）

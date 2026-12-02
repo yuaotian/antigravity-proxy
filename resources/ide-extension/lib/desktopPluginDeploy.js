@@ -74,16 +74,23 @@ function checkMcpEntry(file) {
   if (entry?.command !== "node" || !Array.isArray(entry.args) || !entry.args.includes("${PLUGIN_ROOT}/server.js")) throw conflict(file);
 }
 
-/** VSIX 源包按全部文件生成校验清单；遇到链接或原生 DLL 直接停止，不复制到桌面插件目录。 @param {string} root @returns {Inventory} */
+/**
+ * 唯一允许的原生 DLL：补丁守护（patch-guard.js）在客户端更新清掉补丁后用它恢复客户端目录的 version.dll。
+ * 它只被复制、从不在插件进程里加载；其它任何位置或名字的 DLL 仍一律拒绝（区分大小写）。
+ */
+const ALLOWED_DLL = "payload/version.dll";
+
+/** VSIX 源包按全部文件生成校验清单；遇到链接或原生 DLL（ALLOWED_DLL 除外）直接停止，不复制到桌面插件目录。 @param {string} root @returns {Inventory} */
 function inventory(root) {
   if (!root || !checked(root, true)) throw new Error(root || "payload/desktop-plugin");
   const files = new Map();
   function walk(dir) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, e.name);
-      if (e.isSymbolicLink() || (!e.isDirectory() && !e.isFile()) || /\.dll$/i.test(e.name)) throw conflict(file);
+      const rel = path.relative(root, file).split(path.sep).join("/");
+      if (e.isSymbolicLink() || (!e.isDirectory() && !e.isFile()) || (/\.dll$/i.test(e.name) && rel !== ALLOWED_DLL)) throw conflict(file);
       if (e.isDirectory()) walk(file);
-      else files.set(path.relative(root, file).split(path.sep).join("/"), digest(file));
+      else files.set(rel, digest(file));
     }
   }
   walk(root);

@@ -42,7 +42,11 @@ try {
   assert.ok(consoleHtml.includes(`data:font/ttf;base64,${consoleFont}`), "代理设置页没有内联精简图标字体");
   assert.ok(Buffer.byteLength(consoleHtml) < 260 * 1024, `代理设置页 HTML 过大：${Buffer.byteLength(consoleHtml)} 字节`);
   assert.match(consoleHtml, /<div class="skeleton" aria-busy="true"/);
-  console.log("已验证打包版握手、版本、工具可见性、规则和 Hook 指纹、完整监控 HTML 及精简后的代理设置页；未测试真实会话。");
+  // 补丁守护：插件自带与本次构建同一份的 version.dll（PE 文件，客户端更新清掉 DLL 后据此恢复）
+  const payloadDll = fs.readFileSync(path.join(dir, "payload", "version.dll"));
+  assert.ok(payloadDll.length > 100 * 1024 && payloadDll.toString("latin1", 0, 2) === "MZ", "payload/version.dll 缺失或不是 PE 文件");
+  assert.ok(fs.existsSync(path.join(dir, "patch-guard.js")), "缺少 patch-guard.js");
+  console.log("已验证打包版握手、版本、工具可见性、规则和 Hook 指纹、完整监控 HTML 、精简后的代理设置页及补丁守护的 DLL 副本；未测试真实会话。");
 } finally {
   // 只移除本次 mkdtemp 生成、且仍直属系统临时目录的隔离用户目录。
   if (path.dirname(home) === path.resolve(os.tmpdir()) && path.basename(home).startsWith("agp-packaged-monitor-")) fs.rmSync(home, { recursive: true, force: true });

@@ -42,36 +42,57 @@ function clientExe(dir) {
 }
 
 /**
- * 重启桌面客户端：用 WMI（Win32_Process.Create）启动一个 PowerShell 重启器。
- * 为什么不直接 spawn：本进程是客户端的孙进程（客户端 → language_server → MCP 服务），客户端退出时会连带结束整棵进程树；
- * 经 WMI 创建的进程父进程是 WmiPrvSE，不在客户端的作业对象里，能活过客户端退出，再把它重新打开。
- * 重启器只做正常关闭（CloseMainWindow，最多等 30 秒），不强杀；超时则放弃重开（例如用户在关闭确认框里取消）。
- * @param {string} exe 客户端主程序绝对路径（调用方已核对）
- * @returns {Promise<{ ok: boolean, reason?: string }>}
+ * 生成重启器的两段 PowerShell 脚本（拆出来便于单测，不实际执行）。
+ * - restarter（B）：只认同一会话、映像路径精确匹配的客户端进程，正常关闭（CloseMainWindow，最多等 30 秒，不强杀；
+ *   超时则放弃重开，例如用户在关闭确认框里取消），再经 explorer.exe 打开客户端：用资源管理器的干净环境，
+ *   不把插件进程（由 language_server 启动）的环境变量带进客户端，与更新器自身重新打开客户端的方式一致；
+ * - launcher（A）：用 Start-Process 以隐藏窗口拉起 B，输出 B 的 PID 后立即退出。
+ * @param {string} exe 客户端主程序绝对路径
+ * @param {string} ps powershell.exe 绝对路径
  */
-function relaunchClient(exe) {
-  if (process.platform !== "win32" || !process.env.SystemRoot) return Promise.resolve({ ok: false, reason: "unsupported" });
+function relaunchScripts(exe, ps) {
   const lit = (/** @type {string} */ s) => "'" + s.replace(/'/g, "''") + "'";
-  const script = [
+  const restarter = [
     "$ErrorActionPreference='SilentlyContinue'",
     `$exe=${lit(exe)}`,
     "$session=[Diagnostics.Process]::GetCurrentProcess().SessionId",
-    // 只认同一会话、映像路径精确匹配的客户端进程
     "function Find-Client { foreach($p in [Diagnostics.Process]::GetProcessesByName('Antigravity')){ try { if($p.SessionId -eq $session -and [String]::Equals($p.MainModule.FileName,$exe,[StringComparison]::OrdinalIgnoreCase)){ $p } } catch {} } }",
     "foreach($p in @(Find-Client | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })){ [void]$p.CloseMainWindow() }",
     "$t=[Diagnostics.Stopwatch]::StartNew()",
     "while(@(Find-Client).Count -gt 0 -and $t.ElapsedMilliseconds -lt 30000){ Start-Sleep -Milliseconds 400 }",
     "if(@(Find-Client).Count -gt 0){ exit 1 }",
     "Start-Sleep -Milliseconds 800",
-    "Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe))",
+    "Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('\"' + $exe + '\"')",
   ].join(";");
-  const inner = `powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ${Buffer.from(script, "utf16le").toString("base64")}`;
-  const outer = `$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${lit(inner)} }; [Console]::Out.Write([int]$r.ReturnValue)`;
+  const encoded = Buffer.from(restarter, "utf16le").toString("base64");
+  const launcher = [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    `$b=Start-Process -FilePath ${lit(ps)} -WindowStyle Hidden -PassThru -ArgumentList '-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'`,
+    "[Console]::Out.Write([string]$b.Id)",
+  ].join(";");
+  return { restarter, launcher };
+}
+
+/**
+ * 重启桌面客户端：两跳启动 PowerShell 重启器（插件 → 隐藏的 A → Start-Process 拉起隐藏的 B，A 立即退出）。
+ * 为什么要两跳：本进程是客户端的孙进程（客户端 → language_server → MCP 服务），直接子进程会随本进程一起被结束；
+ * 实测 B 作为再下一级进程能活过插件进程退出，并能看到客户端主窗口。
+ * 不再经 WMI（Win32_Process.Create）：实测部分机器上 WMI 拉起的 PowerShell 被拒绝访问，而 WMI 仍返回成功，重启静默失效；
+ * 也不用 node 的 detached：DETACHED_PROCESS 没有控制台，PowerShell 会立即退出。
+ * @param {string} exe 客户端主程序绝对路径（调用方已核对）
+ * @returns {Promise<{ ok: boolean, reason?: string }>}
+ */
+function relaunchClient(exe) {
+  if (process.platform !== "win32" || !process.env.SystemRoot) return Promise.resolve({ ok: false, reason: "unsupported" });
   const ps = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const { launcher } = relaunchScripts(exe, ps);
   return new Promise((resolve) => {
-    execFile(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(outer, "utf16le").toString("base64")],
+    execFile(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(launcher, "utf16le").toString("base64")],
       { windowsHide: true, timeout: 15000, maxBuffer: 4096 }, (err, stdout) => {
-        resolve(!err && String(stdout).trim() === "0" ? { ok: true } : { ok: false, reason: err ? "spawnFailed" : "wmi:" + String(stdout).trim().slice(0, 20) });
+        // 成功时 A 输出 B 的 PID（正整数）
+        const pid = Number(String(stdout).trim());
+        resolve(!err && Number.isSafeInteger(pid) && pid > 0 ? { ok: true } : { ok: false, reason: err ? "spawnFailed" : "noRestarter" });
       });
   });
 }
@@ -235,4 +256,4 @@ function createProxyConsole(deps) {
   return { handle, meta, getTarget: () => target };
 }
 
-module.exports = { createProxyConsole, relaunchClient, clientExe, toUiLang, toPanelPref };
+module.exports = { createProxyConsole, relaunchClient, relaunchScripts, clientExe, toUiLang, toPanelPref };

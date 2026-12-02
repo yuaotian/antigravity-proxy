@@ -111,6 +111,26 @@ test("官方命令先 strict 校验再安装，成功须有落盘及 CLI 后验�
   assert.deepEqual(calls, ["list", "validate", "install", "list", "list"]);
 });
 
+test("原生 DLL 只放行补丁守护用的 payload/version.dll：随插件一起安装；其它位置或其它名字的 DLL 一律拒绝", async (t) => {
+  const f = fixture(t);
+  f.write(f.src, "payload/version.dll", "MZ-guard");
+  let installed = false;
+  const o = f.use((cmd) => {
+    if (cmd === "list") return listed(installed ? [entry] : []);
+    if (cmd === "install") { f.publish(); installed = true; }
+    return { ok: true, output: "" };
+  });
+  assert.deepEqual(await D.installDesktopPlugin(o), { ok: true, method: "agy", copied: [] });
+  assert.equal(fs.readFileSync(path.join(f.dst, "payload", "version.dll"), "utf8"), "MZ-guard");
+  for (const rel of ["payload/other.dll", "version.dll", "shared/payload/version.dll", "payload/VERSION.DLL"]) {
+    const g = fixture(t);
+    g.write(g.src, rel, "MZ");
+    const r = await D.installDesktopPlugin(g.use((cmd) => cmd === "list" ? listed([]) : { ok: true, output: "" }));
+    assert.equal(r.reason, "noSource", rel);
+    assert.equal(fs.existsSync(g.dst), false, rel);
+  }
+});
+
 test("无载荷、strict 校验失败、其他 rename 或非 Windows 均不回退", async (t) => {
   const f = fixture(t);
   const noSrc = await D.installDesktopPlugin({ ...f.opts, srcDir: path.join(f.root, "bad") });
