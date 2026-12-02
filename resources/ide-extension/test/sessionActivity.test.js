@@ -56,11 +56,12 @@ test("只读 Hook 白名单与宿主路径校验；私有字段不进入投影�
   assert.equal(matcher.test("invoke_subagent"), true); assert.equal(matcher.test("call_mcp_tool"), true); assert.equal(matcher.test("view_file"), false);
 });
 
-test("MCP 归属仅接受两个精确服务名，第三方同名工具最多记作匿名 MCP", (t) => {
+test("MCP 归属仅接受本插件的精确服务名（新名 agp 与旧名），第三方同名工具最多记作匿名 MCP", (t) => {
   const o = fixture(t), id = "agp-" + "c".repeat(24), name = "ag_proxy_report_progress";
   const full = "antigravity-proxy-monitor_antigravity_proxy_monitor", bare = "antigravity_proxy_monitor";
-  for (const server of [bare, full, "other_" + bare, "other_" + full, full + "-extra"]) {
-    const own = server === bare || server === full;
+  const mine = new Set([bare, full, "agp", "antigravity-proxy-monitor_agp"]);
+  for (const server of [...mine, "other_" + bare, "other_" + full, full + "-extra", "other_agp", "agp-extra"]) {
+    const own = mine.has(server);
     const args = { phase: "completed", checkId: id };
     for (const p of [payload(o, 2, "call_mcp_tool", { ServerName: server, ToolName: name, Arguments: args }), payload(o, 2, "mcp__" + server + "__" + name, args)]) {
       const r = A.projectPostToolUse("desktop", p, o.home);
@@ -88,7 +89,7 @@ test("两路证据、同宿主与步骤顺序；自然语言、重复事件、�
   const check = async (action, checkId) => (await assistant.call("monitor_self_check", { action, ...(checkId ? { checkId } : {}) })).structuredContent.selfCheck;
   const begun = await check("begin"), cid = begun.checkId;
   assert.equal(begun.status, "pending"); assert.match(begun.prompt, /17\+25/); assert.ok(begun.prompt.includes(cid));
-  assert.doesNotMatch(begun.prompt, /[\r\n]/); assert.ok(begun.prompt.includes("antigravity-proxy-monitor_antigravity_proxy_monitor"));
+  assert.doesNotMatch(begun.prompt, /[\r\n]/); assert.ok(begun.prompt.includes("antigravity-proxy-monitor_agp"));
   const progress = (phase) => assistant.call("ag_proxy_report_progress", { phase, checkId: cid });
   const event = (step, tool, args, sid, error) => A.recordPostToolUse("desktop", { ...payload(o, step, tool, args, sid), error }, o);
   const args = { phase: "started", checkId: cid };

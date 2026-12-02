@@ -704,6 +704,23 @@ test("页面注入脚本：语法合法，重复注入同版本只更新数据�
   assert.deepEqual(got, [{ port: 1, token: "x" }]);
 });
 
+test("页面注入脚本：侧栏菜单的服务名与桌面插件一致；隐藏宿主「Plugins」区重复入口的规则只针对本插件条目，且以菜单在场为前提", () => {
+  const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  const server = /const NAV_SERVER = "([^"]+)"/.exec(code)[1];
+  // 宿主命名空间：<插件名>_<mcp_config.json 里的服务键>
+  const dp = path.join(__dirname, "..", "..", "desktop-plugin");
+  const plugin = JSON.parse(fs.readFileSync(path.join(dp, "plugin.json"), "utf8")).name;
+  const key = Object.keys(JSON.parse(fs.readFileSync(path.join(dp, "mcp_config.json"), "utf8")).mcpServers)[0];
+  assert.equal(server, `${plugin}_${key}`);
+  // 按模板字符串求值样式，代入与页面相同的条目键前缀
+  const body = /const STYLE_TEXT = `([\s\S]*?)`;/.exec(code)[1];
+  const css = new Function("NAV_ENTRY_PREFIX", "return `" + body + "`;")(`mcp-app/${encodeURIComponent(server)}/`);
+  const rules = css.split("\n").filter((l) => l.includes("data-entry-key"));
+  assert.equal(rules.length, 3);
+  for (const r of rules) assert.ok(r.startsWith("body:has([data-agp-nav]) "), r);
+  assert.ok(rules.every((r) => r.includes(`[data-entry-key^="mcp-app/${server}/"]`)));
+});
+
 test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快照，令牌不留在全局", () => {
   const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   let host = null;

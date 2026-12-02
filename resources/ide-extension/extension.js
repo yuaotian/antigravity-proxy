@@ -350,10 +350,6 @@ function activate(context) {
     languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"),
     setLanguage,
     // 「客户端」页签：客户端目录、独立备份目录的 ConfigStore（不与 IDE 共用 last-good-config.json）、插件内置 DLL、经确认的客户端重启
-    clientDir: () => desktopHub.clientDir(),
-    makeClientStore: (/** @type {string} */ dir) => new ConfigStore(path.join(dir, "config.json"), path.join(context.globalStorageUri.fsPath, "client"), tr),
-    payloadDll: guard.payloadDll,
-    restartClient: () => desktopHub.restart(),
   });
   const openSettings = () => ConfigPanel.show(panelDeps());
 

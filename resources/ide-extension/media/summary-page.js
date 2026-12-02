@@ -30,7 +30,9 @@
   // 版本 15：客户端左侧栏「Agy-Proxy」菜单（代理设置 / 会话监控，经宿主路由在客户端内部全页打开）。
   // 版本 16：联网自检浮窗（DLL / 配置 / 端口 / 协议四步诊断，自动修复写回 config.json 后询问是否重启；IDE 与客户端共用）。
   // 版本 17：「进度与子智能体」侧卡按 DEMO 重做（步骤类型时间线、本轮用时、子智能体卡片与不确定进度条、打开会话概览），会话概览新增「子智能体记录」。
-  const VERSION = "17"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
+  // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
+  const VERSION = "19"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -225,6 +227,15 @@
   }
 
   const toneIcon = (tone) => (tone === "error" ? icon("error", 12, "agp-tn") : tone === "warn" ? icon("warning", 12, "agp-tn") : null);
+
+  /**
+   * 宿主给插件 MCP 服务起的命名空间名：<插件名>_<mcp_config.json 里的服务键>。
+   * 服务键必须短（agp）：宿主把工具全名拼成 mcp_<插件>_<服务>_<工具> 并要求不超过 64 字符，超长的工具会被语言服务器丢掉 UI 元数据，视图打不开（页面空白）。
+   * 定义在样式之前：侧栏菜单与下面「隐藏宿主重复入口」的样式共用。
+   */
+  const NAV_SERVER = "antigravity-proxy-monitor_agp";
+  /** 本插件视图在宿主侧栏「Plugins」区里的条目键前缀（宿主源码：data-entry-key = 视图 ID = mcp-app/<服务名>/<工具名>） */
+  const NAV_ENTRY_PREFIX = `mcp-app/${encodeURIComponent(NAV_SERVER)}/`;
 
   // ============================================================
   // 样式：颜色全部取宿主主题变量；数据配色（输入/缓存/输出）已用 dataviz 校验脚本验证深浅两套
@@ -510,6 +521,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-nav [aria-expanded="false"] .agp-nav-chev{transform:rotate(-90deg)}
 .agp-nav a[aria-current="page"]{background:var(--color-sidebar-muted,rgba(128,128,128,.14));color:var(--color-foreground,inherit)}
 @media (prefers-reduced-motion:reduce){.agp-nav-chev{transition:none}}
+/* 客户端侧栏：本插件的「代理设置 / 会话监控」已在「自定义 → Agy-Proxy」菜单里，隐藏宿主「Plugins」区里的重复入口；
+   该区只剩本插件条目时连标题整块隐藏。前提是我们的菜单确实在页面上（body:has([data-agp-nav])），菜单没插上时宿主入口照常显示 */
+body:has([data-agp-nav]) [data-testid="plugin-sidebar-sortable-item"]:has([data-entry-key^="${NAV_ENTRY_PREFIX}"]),
+body:has([data-agp-nav]) [data-testid="plugin-sidebar-mcp-app-item"][data-entry-key^="${NAV_ENTRY_PREFIX}"],
+body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="${NAV_ENTRY_PREFIX}"]):not(:has([data-entry-key]:not([data-entry-key^="${NAV_ENTRY_PREFIX}"]))){display:none!important}
 `;
 
   function ensureStyle() {
@@ -2677,8 +2693,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 外观直接复用宿主「自定义」菜单项的类名，宿主换肤 / 深浅色切换时自动一致；宿主重渲染侧栏后由扫描循环放回原位。
   // ============================================================
 
-  /** 宿主给插件 MCP 服务起的命名空间名：<插件名>_<mcp_config.json 里的服务键>（实测见宿主日志） */
-  const NAV_SERVER = "antigravity-proxy-monitor_antigravity_proxy_monitor";
+  // 服务名 NAV_SERVER 定义在样式之前（与隐藏宿主重复入口的样式共用）
   const NAV_VIEWS = [
     { key: "proxy", tool: "open_agy_proxy", label: "navProxy", icon: "tune" },
     { key: "monitor", tool: "open_session_monitor", label: "navMonitor", icon: "dashboard" },

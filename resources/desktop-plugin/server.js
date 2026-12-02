@@ -192,7 +192,6 @@ function createDesktopMcpServer(opts = {}) {
   const proxyConsole = opts.proxyConsole || createProxyConsole({
     home,
     getClientDir: () => ClientPatch.findClientDirs()[0] || "",
-    getIdeDir: () => LinkCore.findIdeDir() || "",
     getUiLang: () => { try { return usageClient.getConfig().lang || "zh"; } catch { return "zh"; } },
     getUiLangPref: () => { try { return usageClient.getConfig().clientUiLang || "auto"; } catch { return "auto"; } },
     setUiLangPref: async (pref) => Boolean((await usageClient.saveConfig({ clientUiLang: pref }))?.ok),

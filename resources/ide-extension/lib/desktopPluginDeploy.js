@@ -69,7 +69,8 @@ function manifest(root) {
 
 function checkMcpEntry(file) {
   let entry;
-  try { entry = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.antigravity_proxy_monitor; } catch { throw conflict(file); }
+  // 服务键：新版为 agp（缩短后工具全名才不超过宿主的 64 字符上限）；旧版已部署的副本仍是 antigravity_proxy_monitor，两者都认作本插件，便于平滑升级
+  try { const servers = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers; entry = servers.agp || servers.antigravity_proxy_monitor; } catch { throw conflict(file); }
   if (entry?.command !== "node" || !Array.isArray(entry.args) || !entry.args.includes("${PLUGIN_ROOT}/server.js")) throw conflict(file);
 }
 

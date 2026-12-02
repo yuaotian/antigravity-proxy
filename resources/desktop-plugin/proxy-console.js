@@ -5,7 +5,7 @@
  * 「Agy-Proxy」代理设置页的服务端（运行在桌面插件的 MCP 进程里）。
  *
  * 页面直接复用 IDE 插件的配置面板（media/panel.js + panel.css），这里把它的消息协议映射到客户端目录（或本机 IDE 目录）的 config.json：
- * - 页面 → 宿主：ready / reload / save / setLanguage / setTarget / probe / scan / restart / repair / updateDll / createDefault / openConfigFile / openLogs / export
+ * - 页面 → 宿主：ready / reload / save / setLanguage / probe / scan / restart / repair / updateDll / createDefault / openConfigFile / openLogs / export（setTarget 忽略：只配置客户端）
  *   （import / copy 在页面内完成，不经过这里）；
  * - 宿主 → 页面：init / lang / meta / saved / probeResult / scanResult / toast（与 IDE 侧 lib/configPanel.js 同构）。
  * 写文件只发生在用户操作时（保存、恢复默认、导出）；写入走 ConfigStore：原子写 + 10 份备份 + 最后一次可用配置。
@@ -87,7 +87,6 @@ function revealPath(target, select) {
  * @param {{
  *   home?: string,
  *   getClientDir: () => string,
- *   getIdeDir?: () => string,
  *   getUiLang: () => string,            // 当前面板语言（zh / en / ru）
  *   getUiLangPref: () => string,        // 设置里的 clientUiLang（auto / zh / en / ru）
  *   setUiLangPref: (pref: string) => Promise<boolean>,
@@ -105,47 +104,40 @@ function createProxyConsole(deps) {
   const probe = deps.probe || probeProxy;
   const scan = deps.scan || scanLocalProxies;
   const now = deps.now || Date.now;
-  /** 当前页签：客户端页面默认编辑客户端目录的配置；本机装有 IDE 时可切到 IDE 页签 */
-  let target = "client";
-  /** 各页签「已保存、待重启」标记：DLL 只在进程启动时读配置 */
-  const pending = { client: false, ide: false };
-  /** @type {Map<string, any>} */
-  const stores = new Map();
+  /** 只配置当前入口：本页在客户端里打开，只读写客户端目录的配置（IDE 的配置在 IDE 插件里改），不显示「IDE / 客户端」页签 */
+  const target = "client";
+  /** 「已保存、待重启」标记：DLL 只在进程启动时读配置 */
+  let pending = false;
+  /** @type {any} */
+  let st = null;
+  let stDir = "";
 
   const lang = () => toPanelLang(deps.getUiLang());
   const t = (/** @type {string} */ key, /** @type {any} */ params) => I18n.createT(lang())(key, params);
-  const ideDir = () => (deps.getIdeDir ? deps.getIdeDir() || "" : "");
-  const dirOf = (/** @type {string} */ tg) => (tg === "ide" ? ideDir() : deps.getClientDir() || "");
+  const dir = () => deps.getClientDir() || "";
 
-  /** 页签目录不可用时回落：客户端缺失 → IDE；都缺失时保持客户端（界面显示配置缺失） */
-  function normalizeTarget() {
-    if (target === "ide" && !ideDir()) target = "client";
-    if (target === "client" && !deps.getClientDir() && ideDir()) target = "ide";
-  }
-
-  /** 每个页签一套 ConfigStore；备份放在 ~/.gemini/antigravity-proxy/config-backups/<页签>，与 IDE 插件的备份互不干扰 */
+  /** 客户端配置的 ConfigStore；备份放在 ~/.gemini/antigravity-proxy/config-backups/client，与 IDE 插件的备份互不干扰 */
   function store() {
-    const dir = dirOf(target);
-    const key = `${target}|${dir.toLowerCase()}`;
-    if (!stores.has(key)) stores.set(key, new ConfigStore(path.join(dir, "config.json"), path.join(home, ".gemini", "antigravity-proxy", "config-backups", target), t));
-    const s = stores.get(key);
-    s.t = t;
-    return s;
+    const d = dir();
+    if (!st || stDir !== d.toLowerCase()) {
+      st = new ConfigStore(path.join(d, "config.json"), path.join(home, ".gemini", "antigravity-proxy", "config-backups", target), t);
+      stDir = d.toLowerCase();
+    }
+    st.t = t;
+    return st;
   }
 
   function meta() {
-    normalizeTarget();
-    const dir = dirOf(target);
-    const dllName = "version.dll";
+    const d = dir();
     return {
       target,
-      // 面板只在 clientAvailable 时显示「IDE / 客户端」页签条：本页在客户端里打开，只有本机也装了 IDE 时才需要页签
-      clientAvailable: Boolean(deps.getClientDir() && ideDir()),
-      installDir: dir,
-      configPath: dir ? path.join(dir, "config.json") : "",
+      // 只有一个入口：页签条不显示
+      clientAvailable: false,
+      installDir: d,
+      configPath: d ? path.join(d, "config.json") : "",
       // 本页拿不到插件内置 DLL，也无法判断 DLL 是否已被客户端加载：只报告文件是否存在
-      patch: { dllExists: Boolean(dir) && fs.existsSync(path.join(dir, dllName)), dllLoaded: null, dllStatus: "noPayload" },
-      pendingRestart: pending[/** @type {"client"|"ide"} */ (target)],
+      patch: { dllExists: Boolean(d) && fs.existsSync(path.join(d, "version.dll")), dllLoaded: null, dllStatus: "noPayload" },
+      pendingRestart: pending,
     };
   }
 
@@ -162,7 +154,6 @@ function createProxyConsole(deps) {
    */
   async function handle(msg) {
     const type = String(msg && msg.type || "");
-    normalizeTarget();
     try {
       switch (type) {
         case "ready":
@@ -173,10 +164,10 @@ function createProxyConsole(deps) {
           const { errors } = ConfigCore.validateForm(ConfigCore.normalizeForm(msg.raw), lang());
           const count = Object.keys(errors).length;
           if (count > 0) return [{ type: "saved", ok: false, error: t("host.saveHasErrors", { count }) }];
-          if (!dirOf(target)) return [{ type: "saved", ok: false, error: t("client.notFound") }];
+          if (!dir()) return [{ type: "saved", ok: false, error: t("client.notFound") }];
           const r = store().write(msg.raw);
           if (!r.ok) return [{ type: "saved", ok: false, error: r.error }];
-          pending[/** @type {"client"|"ide"} */ (target)] = true;
+          pending = true;
           return [{ type: "saved", ok: true, meta: meta() }];
         }
         case "setLanguage": {
@@ -184,23 +175,19 @@ function createProxyConsole(deps) {
           await deps.setUiLangPref(toUiLang(String(msg.lang || "auto")));
           return [{ type: "lang", lang: lang(), languagePref: toPanelPref(deps.getUiLangPref()) }];
         }
-        case "setTarget": {
-          const next = msg.target === "ide" ? "ide" : "client";
-          if (!dirOf(next)) return [{ type: "toast", kind: "warn", text: t(next === "ide" ? "agp.ideNotFound" : "client.notFound") }];
-          target = next;
-          return [init()];
-        }
+        case "setTarget":
+          // 只配置当前入口（客户端）：不切换到 IDE
+          return [];
         case "probe":
           return [{ type: "probeResult", result: await probe(msg.proxy, { timeoutMs: 6000, t }) }];
         case "scan":
           return [{ type: "scanResult", result: await scan({ current: msg.proxy && typeof msg.proxy === "object" ? msg.proxy : null, t }) }];
         case "restart": {
-          if (target === "ide") return [{ type: "toast", kind: "info", text: t("agp.ideRestartHint") }];
-          const exe = clientExe(deps.getClientDir());
+          const exe = clientExe(dir());
           if (!exe) return [{ type: "toast", kind: "error", text: t("client.notFound") }];
           const r = await relaunch(exe);
           if (!r.ok) return [{ type: "toast", kind: "error", text: t("agp.restartFailed", { reason: r.reason || "" }) }];
-          pending.client = false;
+          pending = false;
           return [{ type: "toast", kind: "info", text: t("agp.restartScheduled") }, { type: "meta", meta: meta() }];
         }
         case "repair":
@@ -208,31 +195,31 @@ function createProxyConsole(deps) {
           // 桌面插件不随附 DLL：补回 / 更新 DLL 交给发布包里的 doctor.bat 或 IDE 插件
           return [{ type: "toast", kind: "warn", text: t("agp.repairHint") }];
         case "createDefault": {
-          if (!dirOf(target)) return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
+          if (!dir()) return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
           const r = store().write(ConfigCore.exportObject(ConfigCore.defaultForm(), {}));
           if (!r.ok) return [{ type: "toast", kind: "error", text: r.error }];
-          pending[/** @type {"client"|"ide"} */ (target)] = true;
+          pending = true;
           return [init()];
         }
         case "openConfigFile": {
-          const file = path.join(dirOf(target), "config.json");
-          if (!dirOf(target) || !fs.existsSync(file)) return [{ type: "toast", kind: "warn", text: t("host.configNotExist") }];
+          const file = path.join(dir(), "config.json");
+          if (!dir() || !fs.existsSync(file)) return [{ type: "toast", kind: "warn", text: t("host.configNotExist") }];
           reveal(file, true);
           return [];
         }
         case "openLogs": {
-          const logs = path.join(dirOf(target), "logs");
-          if (!dirOf(target) || !fs.existsSync(logs)) return [{ type: "toast", kind: "warn", text: t("ext.logsNotFound", { path: logs }) }];
+          const logs = path.join(dir(), "logs");
+          if (!dir() || !fs.existsSync(logs)) return [{ type: "toast", kind: "warn", text: t("ext.logsNotFound", { path: logs }) }];
           reveal(logs, false);
           return [];
         }
         case "export": {
           // 沙箱页面里无法弹保存对话框：导出到配置同目录（带时间戳，不覆盖现有文件）并在资源管理器中定位
-          const dir = dirOf(target);
-          if (!dir || !msg.raw || typeof msg.raw !== "object") return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
+          const d0 = dir();
+          if (!d0 || !msg.raw || typeof msg.raw !== "object") return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
           const d = new Date(now());
           const p2 = (/** @type {number} */ n) => String(n).padStart(2, "0");
-          const file = path.join(dir, `config.export-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.json`);
+          const file = path.join(d0, `config.export-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.json`);
           fs.writeFileSync(file, JSON.stringify(msg.raw, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
           reveal(file, true);
           return [{ type: "toast", kind: "info", text: t("host.exported", { path: file }) }];

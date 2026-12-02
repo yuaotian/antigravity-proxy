@@ -14,7 +14,8 @@ const CHECK_AGE = 15 * 60000;
 const MAX_HOOK_DELAY = 60000;
 const START = "ag_proxy_report_progress", SUBS = "ag_proxy_get_subagents", NATIVE = "invoke_subagent";
 // 宿主可能把插件名和 MCP 清单键组合为一个完整服务名；只接收这两个精确身份。
-const MCP_SERVERS = ["antigravity_proxy_monitor", "antigravity-proxy-monitor_antigravity_proxy_monitor"];
+// 本插件的 MCP 服务名：新版 agp（及宿主命名空间全名）；旧名保留，历史会话里的调用仍能识别
+const MCP_SERVERS = ["agp", "antigravity-proxy-monitor_agp", "antigravity_proxy_monitor", "antigravity-proxy-monitor_antigravity_proxy_monitor"];
 const hostOk = (h) => h === "desktop" || h === "ide";
 const idOk = (v) => typeof v === "string" && ID.test(v);
 const checkOk = (v) => typeof v === "string" && CHECK.test(v);

@@ -993,7 +993,7 @@ if (Test-Path $desktopPluginSrc) {
     foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js", "panel.css", "panel.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
-    # 代理设置页的图标字体（组装 HTML 时以 data URL 内联）
+    # 代理设置页的图标样式 codicon.css；内联的是 assets/codicon-console.ttf 精简字体，这里的完整字体只在精简字体缺失时作后备
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\codicons") -Destination $dpMediaDir -Recurse -Force
     # 界面翻译 Sidecar（由客户端托管生命周期）与词典目录
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "sidecars") -Destination $desktopPluginOut -Recurse -Force
@@ -1026,7 +1026,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }

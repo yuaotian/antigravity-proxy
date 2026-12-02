@@ -44,8 +44,6 @@
     "client.allGood": ["桌面客户端的补丁文件齐全。", "The desktop client's patch files are in place.", "Файлы патча настольного клиента на месте."],
     "client.notFound": ["本机未找到桌面客户端（Antigravity.exe）。", "The desktop client (Antigravity.exe) was not found on this machine.", "Настольный клиент (Antigravity.exe) на этом компьютере не найден."],
     // 客户端「Agy-Proxy」代理设置页（桌面插件 MCP App，复用本面板）
-    "agp.ideNotFound": ["本机未找到 Antigravity IDE。", "Antigravity IDE was not found on this computer.", "Antigravity IDE на этом компьютере не найдена."],
-    "agp.ideRestartHint": ["IDE 的配置在 IDE 重启后生效：请保存工作后在 IDE 中重启。", "IDE settings take effect after the IDE restarts. Save your work and restart it from the IDE.", "Настройки IDE вступят в силу после её перезапуска. Сохраните работу и перезапустите IDE."],
     "agp.restartScheduled": ["客户端将正常关闭并自动重新打开，新配置随之生效。", "The client will close normally and reopen automatically to apply the new settings.", "Клиент штатно закроется и откроется снова, чтобы применить новые настройки."],
     "agp.restartFailed": ["无法自动重启客户端（{reason}），请手动关闭后重新打开。", "Couldn't restart the client automatically ({reason}). Close it and open it again manually.", "Не удалось автоматически перезапустить клиент ({reason}). Закройте и откройте его вручную."],
     "agp.repairHint": ["桌面插件不随附 DLL：请运行发布包中的 doctor.bat（-Action Repair），或在 IDE 插件的设置页「客户端」页签更新 DLL。", "The desktop plugin doesn't ship the DLL. Run doctor.bat (-Action Repair) from the release package, or update the DLL from the Client tab of the IDE extension settings.", "Плагин клиента не содержит DLL. Запустите doctor.bat (-Action Repair) из пакета релиза или обновите DLL на вкладке «Клиент» в настройках расширения IDE."],

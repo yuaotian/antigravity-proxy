@@ -16,7 +16,7 @@ function fixture(t) {
   const src = path.join(root, "src");
   const dst = path.join(D.pluginsDir(home), D.PLUGIN_NAME);
   const write = (dir, rel, body) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
-  const config = { mcpServers: { antigravity_proxy_monitor: { command: "node", args: ["${PLUGIN_ROOT}/server.js"] } } };
+  const config = { mcpServers: { agp: { command: "node", args: ["${PLUGIN_ROOT}/server.js"] } } };
   write(src, "plugin.json", JSON.stringify({ ...entry, version: "1.2.3" }));
   write(src, "mcp_config.json", JSON.stringify(config));
   for (const f of ["server.js", "ui-builder.js", "desktop-bridge.js", "assets/logo.svg", "media/monitor.js", "shared/monitor-core.js", "shared/extra.js"]) write(src, f, "// " + f);
