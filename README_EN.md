@@ -5,6 +5,18 @@
 <h1 align="center">Antigravity-Proxy</h1>
 
 <p align="center">
+  <a href="#introduction">Introduction</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#antigravity-ide-extension">IDE Extension</a> ·
+  <a href="#preview">Preview</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#other-editors-acp">Other Editors (ACP)</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#build">Build</a>
+</p>
+
+<p align="center">
   <b>🚀 Run Antigravity through a proxy reliably, without TUN mode</b>
 </p>
 
@@ -31,6 +43,41 @@ Antigravity-Proxy is a proxy patch (DLL) that works once you put it in the Antig
 - Supports **Antigravity IDE**, **Antigravity** (desktop) and **Antigravity CLI** (`agy`);
 - Proxies Antigravity used via ACP in **JetBrains / Zed / VS Code** and other editors (`agy acp` and `agy_acp_server` from the ACP Registry);
 - Antigravity IDE comes with a companion extension: proxy status, visual settings, live logs, egress IP/Gemini checks, extension self-update, and automatic patch restore after IDE updates.
+
+### Conversation summary in the Agent chat
+
+See tokens, context, speed and quota right in the Agent chat. It needs the bundled `version.dll` (restart the IDE once after installing it); screenshots use the Chinese UI, the panels follow your language setting.
+
+<table>
+  <tr><td colspan="3"><b>Antigravity IDE</b></td></tr>
+  <tr>
+    <td align="center" width="25%"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE session overview" width="220"/><br/><sub>Session overview (click the title row)</sub></td>
+    <td align="center" width="20%"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE quota and usage" width="170"/><br/><sub>Quota &amp; usage (click beside the model)</sub></td>
+    <td valign="top">
+      <ul>
+        <li><b>Title row</b>: input · output · context usage; click for the <i>Session overview</i> — token mix (ring chart), per-turn usage, context window, cache hit, time to first token and a cost estimate;</li>
+        <li><b>Beside the model picker</b>: 5-hour / weekly quota, output speed, tokens today; click for <i>Quota &amp; usage</i> — quota per model group with reset times, usage for today / this session / the last 3, 7 and 30 days, and the share by model;</li>
+        <li><b>Customizable</b>: four styles (text / pills / icons / meters), 万 / 亿 or K / M units, tick and reorder fields;</li>
+        <li><b>Cost estimate</b>: built-in prices, synced from models.dev once a day; your own prices win.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr><td colspan="3"><b>Desktop client (Antigravity.exe)</b></td></tr>
+  <tr>
+    <td align="center" width="25%"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="Desktop client session overview" width="190"/><br/><sub>Session overview</sub></td>
+    <td align="center" width="20%"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="Desktop client quota and usage" width="190"/><br/><sub>Quota &amp; usage</sub></td>
+    <td valign="top">
+      <ul>
+        <li><b>Same summary</b> in the desktop client (the desktop monitor plugin must be connected); <i>Session overview</i> and <i>Quota &amp; usage</i> can each sit in the title bar, beside the model, in the input box or docked on the right;</li>
+        <li><b>Floating panels and sidebar</b>: floating panels, and the right sidebar opens automatically when the AI starts working; the side card shows run progress and subagents with their own tokens and cost;</li>
+        <li><b>Token breakdown</b>: a ring chart of system prompt, skills, tool definitions, tool calls and more, plus compaction count, skill reads and the subagent share;</li>
+        <li><b>MCP call details</b>: click a call to see its parameters and return value; on by default, can be turned off in settings.</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+See [Antigravity IDE Extension](#antigravity-ide-extension) and [Preview](#preview) for settings and more.
 
 ## Sponsor
 
@@ -89,6 +136,33 @@ Antigravity-Proxy is a proxy patch (DLL) that works once you put it in the Antig
 </table>
 
 ## Installation
+
+### Option 0: let an AI install it for you (easiest for beginners)
+
+**Not comfortable with the command line?** Copy the whole prompt below and send it to the AI assistant you already use (ChatGPT, Claude, Gemini, ...). A client that can run commands does the work for you; a chat-only AI walks you through it step by step. Fill in the `____` placeholders, or leave them as they are and let the AI look them up.
+
+```text
+You are my Windows install assistant. Please install Antigravity-Proxy (a patch that lets Antigravity use a proxy without TUN mode), step by step, and tell me the result when you are done.
+
+[Project] https://github.com/yuaotian/antigravity-proxy (Windows only; supports Antigravity IDE / desktop / CLI)
+[My setup] Installed products: IDE / desktop / CLI (detect them if I am not sure); my proxy address and port: ____ (if I do not know, help me find the port of my local proxy app)
+
+[Steps]
+1. Open PowerShell (normal privileges are fine) and run the online installer:
+[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+   Install only one product: add -Product ide (or desktop / cli) at the end; skip the prompts: add -Yes.
+2. The script detects the installed Antigravity products, downloads the release package, verifies it and deploys it. Download order: local proxy -> mirrors -> direct. Mirrors: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
+3. If the script fails: open https://github.com/yuaotian/antigravity-proxy/releases , download the latest release package (x64 or x86 to match the system), unzip it and run doctor.ps1 -Action Setup from the package in PowerShell.
+4. IDE extension only: search for Antigravity Proxy in the Extensions view of Antigravity IDE, or open https://open-vsx.org/extension/yuaotian/antigravity-proxy ; or append -ExtensionOnly -Yes to the command in step 1.
+5. Restart Antigravity; in the extension click Open Proxy Settings, enter my proxy address and port, press Test connection first, then Save, and restart once more.
+
+[Rules]
+- Before each step, tell me in one sentence what you are about to do; do not touch files unrelated to this project; ask me first before closing or restarting a program I am using.
+- If a step fails, show me the full error text and continue with the fallbacks above; do not invent commands.
+- When done, tell me in one sentence: which products were installed, the proxy address, and whether I restarted.
+```
+
+> The prompt follows this repository's online installer. Mirror availability changes; the script tries the mirrors in turn. If the AI gets stuck, see the options below.
 
 ### Option 1: Antigravity IDE Marketplace (recommended)
 
@@ -164,6 +238,13 @@ Restart the app after deployment.
 - **Gemini check**: three layers (network / Gemini API region / Antigravity session), configurable interval, mirrored in the sidebar;
 - **Patch guard**: if an IDE update deletes the patch, it is restored on the next start (you will be asked to restart);
 - **Self-update**: local proxy → GitHub mirror → direct, SHA256 verified before install;
+- **Conversation summary in the Agent chat**: with the bundled `version.dll`, the chat title row and the spot beside the model picker show input / output / context usage, 5-hour and weekly quota, output speed and tokens today; click either one to open the "Session overview" or "Quota & usage" panel. Four styles (A text / B pills / C icons / D meters); fields can be ticked and reordered;
+- **Session monitor**: the "Open Session Monitor" command shows token usage, cost estimates, prices and summary settings (read-only);
+- **Model prices**: priority is your own prices > official Google / Anthropic prices synced from models.dev once a day > built-in defaults; a failed sync falls back silently and can be turned off with `antigravityProxy.summary.priceSync`;
+- **MCP call details** (desktop client, on by default, can be turned off in settings): click an MCP call under "Session activity" to see its parameters and return value; step content is read on demand from the session database, never cached or written to disk, secret-looking fields are masked and long values are truncated;
+- **Token breakdown** (IDE and desktop client): the Session overview shows a ring chart of where this session's tokens go (system prompt, user messages, skills, thinking, tool definitions, injected content, tool calls, replies) plus the cache hit rate and step-type counts; values are per-request estimates, and for long sessions whose context was compacted the earlier history is grouped under Other; it reads numbers and step metadata from the local session database, not prompts or replies (the skill-read count, desktop only, is the one exception and follows the MCP call details switch);
+- **Independent placement** (desktop client): Session overview and Quota & usage each have their own placement setting, editable from the monitor page and from the panel, and open chats pick it up within about 5 seconds;
+- **Desktop plugin upgrade** (IDE extension): when the installed desktop monitor plugin is older than the bundled one, the IDE offers an upgrade at startup (once per bundled version; Never remind skips that version); nothing happens until you click, and a running client is only closed after a confirmation dialog; after updating the client DLL you can restart the client with one click;
 - UI in Chinese / English / Russian, following the IDE language by default.
 
 ### Install the extension (recommended: Open VSX)
@@ -211,12 +292,23 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 | `antigravityProxy.patchGuard.autoRestore` | `true` | Restore a patch removed by an update at startup |
 | `antigravityProxy.statusBar.enabled` | `true` | Show the status bar item |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | Proxy reachability check interval (seconds); `0` = check only at startup and after saving |
+| `antigravityProxy.summary.enabled` | `true` | Show the conversation summary in the Agent chat (needs the bundled `version.dll`; restart the IDE once after installing it) |
+| `antigravityProxy.summary.style` | `a` | Summary style: `a` text / `b` pills / `c` icons / `d` meters |
+| `antigravityProxy.summary.unit` | `cn` | Token number units: `cn` = 万 / 亿, `en` = K / M / B |
+| `antigravityProxy.summary.titleFields` | `["io", "ctx"]` | Title-row fields; any of `io` `ctx` `tps` `hit` `total` `ttft` `cost`, order = priority |
+| `antigravityProxy.summary.usageFields` | `["q5", "qw", "tps", "today"]` | Fields beside the model picker; any of `q5` `qw` `tps` `today` `todayCost` `qOther` |
+| `antigravityProxy.summary.priceSync` | `true` | Sync model prices from models.dev once a day (official Google / Anthropic entries only); your own prices win |
+| `antigravityProxy.summary.prices` | `{}` | Your own prices (USD per million tokens), e.g. `{ "Gemini 3 Pro (High)": { "input": 2, "cacheRead": 0.2, "output": 12 } }` |
 
 ### Preview
 
+Screenshots and feature notes for the conversation summary are in the [Introduction](#introduction) above.
+
+**Live log window**
+
 | 简体中文 | English | Русский |
 |:--:|:--:|:--:|
-| ![Chinese UI](docs/images/ide-extension/logview.zh-cn.png) | ![English UI](docs/images/ide-extension/logview.png) | ![Russian UI](docs/images/ide-extension/logview.ru.png) |
+| ![Chinese UI](images/ide-extension/logview.zh-cn.png) | ![English UI](images/ide-extension/logview.png) | ![Russian UI](images/ide-extension/logview.ru.png) |
 
 > Screenshots taken in Antigravity IDE 1.107.0 (Windows): sidebar and the built-in "Proxy Logs" panel. The IDE chrome follows the IDE language; extension strings follow `antigravityProxy.language`.
 

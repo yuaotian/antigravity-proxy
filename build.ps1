@@ -290,6 +290,14 @@ if ($RunTests) {
         $nodeFailed = ($LASTEXITCODE -ne 0)
         $nodeResult | Select-Object -Last 8 | ForEach-Object { Write-Host $_ }
         if ($nodeFailed) {
+            # 失败时打印每个失败用例及其后的错误详情（TAP 的 not ok 块 / spec 的 ✖ 块），否则 CI 日志里只看得到汇总数字，偶发失败无从排查
+            $nodeLines = @($nodeResult | ForEach-Object { "$_" })
+            for ($i = 0; $i -lt $nodeLines.Count; $i++) {
+                if ($nodeLines[$i] -match '^\s*not ok |^\s*✖ ') {
+                    Write-Host "---- 失败用例 ----"
+                    $nodeLines[$i..([Math]::Min($i + 24, $nodeLines.Count - 1))] | ForEach-Object { Write-Host $_ }
+                }
+            }
             Write-Error "JS 单元测试失败"
             exit 1
         }
@@ -962,7 +970,8 @@ if (Test-Path $desktopPluginSrc) {
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "ui-builder.js") -Destination $desktopPluginOut -Force
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "desktop-bridge.js") -Destination $desktopPluginOut -Force
     # 客户端自带设置、只读活动采集及使用规则，桌面监控不依赖 IDE 的安装目录。
-    foreach ($file in @("usage-client.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json")) {
+    # proxy-console.js / panel-bridge.js / panel-desktop.css：客户端「Agy-Proxy」代理设置页（复用 IDE 配置面板）
+    foreach ($file in @("usage-client.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json", "proxy-console.js", "panel-bridge.js", "panel-desktop.css")) {
         Copy-Item -LiteralPath (Join-Path $desktopPluginSrc $file) -Destination $desktopPluginOut -Force -ErrorAction Stop
     }
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "rules") -Destination $desktopPluginOut -Recurse -Force -ErrorAction Stop
@@ -985,12 +994,15 @@ if (Test-Path $desktopPluginSrc) {
     foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "telemetry-bar-core.js", "dom-telemetry-bar.js", "traffic-reader.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
-    foreach ($hf in @("httpClient.js", "tunnel.js", "summaryBridge.js", "hostObservations.js", "usageView.js")) {
+    # configStore / core / proxyProbe / proxyScan：「Agy-Proxy」代理设置页在客户端里读写 config.json、探测协议与扫描本机代理
+    foreach ($hf in @("httpClient.js", "tunnel.js", "summaryBridge.js", "hostObservations.js", "usageView.js", "configStore.js", "core.js", "proxyProbe.js", "proxyScan.js", "netDoctor.js", "loadStatus.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\lib\$hf") -Destination (Join-Path $dpSharedDir $hf) -Force
     }
-    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js")) {
+    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js", "panel.css", "panel.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
+    # 代理设置页的图标样式 codicon.css；内联的是 assets/codicon-console.ttf 精简字体，这里的完整字体只在精简字体缺失时作后备
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\codicons") -Destination $dpMediaDir -Recurse -Force
     # 界面翻译 Sidecar（由客户端托管生命周期）与词典目录
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "sidecars") -Destination $desktopPluginOut -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $dpSharedDir -Recurse -Force
@@ -1022,7 +1034,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "sidecars/telemetry-bar/sidecar.json", "sidecars/telemetry-bar/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json", "shared/telemetry-bar-core.js", "shared/dom-telemetry-bar.js", "shared/traffic-reader.js")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "sidecars/telemetry-bar/sidecar.json", "sidecars/telemetry-bar/main.js", "shared/i18n-watcher.js", "shared/i18n-dict/zh-cn.json", "shared/telemetry-bar-core.js", "shared/dom-telemetry-bar.js", "shared/traffic-reader.js")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }

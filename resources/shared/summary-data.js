@@ -6,8 +6,8 @@
  *
  * 隐私边界与 session-reader.js 一致：
  * - 只读 conversations/<id>.db 的 gen_metadata（数值、模型名、耗时、上下文占用）与 steps.metadata（时间戳）；
- * - 除 readMcpCalls 外，绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容；
- * - readMcpCalls 是唯一例外：仅在用户开启 clientMcpDetail（默认关闭）后由桌面桥按需调用，只取 MCP 调用的参数与返回值，即读即用、不缓存，先脱敏再限长。
+ * - 除 readMcpCalls 与 readTokenBreakdown 里的技能读取次数外（二者都只在 clientMcpDetail 开启时读取正文列，默认开启、可在设置里关闭），绝不读取 steps.step_payload 等正文列，不缓存、不下发任何提示词、回复或工具内容；
+ * - readMcpCalls 是例外之一：由桌面桥按需调用（clientMcpDetail 默认开启，用户可在设置里关闭），只取 MCP 调用的参数与返回值，即读即用、不缓存，先脱敏再限长。
  *
  * 口径：
  * - 缓存读取不计入输入（cacheIncludedInInput=false），与 session-reader.js 一致；
@@ -127,7 +127,9 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
     // 旧版 steps 缺少 status；仍可读时间，但不可将没有结束时间的旧行断言为正在执行。
     const cols = db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name);
     if (!cols.includes("idx") || !cols.includes("metadata")) return null;
-    const select = cols.includes("status") ? "SELECT idx, metadata, status FROM steps" : "SELECT idx, metadata FROM steps";
+    // step_type 只是一个整数列（步骤类型编号，不含内容）；旧库没有该列时行里不带 type
+    const hasType = cols.includes("step_type");
+    const select = `SELECT idx, metadata${cols.includes("status") ? ", status" : ""}${hasType ? ", step_type" : ""} FROM steps`;
     const raw = db.prepare(select + " ORDER BY idx DESC LIMIT ?").all(limit + 1);
     const rows = [];
     for (const step of raw.slice(0, limit)) {
@@ -135,7 +137,9 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
       if (!Number.isSafeInteger(index) || index < 0) continue;
       const m = decodeStepMetadata(step.metadata);
       if (m.isGeneration && foreignGenerations.has(m.genIndex)) continue;
-      rows.push({ index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === STEP_STATUS_RUNNING && m.completedMs === null });
+      const row = { index, createdMs: m.tsMs, startedMs: m.startedMs, completedMs: m.completedMs, running: step.status === STEP_STATUS_RUNNING && m.completedMs === null };
+      if (hasType) row.type = step.step_type !== null && step.step_type !== undefined && Number.isSafeInteger(Number(step.step_type)) ? Number(step.step_type) : null; // NULL 记为未知，不能被 Number(null) 当成类型 0
+      rows.push(row);
     }
     return { rows, truncated: raw.length > limit, sampledAt: Date.now() };
   } catch { return null; }
@@ -505,6 +509,28 @@ class SummaryData {
   }
 
   /**
+   * 会话 Token 统计（只读 gen_metadata 与 steps.metadata，不读正文列；按绑定的会话 ID 精确打开）。
+   * 读不到库、没有 SQLite 支持或旧库缺列时返回 null（未知，不当作空）。
+   * @param {string} sessionId
+   * @param {string} [hostSource]
+   * @param {{ readBodies?: boolean }} [opts] 由桌面桥按 clientMcpDetail 传入；false 时不读步骤正文列
+   */
+  tokenBreakdown(sessionId, hostSource, opts) {
+    const dbPath = this.findDb(sessionId, hostSource);
+    const DatabaseSync = getDatabaseSync();
+    if (!dbPath || !DatabaseSync) return null;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      return readTokenBreakdown(db, sessionId, opts);
+    } catch {
+      return null;
+    } finally {
+      if (db) { try { db.close(); } catch { /* 忽略关闭失败 */ } }
+    }
+  }
+
+  /**
    * 今日用量（本机所有 Antigravity 客户端）：扫描今天修改过的会话库，只累计时间戳落在今天的生成记录。
    * @param {Record<string, any>} prices
    */
@@ -866,8 +892,172 @@ function readMcpCalls(db, sessionId) {
   } catch { return null; }
 }
 
+// ============================================================
+// Token 统计（会话概览的完整统计页）
+// ============================================================
+// 只读 gen_metadata（逐请求的上下文构成）、steps.metadata（哪些步骤是模型请求）与 steps.step_type（只数个数），不读 step_payload 正文列；唯一例外是技能读取次数（只在内存里比对工具名与是否含 SKILL.md，不返回、不缓存任何正文），它受 clientMcpDetail 控制，关闭时不查询正文列，技能读取次数记为 null（未知）。
+// 口径（估算）：每次请求的上下文 = 固定部分（系统提示词、规则、技能、工具定义等，取最近一次请求的明细并视为每次相同）
+// + 当时已存在的消息（消息所属步骤序号小于该请求的步骤序号即视为已存在）。逐条消息的 Token 数由宿主给出；
+// 一条助手消息里的正文 / 工具调用 / 思考只能按字节占比拆分，所以各项都是近似值。分类名归到哪个统计项是按名称推断的，宿主没有公开文档。
+const BD_GROUP = { "System Prompt": "system", Rules: "system", Skills: "skills", Plugins: "skills", Tools: "toolDefs", "Mcp Tools": "toolDefs", Subagents: "toolDefs" };
+const BD_KEYS = ["system", "user", "skills", "thinking", "toolDefs", "injected", "toolCalls", "reply", "other"];
+const BD_USER_TAG = Buffer.from("<USER_REQUEST>");
+
+/** 严格解析一层 protobuf（含数值字段）：必须恰好读完，否则返回 null；长度前缀字段只保留字节视图，不解码成文本 */
+function bdParse(buf) {
+  const st = { off: 0 };
+  const out = [];
+  try {
+    while (st.off < buf.length) {
+      const tag = Number(BigInt.asUintN(32, readVarint(buf, st, buf.length)));
+      const fn = tag >>> 3;
+      const wt = tag & 7;
+      if (fn < 1 || fn > 3000) return null;
+      if (wt === 0) out.push({ fn, v: Number(readVarint(buf, st, buf.length)) });
+      else if (wt === 2) {
+        const len = Number(readVarint(buf, st, buf.length));
+        const start = st.off;
+        st.off += len;
+        if (st.off > buf.length) return null;
+        out.push({ fn, sub: buf.subarray(start, st.off) });
+      } else if (wt === 1 || wt === 5) { skip(buf, st, wt, buf.length); out.push({ fn }); }
+      else return null;
+    }
+  } catch { return null; }
+  return out;
+}
+const bdAll = (p, fn) => (p ? p.filter((x) => x.fn === fn) : []);
+const bdSub = (p, fn) => { const x = bdAll(p, fn).find((e) => e.sub); return x ? bdParse(x.sub) : null; };
+const bdNum = (p, fn) => { const x = bdAll(p, fn).find((e) => e.v !== undefined); return x ? x.v : 0; };
+const bdLen = (p, fn) => { const x = bdAll(p, fn).find((e) => e.sub); return x ? x.sub.length : 0; };
+/** 分类标签：只接受不超过 24 字节的可见 ASCII，其余一律视为未知（返回空串） */
+function bdLabel(sub) {
+  if (!sub || sub.length === 0 || sub.length > 24) return "";
+  let s = "";
+  for (const c of sub) { if (c < 32 || c > 126) return ""; s += String.fromCharCode(c); }
+  return s;
+}
+/** 用户消息以固定的 <USER_REQUEST> 标记开头：只比对前 64 字节，不解码、不返回内容 */
+const bdIsUser = (sub) => Boolean(sub) && Buffer.from(sub.buffer, sub.byteOffset, Math.min(64, sub.length)).includes(BD_USER_TAG);
+
+/**
+ * 读取本会话的 Token 统计。旧库缺表或解不出明细时 categories 为 null（未知，不当作 0）。
+ * @param {any} db 已按绑定 ID 只读打开的会话库
+ * @param {string} sessionId
+ * @param {{ readBodies?: boolean }} [opts] readBodies 为 false 时不读步骤正文列（技能读取次数记为 null）；默认 true
+ */
+function readTokenBreakdown(db, sessionId, opts = {}) {
+  if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
+  try {
+    const target = sessionId.toLowerCase();
+    const mine = new Set();
+    let input = null, cache = null, ctxTotal = 0, last = null;
+    // 每次请求实测的上下文占用（按生成序号）与请求所在步骤的生成序号：用来校正压缩过上下文的长会话
+    const ctxByGen = new Map();
+    const genOf = [];
+    // 同一个生成序号可能对应多个步骤（上下文压缩时会重复出现）：每个序号只算一次请求，取最后一个步骤
+    const byGen = new Map();
+    for (const row of db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all()) {
+      if (!row || !row.data) continue;
+      const idx = Number(row.idx || 0);
+      const buf = row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data);
+      const d = decodeGenMetadataBlob(buf, idx);
+      // 分叉 / 旁路会话克隆来的父会话记录不算本会话
+      if (d.originCascadeId && d.originCascadeId !== target) continue;
+      mine.add(idx);
+      input = add(input, d.inputTokens);
+      cache = add(cache, d.cacheReadTokens);
+      ctxTotal += d.contextTokens || 0;
+      if (d.contextTokens) ctxByGen.set(idx, d.contextTokens);
+      last = buf;
+    }
+    // 模型请求所在的步骤序号（升序）：消息与请求的先后关系据此判断
+    const gens = [];
+    for (const s of db.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC").all()) {
+      const sm = decodeStepMetadata(s.metadata);
+      if (sm.isGeneration && mine.has(sm.genIndex)) byGen.set(sm.genIndex, Number(s.idx));
+    }
+    for (const [genIndex, stepIdx] of [...byGen.entries()].sort((a, b) => a[1] - b[1])) { gens.push(stepIdx); genOf.push(genIndex); }
+    // 步骤类型分布：只数 step_type 这一列（不读正文列）；旧库缺这一列时记为 null（未知）
+    let stepTypes = null;
+    try { stepTypes = db.prepare("SELECT step_type AS t, COUNT(*) AS n FROM steps GROUP BY step_type ORDER BY n DESC LIMIT 32").all().map((r) => ({ type: Number(r.t), count: Number(r.n) })); } catch { /* 旧库没有 step_type 列 */ }
+    // 上下文压缩次数：类型 23 的步骤。对真实会话库的探查里它出现在上下文骤降之处，紧邻的消息带压缩摘要标记（宿主没有公开文档，属推断）；缺 step_type 列时为 null（未知）
+    const compactions = stepTypes ? (stepTypes.find((x) => x.type === 23) || { count: 0 }).count : null;
+    // 技能文件读取次数：工具名为读 / 查看文件、参数里含 SKILL.md 的步骤个数。只在内存里比对，不返回、不缓存任何正文；缺列或读取失败记为 null（未知）
+    let skillReads = null;
+    // 关闭 clientMcpDetail 时不查询正文列，技能读取次数保持未知
+    if (opts.readBodies !== false) try {
+      let n = 0;
+      const sr = db.prepare("SELECT step_payload AS p FROM steps WHERE step_type = ? AND length(step_payload) <= ? ORDER BY idx DESC LIMIT ?").all(MCP_STEP_TYPE, MCP_MAX_PAYLOAD, 1500);
+      for (const r of sr) {
+        const b = r && r.p instanceof Uint8Array ? r.p : null;
+        if (!b) continue;
+        const tool = mcpText(b, [5, 4, 2]);
+        if (tool && /^(read|view)[_-]/i.test(tool) && (mcpText(b, [5, 4, 3]) || "").includes("SKILL.md")) n++;
+      }
+      skillReads = n;
+    } catch { skillReads = null; }
+    // 缓存命中率保留两位小数，与统计页展示一致（无数据时为 null，不当作 0）
+    const hit2 = cache !== null && input !== null && cache + input > 0 ? Math.round((cache / (cache + input)) * 10000) / 100 : null;
+    const base = { sampledAt: Date.now(), reqs: gens.length, total: null, measuredContext: ctxTotal || null, categories: null, hitRate: hit2, stepTypes, compactions, skillReads, rulesTokens: null };
+    const m = bdSub(last ? bdParse(last) : null, 1);
+    const bd = bdSub(bdSub(bdSub(m, 9), 10), 3);
+    if (!m || !bd || gens.length === 0) return base;
+    const cat = Object.fromEntries(BD_KEYS.map((k) => [k, 0]));
+    // 每次请求的固定部分之和，以及每条消息的（所属步骤序号, Token 数），后面用来估算每次请求的上下文
+    let fixedSum = 0;
+    const msgTok = [];
+    // 固定部分里各项的 Token 数（按分类名），用于给 Rules 单独取数
+    const fixedBy = Object.create(null);
+    // 固定部分：每次请求都带，乘以请求数
+    for (const e of bdAll(bd, 1)) {
+      const q = e.sub ? bdParse(e.sub) : null;
+      if (!q) continue;
+      const name = bdLabel(bdAll(q, 1).find((x) => x.sub)?.sub);
+      if (name === "Chat Messages") continue;
+      const n = bdNum(q, 4);
+      fixedSum += n;
+      fixedBy[name] = n;
+      cat[BD_GROUP[name] || "other"] += n * gens.length;
+    }
+    // 消息部分：每条消息计入它存在期间的每一次请求
+    for (const e of bdAll(m, 2)) {
+      const q = e.sub ? bdParse(e.sub) : null;
+      if (!q) continue;
+      const role = bdNum(q, 2), at = bdNum(q, 18);
+      msgTok.push([at, bdNum(q, 4)]);
+      let times = 0;
+      for (const g of gens) if (at < g) times++;
+      const w = bdNum(q, 4) * times;
+      if (!w) continue;
+      if (role === 1) cat[bdIsUser(bdAll(q, 3).find((x) => x.sub)?.sub) ? "user" : "injected"] += w;
+      else if (role === 4) cat.toolCalls += w;
+      else if (role === 2) {
+        const [b3, b6, b11] = [bdLen(q, 3), bdLen(q, 6), bdLen(q, 11)];
+        const sum = b3 + b6 + b11;
+        if (!sum) cat.reply += w;
+        else { cat.reply += (w * b3) / sum; cat.toolCalls += (w * b6) / sum; cat.thinking += (w * b11) / sum; }
+      } else cat.other += w;
+    }
+    // 校正：宿主压缩过上下文的长会话里，压缩前的请求带的消息已不在最后一次请求的消息列表里，上面的累计会偏低。
+    // 以每次请求实测的上下文占用为准，估算缺的部分记入「其他」，不按比例硬摊到别的分类上；差距不超过实测上下文的 2% 与 64 Token 中较大者时视为误差忽略。
+    gens.forEach((g, i) => {
+      const measured = ctxByGen.get(genOf[i]);
+      if (!measured) return;
+      let est = fixedSum;
+      for (const [at, tk] of msgTok) if (at < g) est += tk;
+      const gap = measured - est;
+      if (gap > Math.max(64, measured * 0.02)) cat.other += gap;
+    });
+    let total = 0;
+    for (const k of BD_KEYS) { cat[k] = Math.round(cat[k]); total += cat[k]; }
+    return { ...base, total, categories: cat, rulesTokens: Number.isFinite(fixedBy.Rules) ? fixedBy.Rules : null };
+  } catch { return null; }
+}
+
 module.exports = {
   readMcpCalls,
+  readTokenBreakdown,
   SummaryData,
   annotateRequestCosts,
   startOfDay,

@@ -10,7 +10,7 @@ const dir = process.argv[2] && path.resolve(process.argv[2]);
 if (!dir || !fs.existsSync(path.join(dir, "shared", "summaryBridge.js"))) throw new Error("请指定已构建的 desktop-plugin 目录");
 const file = (p) => JSON.parse(fs.readFileSync(path.join(dir, p), "utf8"));
 const manifest = file("plugin.json");
-const entry = file("mcp_config.json").mcpServers.antigravity_proxy_monitor;
+const entry = file("mcp_config.json").mcpServers.agp;
 assert.equal(entry.command, "node");
 assert.equal(entry.args[0], "${PLUGIN_ROOT}/server.js");
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-packaged-monitor-"));
@@ -20,6 +20,7 @@ try {
     ["initialize", { protocolVersion: "2025-11-25", capabilities: {} }], ["tools/list", {}],
     ["tools/call", { name: "monitor_self_check", arguments: { action: "inspect" } }],
     ["resources/read", { uri: "ui://antigravity-proxy-monitor/app.html" }],
+    ["resources/read", { uri: "ui://antigravity-proxy-monitor/agy-proxy.html" }],
   ].map(([method, params], id) => JSON.stringify({ jsonrpc: "2.0", id, method, params })).join("\n") + "\n";
   const result = spawnSync(process.execPath, entry.args.map(a => a.replace("${PLUGIN_ROOT}", dir).replace("${PLUGIN_DATA}", data)), {
     cwd: dir, windowsHide: true, input, encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024,
@@ -35,7 +36,13 @@ try {
   assert.equal(check.mcp, "reachable");
   for (const k of ["config", "rule", "hook"]) assert.equal(check[k], "installed", k);
   assert.match(replies.get(3).contents[0].text, /data-host="desktop"/);
-  console.log("已验证打包版握手、版本、工具可见性、规则和 Hook 指纹及完整监控 HTML；未测试真实会话。");
+  // 代理设置页：打包版用的是精简词条与精简图标字体（assets/codicon-console.ttf），首屏带骨架占位
+  const consoleHtml = replies.get(4).contents[0].text;
+  const consoleFont = fs.readFileSync(path.join(dir, "assets", "codicon-console.ttf")).toString("base64");
+  assert.ok(consoleHtml.includes(`data:font/ttf;base64,${consoleFont}`), "代理设置页没有内联精简图标字体");
+  assert.ok(Buffer.byteLength(consoleHtml) < 260 * 1024, `代理设置页 HTML 过大：${Buffer.byteLength(consoleHtml)} 字节`);
+  assert.match(consoleHtml, /<div class="skeleton" aria-busy="true"/);
+  console.log("已验证打包版握手、版本、工具可见性、规则和 Hook 指纹、完整监控 HTML 及精简后的代理设置页；未测试真实会话。");
 } finally {
   // 只移除本次 mkdtemp 生成、且仍直属系统临时目录的隔离用户目录。
   if (path.dirname(home) === path.resolve(os.tmpdir()) && path.basename(home).startsWith("agp-packaged-monitor-")) fs.rmSync(home, { recursive: true, force: true });

@@ -30,7 +30,7 @@ function registrationState(root) {
   try {
     const file = path.join(root, "mcp_config.json"), stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.size > 65536) return "changed";
-    const entry = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")).mcpServers?.antigravity_proxy_monitor;
+    const entry = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")).mcpServers?.agp;
     if (!entry) return "missing";
     return entry.command === "node" && Array.isArray(entry.args) && entry.args.length === 2 &&
       entry.args[0] === "${PLUGIN_ROOT}/server.js" && entry.args[1] === "--data-dir=${PLUGIN_DATA}" && entry.disabled !== true ? "installed" : "changed";
@@ -53,7 +53,7 @@ const tools = [
 function checkPrompt(id) {
   return [
     "请在当前新对话完成一次 Ag-Proxy 只读自检。CHECK_ID：" + id + "；仅使用本次校验工具，不读写项目文件、不联网、不改权限。",
-    "1. 使用宿主列出的完整服务名（桌面插件通常为 antigravity-proxy-monitor_antigravity_proxy_monitor），不要截短、猜名或使用其他服务上的同名工具。调用该服务的 ag_proxy_report_progress，phase=started、checkId=" + id + "。",
+    "1. 使用宿主列出的完整服务名（桌面插件通常为 antigravity-proxy-monitor_agp），不要截短、猜名或使用其他服务上的同名工具。调用该服务的 ag_proxy_report_progress，phase=started、checkId=" + id + "。",
     "2. 若宿主支持真正的子智能体，使用原生委派工具请一个子智能体心算 17+25，不读写项目文件、不联网，只向父会话返回结果。若工具不可用，注明后继续，不模拟委派。",
     "3. 调用同一服务器的 ag_proxy_get_subagents，checkId=" + id + "。区分工具已调用和是否观测到直接子会话；未知不是零。",
     "4. 调用 ag_proxy_report_progress，phase=completed、checkId=" + id + "。最后简述各步真实回执；遇到拒绝或错误如实报告，不自行重试或放宽权限。",

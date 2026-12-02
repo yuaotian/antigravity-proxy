@@ -189,7 +189,7 @@ media/i18n.js                        三语词条（475 条）
 | 日志窗口 | 底部面板标签存在；渲染 1000 行（总数 1805）；文件名、环境条、级别计数正确；暂停/换行/复制/打开文件按钮可用 |
 | 自更新 | 用伪造的 2.5.0 VSIX 安装后，检查到 `v2.6`；点“立即更新”经 config proxy 下载、SHA256 校验通过、`workbench.extensions.installExtension` 安装成功；`extensions.json` 变为 2.6.0；重载后侧栏 v2.6.0 |
 | 本体安装 | `--install-extension` 退出码 0，本体 `extensions.json` 为 2.6.0；`version.dll` 已用本次构建覆盖（SHA256 `314E…D8B9`，旧文件备份为 `version.dll.bak-20261108-152923`，备份与新版哈希一致）；`config.json` 未改动 |
-| 三语截图 | `docs/images/ide-extension/logview.png` / `logview.zh-cn.png` / `logview.ru.png`（1600×1000，单一状态栏条目 + 悬浮卡片） |
+| 三语截图 | `images/ide-extension/logview.png` / `logview.zh-cn.png` / `logview.ru.png`（1600×1000，单一状态栏条目 + 悬浮卡片） |
 
 实机测试中发现并已修复的问题：
 
@@ -201,8 +201,8 @@ media/i18n.js                        三语词条（475 条）
 
 截图（README 预览）：
 
-- 简体中文：[logview.zh-cn.png](images/ide-extension/logview.zh-cn.png)
-- English：[logview.png](images/ide-extension/logview.png)
-- Русский：[logview.ru.png](images/ide-extension/logview.ru.png)
+- 简体中文：[logview.zh-cn.png](../images/ide-extension/logview.zh-cn.png)
+- English：[logview.png](../images/ide-extension/logview.png)
+- Русский：[logview.ru.png](../images/ide-extension/logview.ru.png)
 
 说明：三语截图通过 `antigravityProxy.language` 强制切换；该 IDE 未安装中文/俄文语言包，所以菜单栏仍是英文，插件自身文案与状态栏均已本地化。

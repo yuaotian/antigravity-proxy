@@ -154,6 +154,13 @@ $script:Msg = @{
     NextIde         = @("Antigravity IDE：已安装配套插件，点击底部状态栏即可设置代理；IDE 更新冲掉补丁时插件会自动恢复。",
                         "Antigravity IDE: the companion extension is installed; click the status bar to configure the proxy. It restores the patch after IDE updates.",
                         "Antigravity IDE: установлено сопутствующее расширение; нажмите на строку состояния для настройки прокси. Оно восстанавливает патч после обновлений IDE.")
+    NextDesktop     = @("Antigravity 客户端：已部署桌面插件 antigravity-proxy-monitor。重启客户端后在「自定义 → 已安装」中确认已启用，标题栏摘要、进度侧卡与 Agy-Proxy 菜单随之出现。",
+                        "Antigravity client: the desktop plugin antigravity-proxy-monitor is deployed. After restarting the client, make sure it is enabled under Customizations → Installed; the title-bar summary, progress card and Agy-Proxy menu then appear.",
+                        "Клиент Antigravity: развёрнут плагин antigravity-proxy-monitor. После перезапуска клиента убедитесь, что он включён в разделе «Персонализация → Установлено»; затем появятся сводка в заголовке, карточка прогресса и меню Agy-Proxy.")
+    PluginIde       = @("IDE 插件", "IDE extension", "Расширение IDE")
+    PluginDesktop   = @("桌面插件", "Desktop plugin", "Плагин клиента")
+    PluginNone      = @("未安装", "not installed", "не установлен")
+    PluginNa        = @("无配套插件", "no companion plugin", "без сопутствующего плагина")
     NextRepair      = @("应用更新后补丁丢失时运行：", "If an app update removes the patch, run:", "Если обновление удалило патч, выполните:")
     ExtTitle        = @("Antigravity Proxy 配套插件安装（只装插件，不修改 DLL 与配置）", "Antigravity Proxy companion extension install (extension only; DLL and config untouched)", "Установка расширения Antigravity Proxy (только расширение; DLL и конфигурация не меняются)")
     ExtIdeNotFound  = @("未找到 Antigravity IDE（Antigravity IDE.exe）。可用 -InstallDir 指定安装目录。", "Antigravity IDE (Antigravity IDE.exe) not found. Use -InstallDir to specify it.", "Antigravity IDE (Antigravity IDE.exe) не найдена. Укажите каталог через -InstallDir.")
@@ -456,6 +463,8 @@ function Install-ReleasePackage([string]$Tag, [string]$Variant, [string]$Arch, $
 # 产品检测
 # ---------------------------------------------------------------------------
 
+# Key 区分产品（ide = Antigravity IDE、desktop = 桌面客户端、cli = Antigravity CLI），配套插件按 Key 检测；
+# Variant 只表示下载哪个补丁包：IDE 与桌面客户端都用 ide 包（version.dll），CLI 用 cli 包
 $script:ProductDefs = @(
     [pscustomobject]@{ Key = "ide"; Name = "Antigravity IDE"; Exe = "Antigravity IDE.exe"; Proc = "Antigravity IDE"; Variant = "ide"
         Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE")) },
@@ -513,6 +522,37 @@ function Find-ProductDir($Def) {
     return ""
 }
 
+function Read-JsonSafe([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+# 目标对应配套插件的一行状态（与 doctor.ps1 的 Get-IdeExtensionState / Get-DesktopPluginState 口径一致，此处只读、只显示）
+function Get-CompanionStatus($Target) {
+    switch ($Target.Def.Key) {
+        "ide" {
+            $folder = ".antigravity-ide"
+            $product = Read-JsonSafe (Join-Path $Target.Dir "resources\app\product.json")
+            if ($product -and $product.dataFolderName -and ([string]$product.dataFolderName) -notmatch '[\\/:*?<>|]') { $folder = [string]$product.dataFolderName }
+            $extDir = Join-Path $env:USERPROFILE (Join-Path $folder "extensions")
+            $version = ""
+            foreach ($e in @(Read-JsonSafe (Join-Path $extDir "extensions.json"))) {
+                if ($e -and $e.identifier -and ([string]$e.identifier.id) -ieq "yuaotian.antigravity-proxy") {
+                    $path = if ($e.location -and $e.location.fsPath) { [string]$e.location.fsPath } else { "" }
+                    if (-not $path -or (Test-Path -LiteralPath $path -PathType Container)) { $version = [string]$e.version }
+                }
+            }
+            return "{0}: {1}" -f (T "PluginIde"), $(if ($version) { "v$version" } else { T "PluginNone" })
+        }
+        "desktop" {
+            $manifest = Read-JsonSafe (Join-Path $env:USERPROFILE ".gemini\config\plugins\antigravity-proxy-monitor\plugin.json")
+            $ok = $manifest -and ([string]$manifest.name) -eq "antigravity-proxy-monitor"
+            return "{0}: {1}" -f (T "PluginDesktop"), $(if ($ok) { "v" + [string]$manifest.version } else { T "PluginNone" })
+        }
+        default { return (T "PluginNa") }
+    }
+}
+
 function New-Target($Def, [string]$Dir) {
     return [pscustomobject]@{ Def = $Def; Dir = $Dir; Arch = (Get-PeArch (Join-Path $Dir $Def.Exe)) }
 }
@@ -540,6 +580,7 @@ function Select-Targets($Targets) {
     for ($i = 0; $i -lt $Targets.Count; $i++) {
         $t = $Targets[$i]
         Write-Host ("  [{0}] {1,-16} {2,-6} {3}" -f ($i + 1), $t.Def.Name, $t.Arch, $t.Dir)
+        Write-Host ("        {0}" -f (Get-CompanionStatus $t)) -ForegroundColor DarkGray
     }
     if ($Product -and $Product -ne "all") {
         $picked = @($Targets | Where-Object { $_.Def.Key -eq $Product })
@@ -672,6 +713,10 @@ function Invoke-OnlineInstall {
             $_.Key -eq "ide" -and (Test-Path -LiteralPath (Join-Path $_.Pkg "ide\antigravity-proxy.vsix"))
         })
         if ($ideWithExtension.Count -gt 0) { Write-Host (T "NextIde") }
+        $desktopWithPlugin = @($deployed | Where-Object {
+            $_.Key -eq "desktop" -and (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".gemini\config\plugins\antigravity-proxy-monitor\plugin.json"))
+        })
+        if ($desktopWithPlugin.Count -gt 0) { Write-Host (T "NextDesktop") }
         Write-Host (T "NextRepair")
         foreach ($pkg in @($deployed | ForEach-Object { $_.Pkg } | Select-Object -Unique)) {
             Write-Dim ("  powershell -ExecutionPolicy Bypass -File `"{0}`" -Action Repair" -f (Join-Path $pkg "doctor.ps1"))

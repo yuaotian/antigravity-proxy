@@ -1,0 +1,207 @@
+/*
+ * 「Agy-Proxy」代理设置页：把 IDE 配置面板依赖的 --vscode-* 主题变量映射到客户端（MCP Apps 宿主）的样式变量。
+ * 取值顺序：宿主经 hostContext.styles.variables 下发的标准变量（--color-* / --font-*，与监控面板 monitor.css 同一套）
+ *          → 本文件里贴近客户端界面的浅色 / 深色回退值（data-theme 由 panel-bridge.js 按宿主主题设置）。
+ * 只定义变量与确认框样式，不改面板布局；面板本身的样式仍由 panel.css 负责。
+ */
+
+:root {
+  /* 客户端浅色基础令牌（与客户端侧栏 / 卡片 / 强调色一致） */
+  --agp-bg: #ffffff;
+  --agp-bg-2: #f6f7f9;
+  --agp-bg-3: #eef0f3;
+  --agp-fg: #1f2328;
+  --agp-fg-2: #59636e;
+  --agp-fg-3: #818b98;
+  --agp-line: #e3e6ea;
+  --agp-line-strong: #d0d7de;
+  --agp-accent: #2a78d6;
+  --agp-accent-soft: rgba(42, 120, 214, 0.12);
+  --agp-on-accent: #ffffff;
+  --agp-ok: #1a7f5a;
+  --agp-ok-soft: rgba(27, 175, 122, 0.14);
+  --agp-warn: #b45309;
+  --agp-warn-soft: rgba(217, 119, 6, 0.14);
+  --agp-err: #c62828;
+  --agp-err-soft: rgba(220, 38, 38, 0.1);
+  --agp-hover: rgba(15, 23, 42, 0.05);
+  --agp-shadow: rgba(15, 23, 42, 0.14);
+}
+
+:root[data-theme="dark"] {
+  --agp-bg: #1e2227;
+  --agp-bg-2: #23272e;
+  --agp-bg-3: #2c313a;
+  --agp-fg: #d7dae0;
+  --agp-fg-2: #a2a9b4;
+  --agp-fg-3: #7d8590;
+  --agp-line: #323840;
+  --agp-line-strong: #3d444e;
+  --agp-accent: #5aa2ff;
+  --agp-accent-soft: rgba(90, 162, 255, 0.16);
+  --agp-on-accent: #0b1220;
+  --agp-ok: #3ddc97;
+  --agp-ok-soft: rgba(61, 220, 151, 0.14);
+  --agp-warn: #f5b454;
+  --agp-warn-soft: rgba(245, 180, 84, 0.14);
+  --agp-err: #ff7b72;
+  --agp-err-soft: rgba(255, 123, 114, 0.14);
+  --agp-hover: rgba(255, 255, 255, 0.06);
+  --agp-shadow: rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+:root {
+  /* 基础语义：宿主标准变量优先 */
+  --agp-s-bg: var(--color-background-primary, var(--agp-bg));
+  --agp-s-bg-2: var(--color-background-secondary, var(--agp-bg-2));
+  --agp-s-bg-3: var(--color-background-tertiary, var(--agp-bg-3));
+  --agp-s-fg: var(--color-text-primary, var(--agp-fg));
+  --agp-s-fg-2: var(--color-text-secondary, var(--agp-fg-2));
+  --agp-s-fg-3: var(--color-text-tertiary, var(--agp-fg-3));
+  --agp-s-line: var(--color-border-primary, var(--agp-line));
+  --agp-s-line-2: var(--color-border-secondary, var(--agp-line-strong));
+  --agp-s-accent: var(--color-text-info, var(--agp-accent));
+  --agp-s-accent-soft: var(--color-background-info, var(--agp-accent-soft));
+  --agp-s-ring: var(--color-ring-primary, var(--agp-accent));
+
+  /* 字体 */
+  --vscode-font-family: var(--font-sans, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif);
+  --vscode-font-size: 13px;
+  --vscode-font-weight: normal;
+  --vscode-editor-font-family: var(--font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  --vscode-editor-font-size: 12px;
+
+  /* 文字与背景 */
+  --vscode-foreground: var(--agp-s-fg);
+  --vscode-descriptionForeground: var(--agp-s-fg-2);
+  --vscode-icon-foreground: var(--agp-s-fg-2);
+  --vscode-editor-background: var(--agp-s-bg);
+  --vscode-sideBar-background: var(--agp-s-bg-2);
+  --vscode-editorWidget-background: var(--agp-s-bg);
+  --vscode-textBlockQuote-background: var(--agp-s-bg-2);
+  --vscode-widget-border: var(--agp-s-line);
+  --vscode-panel-border: var(--agp-s-line);
+  --vscode-widget-shadow: var(--agp-shadow);
+  --vscode-contrastBorder: transparent;
+  --vscode-contrastActiveBorder: transparent;
+  --vscode-focusBorder: var(--agp-s-ring);
+  --vscode-textLink-foreground: var(--agp-s-accent);
+  --vscode-textLink-activeForeground: var(--agp-s-accent);
+  --vscode-toolbar-hoverBackground: var(--agp-hover);
+  --vscode-list-hoverBackground: var(--agp-hover);
+  --vscode-list-activeSelectionBackground: var(--agp-s-accent-soft);
+  --vscode-list-activeSelectionForeground: var(--agp-s-fg);
+
+  /* 按钮 */
+  --vscode-button-background: var(--agp-s-accent);
+  --vscode-button-foreground: var(--agp-on-accent);
+  --vscode-button-hoverBackground: color-mix(in srgb, var(--agp-s-accent) 86%, #000);
+  --vscode-button-border: transparent;
+  --vscode-button-secondaryBackground: var(--agp-s-bg-3);
+  --vscode-button-secondaryForeground: var(--agp-s-fg);
+  --vscode-button-secondaryHoverBackground: color-mix(in srgb, var(--agp-s-bg-3) 80%, var(--agp-s-fg) 8%);
+
+  /* 输入、下拉、复选 */
+  --vscode-input-background: var(--agp-s-bg);
+  --vscode-input-foreground: var(--agp-s-fg);
+  --vscode-input-border: var(--agp-s-line-2);
+  --vscode-input-placeholderForeground: var(--agp-s-fg-3);
+  --vscode-inputOption-activeBackground: var(--agp-s-accent-soft);
+  --vscode-inputOption-activeBorder: var(--agp-s-accent);
+  --vscode-inputOption-activeForeground: var(--agp-s-fg);
+  --vscode-inputValidation-errorBackground: var(--color-background-danger, var(--agp-err-soft));
+  --vscode-inputValidation-errorBorder: var(--color-border-danger, var(--agp-err));
+  --vscode-inputValidation-infoBackground: var(--agp-s-accent-soft);
+  --vscode-inputValidation-infoBorder: var(--agp-s-accent);
+  --vscode-dropdown-background: var(--agp-s-bg);
+  --vscode-dropdown-foreground: var(--agp-s-fg);
+  --vscode-dropdown-border: var(--agp-s-line-2);
+  --vscode-checkbox-background: var(--agp-s-bg);
+  --vscode-checkbox-foreground: var(--agp-s-fg);
+  --vscode-checkbox-border: var(--agp-s-line-2);
+  --vscode-settings-textInputBackground: var(--agp-s-bg);
+  --vscode-settings-textInputForeground: var(--agp-s-fg);
+  --vscode-settings-textInputBorder: var(--agp-s-line-2);
+  --vscode-settings-dropdownBackground: var(--agp-s-bg);
+  --vscode-settings-dropdownForeground: var(--agp-s-fg);
+  --vscode-settings-dropdownBorder: var(--agp-s-line-2);
+  --vscode-settings-checkboxBackground: var(--agp-s-bg);
+  --vscode-settings-checkboxForeground: var(--agp-s-fg);
+  --vscode-settings-checkboxBorder: var(--agp-s-line-2);
+  --vscode-settings-modifiedItemIndicator: var(--agp-s-accent);
+  --vscode-settings-rowHoverBackground: var(--agp-hover);
+
+  /* 菜单、通知、徽标 */
+  --vscode-menu-background: var(--agp-s-bg);
+  --vscode-menu-foreground: var(--agp-s-fg);
+  --vscode-menu-border: var(--agp-s-line);
+  --vscode-menu-selectionBackground: var(--agp-s-accent-soft);
+  --vscode-menu-selectionForeground: var(--agp-s-fg);
+  --vscode-menu-separatorBackground: var(--agp-s-line);
+  --vscode-notifications-background: var(--agp-s-bg);
+  --vscode-notifications-foreground: var(--agp-s-fg);
+  --vscode-notifications-border: var(--agp-s-line);
+  --vscode-notificationsInfoIcon-foreground: var(--agp-s-accent);
+  --vscode-badge-background: var(--agp-s-accent-soft);
+  --vscode-badge-foreground: var(--agp-s-accent);
+
+  /* 状态色与差异对比 */
+  --vscode-errorForeground: var(--color-text-danger, var(--agp-err));
+  --vscode-editorWarning-foreground: var(--color-text-warning, var(--agp-warn));
+  --vscode-testing-iconPassed: var(--color-text-success, var(--agp-ok));
+  --vscode-charts-green: var(--color-text-success, var(--agp-ok));
+  --vscode-diffEditor-insertedLineBackground: var(--agp-ok-soft);
+  --vscode-diffEditor-insertedTextBackground: var(--agp-ok-soft);
+  --vscode-diffEditor-removedLineBackground: var(--agp-err-soft);
+  --vscode-diffEditor-removedTextBackground: var(--agp-err-soft);
+}
+
+/* 客户端全页视图：页面底色用次级背景，与客户端主界面的画布色一致 */
+body.host-desktop {
+  background: var(--agp-s-bg-2);
+}
+
+/* 重启确认框（panel-bridge.js 生成）：遮罩 + 卡片，复用面板的 .btn 按钮 */
+.agp-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, #000 32%, transparent);
+}
+
+.agp-confirm-box {
+  width: min(420px, 100%);
+  padding: 20px 20px 16px;
+  border: 1px solid var(--agp-s-line);
+  border-radius: 12px;
+  background: var(--agp-s-bg);
+  color: var(--agp-s-fg);
+  box-shadow: 0 12px 32px var(--agp-shadow);
+}
+
+.agp-confirm-box h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.agp-confirm-box p {
+  margin: 0 0 16px;
+  color: var(--agp-s-fg-2);
+  line-height: 1.6;
+}
+
+.agp-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agp-confirm-box { animation: agp-pop 0.16s ease-out; }
+  @keyframes agp-pop { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: none; } }
+}

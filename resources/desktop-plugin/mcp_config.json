@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "antigravity_proxy_monitor": {
+    "agp": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/server.js",

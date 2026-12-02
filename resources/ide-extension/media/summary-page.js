@@ -25,7 +25,14 @@
   // 版本 10：客户端右侧「进度与子智能体」侧卡（标题栏图标手动开关，运行时自动显示，边缘淡光与星粒子）；自动展开改为显示该侧卡。
   // 版本 11：右侧侧卡的子智能体改为直接读宿主状态仓库（不依赖适配器与宿主侧栏是否展开），并用父会话的 hasRunningSubagents 判断有无进行中的子智能体。
   // 版本 12：进度与子智能体拆成标题栏「Open IDE」旁的两个图标（各自开关侧卡区块）；新增「固定显示」；Esc 隐藏侧卡；右缘光效加强；新对话摘要的输入输出加「今日」前缀；右侧固定模式下新对话默认打开额度与用量。
-  const VERSION = "12";
+  // 版本 13：界面有较大改动（Token 统计页、位置拆分、侧卡子智能体用量）。
+  // 版本 14：客户端面板语言持久保存（地球按钮写入桌面设置 clientUiLang，默认 auto 跟随界面翻译语言）；数据桥就绪前的设置改动先暂存、就绪后提交，不再回滚。
+  // 版本 15：客户端左侧栏「Agy-Proxy」菜单（代理设置 / 会话监控，经宿主路由在客户端内部全页打开）。
+  // 版本 16：联网自检浮窗（DLL / 配置 / 端口 / 协议四步诊断，自动修复写回 config.json 后询问是否重启；IDE 与客户端共用）。
+  // 版本 17：「进度与子智能体」侧卡按 DEMO 重做（步骤类型时间线、本轮用时、子智能体卡片与不确定进度条、打开会话概览），会话概览新增「子智能体记录」。
+  // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
+  // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
+  const VERSION = "19"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -52,6 +59,8 @@
   const POP_MAX_H = 630;
   const SESSION_POLL_MS = 3000;
   const TODAY_POLL_MS = 30000;
+  // 设置回读间隔：在别处（监控页、另一窗口）改了设置后，聊天页最迟这么久跟上
+  const CONFIG_POLL_MS = 5000;
   const QUOTA_POLL_MS = 60000;
   /** 用量面板的时间区间（自然日对齐、含今天）；再加上“本会话”共五个视图 */
   const PERIODS = ["today", "d3", "d7", "d30"];
@@ -91,6 +100,10 @@
   // 费用用宿主同款 ReceiptLong 图标（折算账单）
   ICONS.cost = "M240-100q-41.92,0-70.96-29.04T140-200V-300H260V-852.31l55.38,47.69l56.15-47.69l56.15,47.69l56.15-47.69L540-804.61l56.15-47.69l56.15,47.69l56.15-47.69l56.15,47.69L820-852.31V-200q0,41.92-29.04,70.96T720-100H240Zm480-60q17,0 28.5-11.5T760-200V-760H320v460H680v100q0,17 11.5,28.5T720-160ZM367.69-610v-60H594.61v60H367.69Zm0,120v-60H594.61v60H367.69Zm310-114.61q-14.69,0-25.04-10.35T642.31-640t10.35-25.04t25.04-10.35t25.04,10.35T713.08-640t-10.35,25.04t-25.04,10.35Zm0,120q-14.69,0-25.04-10.35T642.31-520t10.35-25.04t25.04-10.35t25.04,10.35T713.08-520t-10.35,25.04t-25.04,10.35ZM240-160H620v-80H200v40q0,17 11.5,28.5T240-160Zm-40,0q0,0 0-11.5t0-28.5v-40v80Z";
   ICONS.swap = ICONS.up;
+  // 联网自检浮窗：步骤「已跳过 / 等待」用 Material Symbols「remove」（Apache-2.0）
+  ICONS.dash = "M200-440v-80h560v80H200Z";
+  // 侧栏「Agy-Proxy」菜单图标：Material Symbols「shield」（Apache-2.0），与宿主侧栏其它项同为 viewBox 0 -960 960 960 的线性图标
+  ICONS.shield = "M480-80q-139-35-229.5-159.5T160-516v-244l320-120 320 120v244q0 152-90.5 276.5T480-80Zm0-84q104-33 172-132t68-220v-189l-240-90-240 90v189q0 121 68 220t172 132Zm0-316Z";
   // 右侧栏图标（框内分左右两栏）：手写路径，需在真机上目视核对形状
   ICONS.side = "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Zm0-80h360v-560H200v560Zm440 0h120v-560H640v560Z";
   // Material Symbols「language」风格的地球图标（语言切换按钮）；路径为手写近似，需在真机上目视核对形状
@@ -108,8 +121,9 @@
     /** 面板底部的一次性提示（例如插件未连接） */
     note: "",
     config: Core.sanitizeConfig({}),
-    lang: Core.resolveLang(document.documentElement.lang || navigator.language),
-    /** 用户在面板里手动选过语言：此后配置轮询带回的语言不再覆盖（仅存内存，不写设置） */
+    // 客户端界面本身是英文（html lang=en），不能用它当默认语言：客户端先按系统语言显示，数据桥下发的设置语言到达后再以其为准
+    lang: Core.resolveLang(hostFromLoader && hostFromLoader.kind === "client" ? navigator.language : (document.documentElement.lang || navigator.language)),
+    /** IDE 聊天页：用户在面板里手动选过语言后，配置轮询带回的语言不再覆盖（仅存内存）；客户端改为写入设置，不使用该标记 */
     langPinned: false,
     /** @type {Map<string, { data: any, at: number, seq: number }>} 会话数据按会话 ID 缓存 */
     sessions: new Map(),
@@ -148,17 +162,21 @@
 
   /** 当前页面使用的字段清单（客户端与 IDE 各用一套设置） */
   const fieldList = (kind) => state.config[Core.fieldsKey(kind, state.client)];
-  /** 客户端摘要的放置位置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
-  const placement = () => (state.client ? state.config.clientPlacement : "");
+  /** 客户端摘要位的放置位置：会话概览（title）与额度与用量（usage）各自独立设置；IDE 页面恒为空串（沿用标题行 + 输入框旁的原布局） */
+  const placementOf = (kind) => (state.client ? state.config[kind === "title" ? "clientTitlePlacement" : "clientUsagePlacement"] : "");
   /** 客户端：会话概览 / 额度与用量各自可设为「悬浮」（标题栏图标 + 悬浮卡片）；两者都悬浮时合并成一个面板 */
   const floatOn = (kind) => state.client && state.config[kind === "title" ? "clientTitleFloat" : "clientUsageFloat"] === true;
   const mergedOn = () => floatOn("title") && floatOn("usage");
   const mergedOf = (o) => Boolean(o) && o.kind === "title" && mergedOn();
-  // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复
-  const isDock = () => placement() === "dock" && !floatOn("title") && !floatOn("usage");
+  // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复；右侧固定按面板种类分别判断
+  const isDockKind = (kind) => placementOf(kind) === "dock" && !floatOn("title") && !floatOn("usage");
+  const isDock = () => isDockKind("title") || isDockKind("usage");
+  const openIsDock = () => Boolean(state.open) && isDockKind(state.open.kind);
   /** 只提示本端插件状态，不要求启动对端。 */
   const bridgeDownText = () => L(state.bridgeAmbiguous ? "ambiguousClient" : state.client ? "noBridgeClient" : "bridgeDown");
   let confirmedConfig = Core.sanitizeConfig({});
+  /** 客户端数据桥就绪前的设置改动（键 → 序列化后的值）；设置首次加载时由 applyConfig 合并并提交，避免“改了又被回滚”的存不住现象 */
+  let deferredPatch = null;
 
   // ============================================================
   // DOM 工具（不使用 innerHTML）
@@ -209,6 +227,15 @@
   }
 
   const toneIcon = (tone) => (tone === "error" ? icon("error", 12, "agp-tn") : tone === "warn" ? icon("warning", 12, "agp-tn") : null);
+
+  /**
+   * 宿主给插件 MCP 服务起的命名空间名：<插件名>_<mcp_config.json 里的服务键>。
+   * 服务键必须短（agp）：宿主把工具全名拼成 mcp_<插件>_<服务>_<工具> 并要求不超过 64 字符，超长的工具会被语言服务器丢掉 UI 元数据，视图打不开（页面空白）。
+   * 定义在样式之前：侧栏菜单与下面「隐藏宿主重复入口」的样式共用。
+   */
+  const NAV_SERVER = "antigravity-proxy-monitor_agp";
+  /** 本插件视图在宿主侧栏「Plugins」区里的条目键前缀（宿主源码：data-entry-key = 视图 ID = mcp-app/<服务名>/<工具名>） */
+  const NAV_ENTRY_PREFIX = `mcp-app/${encodeURIComponent(NAV_SERVER)}/`;
 
   // ============================================================
   // 样式：颜色全部取宿主主题变量；数据配色（输入/缓存/输出）已用 dataviz 校验脚本验证深浅两套
@@ -311,7 +338,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-activity{display:flex;gap:4px 8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
 .agp-fold-btn{display:flex;align-items:center;gap:6px;min-height:30px;width:100%;border:0;padding:0;background:none;color:var(--agp-fg);font-weight:600;cursor:pointer;text-align:start}
 .agp-event-list{margin:0;padding-inline-start:18px;color:var(--agp-fg2);overflow-wrap:anywhere}
-.agp-mcp{margin-top:8px}.agp-mcp-h{font-weight:600;margin-bottom:4px}.agp-mcp-list{list-style:none;margin:0;padding:0}.agp-mcp-btn{width:100%;text-align:start}.agp-mcp-body{padding:4px 0 8px}.agp-mcp-t{font-size:11px;opacity:.75;margin:6px 0 2px}.agp-mcp-pre{margin:0;padding:6px 8px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.45 ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.35);border-radius:6px;user-select:text}
+.agp-mcp{margin-top:8px}.agp-mcp-h{font-weight:600;margin-bottom:4px}.agp-mcp-list{list-style:none;margin:0;padding:0}.agp-mcp-btn{width:100%;text-align:start}.agp-mcp-body{padding:4px 0 8px}.agp-mcp-t{font-size:11px;opacity:.75;margin:6px 0 2px}.agp-mcp-pre{margin:0;padding:6px 8px;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.45 ui-monospace,Consolas,monospace;border:1px solid rgba(128,128,128,.35);border-radius:6px;user-select:text}.agp-tk{display:flex;align-items:center;gap:14px}.agp-tk-ring{position:relative;flex:none;width:96px;height:96px}.agp-tk-ring svg{display:block;width:96px;height:96px}.agp-tk-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;line-height:1.25;pointer-events:none}.agp-tk-c b{font-size:14px;font-variant-numeric:tabular-nums}.agp-tk-c span{font-size:10px;opacity:.7}.agp-tk-leg{flex:1;min-width:0;display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.agp-tk-col{display:flex;flex-direction:column;gap:6px;min-width:0}.agp-tk-it{min-width:0}.agp-tk-it-t{display:flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}.agp-tk-it-t .agp-nm{min-width:0;overflow:hidden;text-overflow:ellipsis}.agp-tk-it-t b{margin-left:auto;font-variant-numeric:tabular-nums}.agp-tk-it-v{padding-left:12px;font-size:11px;opacity:.7;font-variant-numeric:tabular-nums}.agp-tk-types{margin-top:8px}.agp-tk-chips{display:flex;flex-wrap:wrap;gap:4px}.agp-tk-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid rgba(128,128,128,.35);border-radius:10px;font-size:11px}.agp-tk-chip em{font-style:normal;opacity:.7;font-variant-numeric:tabular-nums}
 .agp-fields{border-top:1px solid var(--agp-line);padding-top:10px}
 .agp-pop-f .agp-manual{white-space:normal}
 .agp-stack{display:flex;gap:2px;height:8px;overflow:hidden;border-radius:4px;background:var(--agp-track)}
@@ -409,10 +436,96 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-step .agp-vl{flex:0 0 auto;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-stdot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--agp-track)}
 .agp-step[data-st="done"] .agp-stdot{background:var(--agp-q)}
-.agp-step[data-st="run"] .agp-stdot{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}
+.agp-step[data-st="run"] .agp-stdot{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}.agp-step.agp-has-sub{flex-wrap:wrap;row-gap:0;padding-bottom:3px}.agp-sub-s{flex:1 0 100%;padding-left:16px;font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-rail:focus{outline:none}
+.agp-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.agp-mono{font-family:var(--font-mono,ui-monospace,Consolas,monospace)}
+.agp-tl{margin:0;padding:0 0 0 6px;list-style:none;border-left:2px solid var(--agp-line)}
+.agp-tl>li{position:relative;display:flex;gap:6px;align-items:baseline;min-width:0;padding:3px 0 3px 12px;font-size:12px}
+.agp-tl>li::before{content:"";position:absolute;left:-7px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--agp-track);box-shadow:0 0 0 2px var(--agp-bg)}
+.agp-tl>li[data-st="done"]::before{background:var(--agp-s-cache)}
+.agp-tl>li[data-st="run"]::before{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}
+.agp-tl b{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500;color:var(--agp-fg)}
+.agp-tl span{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--agp-fg3)}
+.agp-tl u{flex:0 0 auto;text-decoration:none;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
+.agp-tl>li.agp-tl-more{font-size:11px;color:var(--agp-fg3)}
+.agp-tl>li.agp-tl-more::before{background:transparent;border:1px dashed var(--agp-fg3)}
+.agp-subc-list,.agp-subr-list{display:flex;flex-direction:column;gap:6px}
+.agp-subc{appearance:none;display:flex;flex-direction:column;gap:5px;width:100%;padding:8px 10px;border:0;border-radius:10px;background:var(--agp-tile);color:var(--agp-fg);font:inherit;text-align:start;cursor:pointer}
+.agp-subc:hover{background:var(--agp-hover)}
+.agp-subc-h{display:flex;align-items:center;gap:8px;min-width:0}
+.agp-subc-h b,.agp-subr-h b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font:600 12px var(--font-mono,ui-monospace,Consolas,monospace)}
+.agp-subc-h b{flex:1 1 auto}
+.agp-subc-dot{flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:var(--agp-track)}
+.agp-subc-dot[data-st="run"]{background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}
+.agp-subc-dot[data-st="done"]{background:var(--agp-s-cache)}
+.agp-tag{flex:0 0 auto;padding:0 7px;border-radius:999px;font-size:10.5px;line-height:17px;white-space:nowrap;background:var(--agp-track);color:var(--agp-fg2)}
+.agp-tag[data-st="run"]{background:color-mix(in srgb,var(--agp-accent) 18%,transparent);color:var(--agp-accent)}
+.agp-tag[data-st="done"]{background:color-mix(in srgb,var(--agp-s-cache) 18%,transparent);color:var(--agp-s-cache)}
+.agp-subc-bar{display:block;position:relative;height:4px;overflow:hidden;border-radius:2px;background:var(--agp-track)}
+.agp-subc-bar>i{display:block;width:0;height:100%;border-radius:2px;background:var(--agp-q)}
+.agp-subc[data-st="done"] .agp-subc-bar>i{width:100%}
+.agp-subc[data-st="stopped"] .agp-subc-bar>i,.agp-subc[data-st="stopping"] .agp-subc-bar>i{width:100%;background:var(--agp-fg3)}
+.agp-subc-bar.agp-indet>i{width:35%;background:var(--agp-accent);animation:agp-indet 1.4s ease-in-out infinite}
+@keyframes agp-indet{0%{transform:translateX(-100%)}100%{transform:translateX(290%)}}
+.agp-subc-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
+.agp-rail-open{justify-content:center;width:100%}
+.agp-rot-r{transform:rotate(-90deg)}
+.agp-subr{border:1px solid var(--agp-line);border-radius:10px;overflow:hidden}
+.agp-subr-h{appearance:none;display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:6px 10px;border:0;background:transparent;color:var(--agp-fg);font:inherit;text-align:start;cursor:pointer}
+.agp-subr-h:hover{background:var(--agp-hover)}
+.agp-subr-h>.agp-ic{color:var(--agp-fg3)}
+.agp-subr-v{flex:0 0 auto;color:var(--agp-fg2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.agp-subr-b{display:flex;flex-direction:column;gap:6px;padding:2px 10px 10px}
+@media (prefers-reduced-motion:reduce){.agp-tl>li[data-st="run"]::before,.agp-subc-dot[data-st="run"]{animation:none}.agp-subc-bar.agp-indet>i{animation:none;width:100%;opacity:.5}}
 .agp-slot.agp-k-rail{gap:2px;margin:0 2px}
 .agp-slot.agp-k-rail .agp-rail-btn{margin-left:0}
+.agp-nav{display:flex;flex-direction:column;gap:6px}
+.agp-net{position:fixed;right:16px;bottom:16px;z-index:2147483001;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--agp-line);border-radius:12px;background:var(--agp-bg);box-shadow:var(--agp-shadow);color:var(--agp-fg);font-size:12px;line-height:1.5;animation:agp-net-in .18s ease-out}
+.agp-net:focus{outline:none}
+.agp-net .agp-pop-ic.agp-bad{background:color-mix(in srgb,var(--agp-crit) 16%,transparent);color:var(--agp-crit)}
+.agp-net .agp-pop-ic.agp-good{background:color-mix(in srgb,var(--agp-s-cache) 16%,transparent);color:var(--agp-s-cache)}
+.agp-net-b{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:12px;scrollbar-width:thin}
+.agp-net-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.agp-net-step{position:relative;display:flex;gap:10px;padding:0 0 10px}
+.agp-net-step:last-child{padding-bottom:0}
+.agp-net-step:not(:last-child)::before{content:"";position:absolute;left:9px;top:23px;bottom:3px;width:2px;border-radius:1px;background:var(--agp-line)}
+.agp-net-dot{flex:0 0 auto;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--agp-tile);color:var(--agp-fg3)}
+.agp-net-step[data-s="ok"] .agp-net-dot{background:color-mix(in srgb,var(--agp-s-cache) 18%,transparent);color:var(--agp-s-cache)}
+.agp-net-step[data-s="fail"] .agp-net-dot{background:color-mix(in srgb,var(--agp-crit) 18%,transparent);color:var(--agp-crit)}
+.agp-net-step[data-s="warn"] .agp-net-dot{background:color-mix(in srgb,var(--agp-warn) 18%,transparent);color:var(--agp-warn)}
+.agp-net-step[data-s="run"] .agp-net-dot{background:color-mix(in srgb,var(--agp-accent) 16%,transparent);color:var(--agp-accent)}
+.agp-net-step[data-s="run"] .agp-net-dot .agp-ic{animation:agp-net-rot 1s linear infinite}
+.agp-net-txt{min-width:0;display:flex;flex-direction:column;gap:1px;padding-top:1px}
+.agp-net-txt b{font-size:12px;font-weight:600}
+.agp-net-txt>span{color:var(--agp-fg2);overflow-wrap:anywhere}
+.agp-net-txt small{font:11px var(--font-mono,ui-monospace,Consolas,monospace);color:var(--agp-fg3);overflow-wrap:anywhere}
+.agp-net-step[data-s="skip"] .agp-net-txt,.agp-net-step[data-s="wait"] .agp-net-txt{opacity:.55}
+.agp-net-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.agp-net-man{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:var(--agp-tile)}
+.agp-net-man ol{margin:0;padding-inline-start:18px;display:flex;flex-direction:column;gap:4px;color:var(--agp-fg2)}
+.agp-net-code{display:flex;flex-direction:column;gap:3px;min-width:0}
+.agp-net-k{font-size:11px;color:var(--agp-fg3)}
+.agp-net-cv{display:flex;align-items:flex-start;gap:6px;min-width:0}
+.agp-net-cv code{flex:1 1 auto;min-width:0;padding:4px 6px;border-radius:6px;background:var(--agp-bg);font:11px var(--font-mono,ui-monospace,Consolas,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
+.agp-net-ask{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--agp-accent) 10%,transparent);color:var(--agp-fg)}
+.agp-net-f{flex-wrap:wrap;justify-content:flex-end}
+.agp-net .agp-btn:disabled{opacity:.45;cursor:default}
+@keyframes agp-net-rot{to{transform:rotate(360deg)}}
+@keyframes agp-net-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.agp-net{animation:none}.agp-net-step[data-s="run"] .agp-net-dot .agp-ic{animation:none}}
+.agp-nav-kids{display:flex;flex-direction:column;gap:2px}
+.agp-nav-kids[hidden]{display:none}
+.agp-nav-kids>a{padding-left:28px}
+.agp-nav-chev{display:flex;margin-left:auto;opacity:.7;transition:transform .15s ease}
+.agp-nav [aria-expanded="false"] .agp-nav-chev{transform:rotate(-90deg)}
+.agp-nav a[aria-current="page"]{background:var(--color-sidebar-muted,rgba(128,128,128,.14));color:var(--color-foreground,inherit)}
+@media (prefers-reduced-motion:reduce){.agp-nav-chev{transition:none}}
+/* 客户端侧栏：本插件的「代理设置 / 会话监控」已在「自定义 → Agy-Proxy」菜单里，隐藏宿主「Plugins」区里的重复入口；
+   该区只剩本插件条目时连标题整块隐藏。前提是我们的菜单确实在页面上（body:has([data-agp-nav])），菜单没插上时宿主入口照常显示 */
+body:has([data-agp-nav]) [data-testid="plugin-sidebar-sortable-item"]:has([data-entry-key^="${NAV_ENTRY_PREFIX}"]),
+body:has([data-agp-nav]) [data-testid="plugin-sidebar-mcp-app-item"][data-entry-key^="${NAV_ENTRY_PREFIX}"],
+body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="${NAV_ENTRY_PREFIX}"]):not(:has([data-entry-key]:not([data-entry-key^="${NAV_ENTRY_PREFIX}"]))){display:none!important}
 `;
 
   function ensureStyle() {
@@ -623,12 +736,16 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function applyConfig(cfg) {
     if (!cfg || typeof cfg !== "object") return;
-    const next = Core.sanitizeConfig(cfg);
     // 正在编辑字段时以本地为准，避免轮询结果把刚勾选的项覆盖回去
     if (state.pendingSave) return;
+    // 数据桥就绪前暂存的改动：合并到刚加载的设置上，随后立即提交（见 saveConfig）
+    const deferred = deferredPatch;
+    deferredPatch = null;
+    const next = Core.sanitizeConfig(deferred ? { ...cfg, ...deferred } : cfg);
     confirmedConfig = Core.sanitizeConfig(cfg);
     state.configLoaded = true;
-    const floatBefore = `${floatOn("title")}|${floatOn("usage")}`;
+    const layoutSig = () => [floatOn("title"), floatOn("usage"), placementOf("title"), placementOf("usage")].join("|");
+    const floatBefore = layoutSig();
     state.config = next;
     // 固定显示：设置确认加载后展开一次进度与子智能体侧卡；用户随后手动隐藏（图标 / Esc）则保持隐藏，直到再次点击图标；关闭固定显示后，下次开启再次生效
     if (state.client) {
@@ -636,8 +753,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       else state.rail.pinApplied = false;
     }
     // 悬浮设置变化（例如在监控页改的）时，摘要位需要重新落脚与适配
-    if (`${floatOn("title")}|${floatOn("usage")}` !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
-    if (!state.langPinned && typeof cfg.lang === "string") state.lang = Core.resolveLang(cfg.lang);
+    if (layoutSig() !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
+    // 暂存改动里含语言时，本地已按新语言显示，不用旧设置的语言覆盖
+    if (!state.langPinned && typeof cfg.lang === "string" && !(deferred && "clientUiLang" in deferred)) state.lang = Core.resolveLang(cfg.lang);
+    if (deferred) { const keys = Object.keys(deferred); setTimeout(() => { if (!state.destroyed) saveConfig(...keys); }, 0); }
   }
 
   /** 拉取某个会话的数值；结果按会话 ID 存放，迟到的旧会话结果不会显示到已切换的窗格上 */
@@ -684,34 +803,23 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   let saveQueue = Promise.resolve();
   let saveRevision = 0;
   function saveConfig(...keys) {
-    if (state.client && (!state.configLoaded || state.bridges.length !== 1)) {
+    // 多个数据桥同时存在时无法确定写给谁：保持原有的回滚与提示
+    if (state.client && state.bridges.length > 1) {
       state.config = Core.sanitizeConfig(confirmedConfig); state.note = bridgeDownText(); return;
+    }
+    // 数据桥还没就绪（启动后约 2 秒内）或暂时断开：先暂存改动并保留界面上的新值，就绪后由 applyConfig 提交
+    if (state.client && !state.configLoaded) {
+      const all = configValues(state.config);
+      deferredPatch = Object.assign(deferredPatch || {}, Object.fromEntries(keys.filter((k) => k in all).map((k) => [k, all[k]])));
+      state.note = L("savePending");
+      return;
     }
     keys.forEach((k) => dirtyKeys.add(k));
     const rev = ++saveRevision;
     state.pendingSave = true;
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(async () => {
-      const c = state.config;
-      const all = {
-        style: c.style,
-        unit: c.unit,
-        titleFields: Core.serializeFields(c.titleFields),
-        usageFields: Core.serializeFields(c.usageFields),
-        // 桌面客户端独立保存的三项
-        clientPlacement: c.clientPlacement,
-        clientTitleFields: Core.serializeFields(c.clientTitleFields),
-        clientUsageFields: Core.serializeFields(c.clientUsageFields),
-        // 悬浮与自动展开右侧栏（布尔）
-        clientTitleFloat: c.clientTitleFloat,
-        clientUsageFloat: c.clientUsageFloat,
-        clientAutoSide: c.clientAutoSide,
-        clientRailPinned: c.clientRailPinned,
-        // 步骤内 MCP 调用详情开关（布尔）
-        clientMcpDetail: c.clientMcpDetail,
-        // 联网同步价目开关（布尔）
-        priceSync: c.priceSync,
-      };
+      const all = configValues(state.config);
       const patch = {};
       for (const k of dirtyKeys) patch[k] = all[k];
       dirtyKeys.clear();
@@ -731,6 +839,32 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       }
       renderAll();
     }, 400);
+  }
+
+  /** 可写回数据桥的全部设置项（字段清单序列化为 id 数组）；保存时只取本次改动的键组成补丁 */
+  function configValues(c) {
+    return {
+        style: c.style,
+        unit: c.unit,
+        titleFields: Core.serializeFields(c.titleFields),
+        usageFields: Core.serializeFields(c.usageFields),
+        // 桌面客户端独立保存的几项：会话概览与额度与用量各自的放置位置、两组字段
+        clientTitlePlacement: c.clientTitlePlacement,
+        clientUsagePlacement: c.clientUsagePlacement,
+        clientTitleFields: Core.serializeFields(c.clientTitleFields),
+        clientUsageFields: Core.serializeFields(c.clientUsageFields),
+        // 悬浮与自动展开右侧栏（布尔）
+        clientTitleFloat: c.clientTitleFloat,
+        clientUsageFloat: c.clientUsageFloat,
+        clientAutoSide: c.clientAutoSide,
+        clientRailPinned: c.clientRailPinned,
+        // 步骤内 MCP 调用详情开关（布尔）
+        clientMcpDetail: c.clientMcpDetail,
+        // 联网同步价目开关（布尔）
+        priceSync: c.priceSync,
+        // 客户端面板语言（auto / zh / en / ru）
+        clientUiLang: c.clientUiLang,
+    };
   }
 
   /** 只有 IDE 可以使用 IDE 窗口动作；桌面没有已验证的导航工具时不发跨端请求。 */
@@ -905,7 +1039,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
     // 摘要位挂在窗格标题栏（titlebar / dock）时用 at-bar 样式；挂在输入框内（composer / model 位置）不用
-    const atBar = state.client && (floatOn(kind) || clientHome(pane) === "bar");
+    const atBar = state.client && (floatOn(kind) || clientHome(pane, kind) === "bar");
     slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
@@ -1003,8 +1137,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   }
 
   /** 桌面客户端里摘要位的落脚处：left=输入框左组里模型按钮之后；right=输入框右组最前面；bar=窗格标题栏。model 位置找不到模型按钮时回落到 right */
-  function clientHome(pane) {
-    const p = placement();
+  function clientHome(pane, kind) {
+    const p = placementOf(kind);
     if (p === "model") return modelAnchor(pane) ? "left" : "right";
     return p === "composer" ? "right" : "bar";
   }
@@ -1075,9 +1209,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     }
     // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
     // 按摘要位实际落脚处选预算：模型旁用左组余量，输入框右侧用右组余量，标题栏用标题栏余量
-    const home = clientHome(pane);
-    // 悬浮项恒落在标题栏，其余摘要位按设置的位置取预算
-    const homeOf = (slot) => (floatOn(slot === pane.titleSlot ? "title" : "usage") ? "bar" : home);
+    // 两个摘要位各取各自设置的位置；悬浮项恒落在标题栏
+    const homeOf = (slot) => { const kind = slot === pane.titleSlot ? "title" : "usage"; return floatOn(kind) ? "bar" : clientHome(pane, kind); };
     const budget = (slot) => { const hm = homeOf(slot); return hm === "left" ? modelBudget(pane, slot) : hm === "right" ? usageBudget(pane, slot) : barBudget(pane, slot); };
     // 悬浮项只显示图标，不参与宽度收缩；点击展开悬浮面板
     const fitOne = (slot, kind) => { if (floatOn(kind)) { slot.hidden = false; slot.classList.add("agp-icon"); } else fitSlot(slot, () => budget(slot)); };
@@ -1183,7 +1316,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       h("span", { class: "agp-qr", text: [toneText, reset].filter(Boolean).join(" · ") }));
   }
 
-  /** 语言切换：中 → 英 → 俄循环；只改本页面的显示语言，不写设置、不影响宿主语言 */
+  /** 语言切换：中 → 英 → 俄循环；客户端写入桌面设置（重启后保留），IDE 聊天页只改本页面的显示语言；都不影响宿主语言 */
   const LANG_ORDER = ["zh", "en", "ru"];
   const LANG_CODE = { zh: "中", en: "EN", ru: "RU" };
   function langButton() {
@@ -1224,6 +1357,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
   // 只在展开的当前概览取活动；切会话、关窗或替换数据桥后丢弃晚到结果。
   let activitySeq = 0;
   async function loadActivity() {
+    // 每次刷新活动数据时顺带刷新 Token 统计（内部自带去抖，只在桌面端会话概览打开时才请求）
+    void loadBreakdown();
     const o = state.open;
     if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
     const id = o.pane.id;
@@ -1266,6 +1401,85 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function activityView(o) {
     return Core.overviewActivity(state.client ? "desktop" : "ide", o.pane.id, o.activity, o.direct);
+  }
+
+  /** Token 统计（仅桌面端会话概览）：环形图 + 分类图例。分类明细来自 /v1/token-breakdown（只读 gen_metadata 与步骤元数据，不读正文），数值是按请求累计的估算，界面一律标 ≈；配色固定，不随主题变化 */
+  const TK_CATS = [["system", "tkSystem", "#5b6cf0"], ["user", "tkUser", "#12b76a"], ["skills", "tkSkills", "#f97316"], ["thinking", "tkThinking", "#8b5cf6"], ["toolDefs", "tkToolDefs", "#f59e0b"], ["injected", "tkInjected", "#a855f7"], ["toolCalls", "tkToolCalls", "#14b8a6"], ["reply", "tkReply", "#ec4899"]];
+  const svgEl = (tag, attrs) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  let breakdownSeq = 0;
+  async function loadBreakdown() {
+    const o = state.open;
+    // 只在会话概览（或合并面板）打开且已绑定会话时请求（桌面端与 IDE 端都显示 Token 统计）；新对话没有会话库，不请求
+    if (!o || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
+    const id = o.pane.id;
+    // 去抖：同一会话 8 秒内只请求一次
+    if (o.breakdownKey === id && Date.now() - o.breakdownAt < 8000) return;
+    o.breakdownKey = id; o.breakdownAt = Date.now();
+    if (state.bridges.length !== 1) { o.breakdown = null; o.breakdownMissing = false; return; }
+    const seq = ++breakdownSeq;
+    const [json, meta] = await Promise.all([
+      bridgeFetch("/v1/token-breakdown?id=" + encodeURIComponent(id), undefined, true),
+      // 子智能体列表（宿主采样里的直系子调用），用来汇总它们各自的 Token
+      state.client ? bridgeFetch("/v1/host-meta?id=" + encodeURIComponent(id), undefined, true) : null,
+    ]);
+    const calls = meta && meta.hostMeta && meta.hostMeta.subagentCalls;
+    const kids = calls && calls.hostSource === "desktop" && calls.sessionId === id && Array.isArray(calls.rows) ? calls.rows.slice(0, 8).map((x) => (x && typeof x.id === "string" ? x.id : "")).filter(Boolean) : [];
+    // 子智能体各自会话库里的数值（/v1/session，只读数值列）；单个失败不影响统计页
+    await Promise.all(kids.map((k) => loadSession(k).catch(() => {})));
+    // 切会话、关窗或替换数据桥后丢弃晚到结果
+    if (seq !== breakdownSeq || state.open !== o || o.pane.id !== id || state.destroyed) return;
+    const b = json && json.tokenBreakdown;
+    // 取不到记为 null（未知），不当作 0
+    o.breakdown = b && b.categories ? b : null;
+    // 取不到响应（旧版数据桥没有该接口返回 404、或网络失败）：IDE 端据此隐藏整个区块；桌面端仍显示「无数据」
+    o.breakdownMissing = !json;
+    o.kids = kids;
+    renderPop();
+  }
+  /** 步骤类型分布（只数 step_type 个数，不读正文）：名称取自宿主内置的步骤类型枚举（Core.stepTypeLabel），不认识的编号显示「类型 N」 */
+  function stepTypesView(list) {
+    if (!Array.isArray(list) || list.length === 0) return null;
+    return h("div", { class: "agp-tk-types" }, h("div", { class: "agp-mcp-t", text: L("stepTypes") }),
+      h("div", { class: "agp-tk-chips" }, list.map((x) => h("span", { class: "agp-tk-chip" }, Core.stepTypeLabel(state.lang, x.type), h("em", { text: String(x.count) })))));
+  }
+  function tokenStatsView(o) {
+    if (!o) return null;
+    // IDE 端：数据桥不提供该接口（旧版本）或取不到响应时整块隐藏，避免一个永远是「无数据」的区块
+    if (!state.client && o.breakdown === null && o.breakdownMissing === true) return null;
+    const b = o.breakdown && o.breakdown.categories ? o.breakdown : null;
+    if (!b || !isNum(b.total) || b.total <= 0) {
+      return h("div", { class: "agp-sec" }, secH("data", L("tokenStats")), h("p", { class: "agp-note", text: state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : (o.breakdown === undefined ? L("loading") : L("noData")) }));
+    }
+    const items = TK_CATS.map(([k, key, color]) => ({ name: L(key), color, v: b.categories[k] || 0 }));
+    if ((b.categories.other || 0) > 0) items.push({ name: L("tkOther"), color: "#94a3b8", v: b.categories.other });
+    const total = b.total;
+    const pct = (v) => { const p = (v / total) * 100; return p > 0 && p < 0.1 ? "<0.1%" : `${p.toFixed(1)}%`; };
+    // 环形图：每项一段圆弧（stroke-dasharray），段间留 1.5 的缝；全部用 DOM API 构造，不拼 HTML
+    const R = 40, C = 2 * Math.PI * R;
+    const svg = svgEl("svg", { viewBox: "0 0 100 100", role: "img", "aria-label": L("tokenStats") });
+    svg.appendChild(svgEl("circle", { cx: 50, cy: 50, r: R, fill: "none", stroke: "rgba(128,128,128,.18)", "stroke-width": 14 }));
+    let acc = 0;
+    for (const it of items) {
+      if (it.v <= 0) continue;
+      const len = (it.v / total) * C;
+      const draw = len > 3 ? len - 1.5 : len;
+      svg.appendChild(svgEl("circle", { cx: 50, cy: 50, r: R, fill: "none", stroke: it.color, "stroke-width": 14, "stroke-dasharray": `${draw.toFixed(2)} ${(C - draw).toFixed(2)}`, "stroke-dashoffset": (-acc).toFixed(2), transform: "rotate(-90 50 50)" }));
+      acc += len;
+    }
+    const ring = h("div", { class: "agp-tk-ring" }, svg, h("div", { class: "agp-tk-c" }, h("b", { text: tok(total) }), h("span", { text: L("tkTotal") })));
+    // 图例分两列：先排满左列再排右列
+    const half = Math.ceil(items.length / 2);
+    const col = (list) => h("div", { class: "agp-tk-col" }, list.map((it) => h("div", { class: "agp-tk-it" },
+      h("div", { class: "agp-tk-it-t" }, h("i", { class: "agp-dot", style: { background: it.color } }), h("span", { class: "agp-nm", text: it.name, title: it.name }), h("b", { text: pct(it.v) })),
+      h("div", { class: "agp-tk-it-v", text: `≈${tok(it.v)}` }))));
+    return h("div", { class: "agp-sec" }, secH("data", L("tokenStats"), `${L("cacheHit")} ${isNum(b.hitRate) ? Number(b.hitRate.toFixed(2)) + "%" : "—"}`),
+      h("div", { class: "agp-tk" }, ring, h("div", { class: "agp-tk-leg" }, col(items.slice(0, half)), col(items.slice(half)))),
+      h("p", { class: "agp-note", text: L("tkHint") }),
+      stepTypesView(b.stepTypes));
   }
 
   /** 步骤内 MCP 调用详情：仅桌面端显示；开关关闭时只给一行提示（不发请求），展开某条才显示参数与返回值。全部用 textContent 构造，不拼 HTML */
@@ -1340,10 +1554,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const avg = s && s.avg;
     const nd = !t;
     const emptyText = state.bridgeDown ? bridgeDownText() : L("noData");
+    // 其中子智能体：直系子智能体各自会话库里的 Token 合计（只汇总已取到数值的；一个都没取到就不显示该卡片）
+    const kidTotals = (state.client && state.open && Array.isArray(state.open.kids) ? state.open.kids : []).map((k) => { const c = state.sessions.get(k); const kt = c && c.data && c.data.totals; return kt && isNum(kt.total) ? kt.total : null; }).filter((v) => v !== null);
+    const kidSum = kidTotals.reduce((a, b) => a + b, 0);
+    const kidTile = kidTotals.length ? tile({ ic: "stacks", label: L("subTokens"), value: tok(kidSum), sub: L("subTokensSub", { n: kidTotals.length, p: nd || !t.total ? "—" : `${((kidSum / t.total) * 100).toFixed(1)}%` }) }) : null;
 
     const hero = h("div", { class: "agp-tiles" },
       tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) }),
-      tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }));
+      tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }), kidTile);
 
     const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(t, L("composition")),
       t && isNum(t.thinking) && t.thinking > 0 ? h("p", { class: "agp-note", text: L("thinkingOf", { v: tok(t.thinking) }) }) : null);
@@ -1374,19 +1592,25 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       tile({ ic: "history", cls: "agp-k-mut", label: L("reqs"), value: s && isNum(s.reqs) ? String(s.reqs) : "—", sub: L("failed", { n: s ? s.errors || 0 : 0 }), sm: true }),
       tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: costOk ? Core.formatUsd(s.cost) : "—", sub: costOk ? L(s.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true })));
 
+    // 技能 / Rules / 压缩：取自 Token 统计（IDE 端不读步骤正文，技能读取次数保持未知；技能是读取过 SKILL.md 的次数，Rules 是固定占用的 Token 数，压缩是上下文压缩次数）
+    const bk = state.open && state.open.breakdown && state.open.breakdown.categories ? state.open.breakdown : null;
+    const sig = { skills: bk && isNum(bk.skillReads) ? bk.skillReads : null, rules: bk && isNum(bk.rulesTokens) ? `≈${tok(bk.rulesTokens)}` : null, compression: bk && isNum(bk.compactions) ? bk.compactions : null };
     const sample = activityView(state.open);
     const expanded = Boolean(pane.activityExpanded);
     // 原生 button 可用 Enter/Space；折叠时不轮询，重绘后仍维持展开和控制焦点。
     const activity = h("section", { class: "agp-sec" }, h("button", { type: "button", class: "agp-fold-btn", "data-act": "activity", "data-fkey": "activity", "aria-expanded": String(expanded) },
       icon("history", 14), L("activity"), h("span", { class: "agp-grow" }), icon(expanded ? "chevUp" : "chevDown", 14)), expanded ? [
-      h("div", { class: "agp-activity" }, [["MCP", sample.mcp], [L("delegations"), sample.delegates], ...(state.client ? [[L("directChildren"), sample.direct]] : []), [L("skills"), null], ["Rules", null], [L("compression"), null]].map(([label, v]) => h("span", { text: label + " · " + (v ?? L("unknown")) }))),
+      h("div", { class: "agp-activity" }, [["MCP", sample.mcp], [L("delegations"), sample.delegates], ...(state.client ? [[L("directChildren"), sample.direct]] : []), [L("skills"), sig.skills], ["Rules", sig.rules], [L("compression"), sig.compression]].map(([label, v]) => h("span", { text: label + " · " + (v ?? L("unknown")) }))),
       sample.events.length ? h("ul", { class: "agp-event-list" }, sample.events.map((e) => h("li", { text: [e.tool === "mcp" ? L("otherMcp") : e.tool, L(e.ok === true ? "eventOk" : e.ok === false ? "eventFailed" : "unknown"), Core.formatClock(e.at)].join(" · ") }))) : null,
       mcpDetailView(state.open),
       h("p", { class: "agp-note", text: L("activityScope") })] : null);
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: s && s.sampledAt ? Core.formatClock(s.sampledAt) : "—" }) }),
       state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
-    return { body: h("div", { class: "agp-pop-b" }, hero, activity, comp, turns, ctx, live), foot };
+    // 桌面端：Token 统计放在概览卡片之后（IDE 端返回 null，不渲染）
+    const tkStats = tokenStatsView(state.open);
+    // 桌面端：子智能体记录（最近在前，可展开看各自的步骤与用量）放在概览卡片之后
+    return { body: h("div", { class: "agp-pop-b" }, hero, subRecordsView(pane), tkStats, activity, comp, turns, ctx, live), foot };
   }
 
   // ============================================================
@@ -1449,13 +1673,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const list = fieldList(kind);
     const seg = (act, items, cur) => h("span", { class: "agp-segbtns", role: "group" },
       items.map(([id, text]) => h("button", { type: "button", "data-act": act, "data-id": id, "data-fkey": `${act}:${id}`, "aria-pressed": cur === id ? "true" : "false" }, text)));
+    const places = [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]];
     const look = h("div", { class: "agp-sec" },
       secH("tune", L("hostAppearance")),
       h("div", { class: "agp-opt" }, h("span", { text: L("style") }), seg("style", [["a", `A ${L("styleA")}`], ["b", `B ${L("styleB")}`], ["c", `C ${L("styleC")}`], ["d", `D ${L("styleD")}`]], c.style)),
       h("div", { class: "agp-opt" }, h("span", { text: L("unit") }), seg("unit", [["cn", "万/亿"], ["en", "K/M"]], c.unit)),
-      // 仅桌面客户端：标题栏最右侧 / 输入框最右侧 / 右侧固定
-      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placement") }),
-        seg("place", [["titlebar", L("placeTitlebar")], ["model", L("placeModel")], ["composer", L("placeComposer")], ["dock", L("placeDock")]], c.clientPlacement)) : null,
+      // 仅桌面客户端：会话概览与额度与用量各自选择位置（标题栏 / 模型旁 / 输入框 / 右侧固定），互不影响
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placeOverviewOpt") }), seg("placeT", places, c.clientTitlePlacement)) : null,
+      state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("placeUsageOpt") }), seg("placeU", places, c.clientUsagePlacement)) : null,
       // 仅桌面客户端：两个面板各自可设为悬浮（都悬浮时合并成一个）；开始运行时自动展开宿主右侧栏
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatTitle") }), seg("floatT", [["1", L("optOn")], ["0", L("optOff")]], c.clientTitleFloat ? "1" : "0")) : null,
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("floatUsage") }), seg("floatU", [["1", L("optOn")], ["0", L("optOff")]], c.clientUsageFloat ? "1" : "0")) : null,
@@ -1538,8 +1763,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (!pane) return;
     const o = state.open;
     if (o && o.pane === pane && !(o.kind === "title" && sessionUnavailable(pane))) return;
-    // 新对话（概览只有今日合计）与会话摘要不可用时，自动打开的是额度与用量；开始对话后由用户自行切换
-    openPop(sessionUnavailable(pane) || paneIsNew(pane) ? "usage" : "title", pane);
+    // 只有一个摘要位设为右侧固定时打开它；两个都固定时，新对话（概览只有今日合计）与会话摘要不可用时打开额度与用量，开始对话后由用户自行切换
+    const want = isDockKind("title") && isDockKind("usage") ? (sessionUnavailable(pane) || paneIsNew(pane) ? "usage" : "title") : isDockKind("usage") ? "usage" : "title";
+    if (want === "title" && sessionUnavailable(pane)) return;
+    openPop(want, pane);
   }
 
   /** @param {boolean} refocus @param {boolean} [byUser] 用户主动关闭（按钮 / Esc / 再次点击摘要）；页面变化导致的自动收起传 false */
@@ -1548,7 +1775,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     state.open = null;
     state.note = "";
     // 右侧固定模式下手动关闭后不再自动打开，直到用户再次点击摘要
-    if (isDock() && byUser) state.dockClosed = true;
+    if (o && isDockKind(o.kind) && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
     if (o) {
       renderPane(o.pane);
@@ -1563,9 +1790,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const d = s ? s.data : null;
     const t = state.today;
     const c = state.config;
-    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placement(),
-      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, o.mcpCalls ? [o.mcpCalls.sampledAt, o.mcpCalls.rows.length] : null, state.config.clientMcpDetail,
-      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage")]);
+    return JSON.stringify([o.kind, o.editing, o.period, o.pane.id, paneIsNew(o.pane), o.pane.running, c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placementOf("title"), placementOf("usage"),
+      state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, /* 指纹只用内容、不含采样时间：采样时间每次轮询都会变，放进来会让弹层每 10 秒整体重建，悬停提示与滚动位置会丢 */ o.mcpCalls ? o.mcpCalls.rows.map((x) => [x.index, x.errored === true, x.result ? x.result.length : -1, x.args ? x.args.length : 0]) : null, state.config.clientMcpDetail, o.breakdown ? [o.breakdown.total, o.breakdown.reqs, o.breakdown.hitRate, o.breakdown.compactions, o.breakdown.skillReads, o.breakdown.rulesTokens, o.breakdown.categories ? Object.values(o.breakdown.categories) : null, Array.isArray(o.breakdown.stepTypes) ? o.breakdown.stepTypes.map((x) => [x.type, x.count]) : null] : String(o.breakdown), /* 概览里「其中子智能体」卡片依赖各子会话的 Token */ (o.kids || []).map((k) => { const c = state.sessions.get(k); return c && c.data && c.data.totals ? c.data.totals.total : null; }),
+      d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage"),
+      /* 子智能体记录：行状态、各自用量、展开项的步骤 */ state.client ? railKidRows(o.pane.id).map((x) => { const c = state.sessions.get(x.id); return [x.id, subState(x), x.stepCount, c && c.data && c.data.totals ? c.data.totals.total : null]; }) : null,
+      o.subOpen || "", o.subOpen && state.rail.progress.get(o.subOpen) ? (() => { const sp = state.rail.progress.get(o.subOpen); return sp.data && Array.isArray(sp.data.rows) ? sp.data.rows.map((x) => [x.index, x.type, x.completedMs]) : String(sp.data); })() : null]);
   }
 
   function renderPop() {
@@ -1580,7 +1809,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
       const parts = o.editing ? editorBody(editKindOf(o)) : mergedOf(o) ? mergedBody(o.pane) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
-      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDock() ? " agp-docked" : ""}`;
+      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDockKind(o.kind) ? " agp-docked" : ""}`;
       el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
       // 编辑页没有底栏时 foot 为 null，replaceChildren 会把 null 当成文字插入，这里过滤掉
       el.replaceChildren(...[popHead(o.kind, o.pane), h("div", { class: "agp-pop-scroll" }, parts.body), parts.foot].filter(Boolean));
@@ -1619,14 +1848,14 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
     // 悬浮卡片与宿主 Overview 卡片同量级（约 320px），不使用普通面板的 400px
     // 编辑页的「位置」分段有四项，340px 会被裁切，编辑时仍用 400px
-    const width = Math.max(220, Math.min(isDock() || (floatOn(o.kind) && !o.editing) ? 340 : 400, box.width - 16, innerWidth - 16));
+    const width = Math.max(220, Math.min(isDockKind(o.kind) || (floatOn(o.kind) && !o.editing) ? 340 : 400, box.width - 16, innerWidth - 16));
     const left = Math.max(8, Math.min(box.right - 8 - width, innerWidth - 8 - width));
     popEl.style.width = `${width}px`;
     popEl.style.left = `${left}px`;
     const chip = chipOf(o);
     const chipTop = chip ? chip.getBoundingClientRect().top : -1;
     const atTop = chipTop >= 0 ? chipTop < innerHeight / 2 : o.kind === "title";
-    if (isDock()) {
+    if (isDockKind(o.kind)) {
       const top = pane.bar.getBoundingClientRect().bottom + 4;
       // 面板与输入框水平方向有重叠时止于输入框上方，不遮挡发送按钮
       let bottom = Math.min(box.bottom, innerHeight);
@@ -1699,10 +1928,15 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         if (state.client) { c.clientMcpDetail = id === "1"; saveConfig("clientMcpDetail"); }
         break;
       case "editKind": o.editKind = id === "usage" ? "usage" : "title"; break;
+      case "subOpen":
+        // 同一时间只展开一条；展开时取它自己的步骤与数值
+        o.subOpen = o.subOpen === id ? "" : id;
+        if (o.subOpen) { void loadSubProgress(id).then(renderAll); void loadSession(id).then(renderAll); }
+        break;
       case "lang": {
-        // 中 → 英 → 俄循环；钉住后配置轮询不再覆盖，面板与摘要位随即按新语言重绘
-        state.lang = LANG_ORDER[(Math.max(0, LANG_ORDER.indexOf(state.lang)) + 1) % LANG_ORDER.length];
-        state.langPinned = true;
+        // 中 → 英 → 俄循环，面板与摘要位随即按新语言重绘。
+        // 客户端：写入桌面设置 clientUiLang，重启后保留；IDE 聊天页：语言跟随插件设置，这里只钉住本页（仅存内存）
+        cycleLang();
         break;
       }
       case "activity":
@@ -1716,12 +1950,13 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         break;
       case "done": o.editing = false; break;
       case "reset": c[listKey] = Core.sanitizeFields(editKindOf(o), null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
-      case "place":
-        // 客户端切换显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
+      case "placeT": case "placeU":
+        // 客户端分别切换会话概览 / 额度与用量的显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
         if (state.client && Core.PLACEMENTS.includes(id)) {
-          c.clientPlacement = id;
+          const key = act === "placeT" ? "clientTitlePlacement" : "clientUsagePlacement";
+          c[key] = id;
           state.dockClosed = false;
-          saveConfig("clientPlacement");
+          saveConfig(key);
           for (const p of state.panes.values()) p.needFit = true;
           queueScan();
         }
@@ -1768,7 +2003,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function onDocPointerDown(e) {
     // 右侧固定面板不随点击外部收起
-    if (!state.open || !popEl || isDock()) return;
+    if (!state.open || !popEl || openIsDock()) return;
     const t = e.target;
     const chip = chipOf(state.open);
     if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)))) return;
@@ -1782,7 +2017,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const a = document.activeElement;
     const inside = a && ((popEl && popEl.contains(a)) || (chip && chip.contains(a)));
     // 右侧固定面板只在焦点位于面板内时响应 Esc（在输入框里按 Esc 停止生成不应收起面板）
-    if (isDock() && !inside) return;
+    if (openIsDock() && !inside) return;
     // 焦点在面板里时独占 Esc（避免宿主把 Esc 当成“停止生成”）；焦点在别处时只顺带收起面板
     if (inside) { e.preventDefault(); e.stopPropagation(); }
     closePop(Boolean(inside));
@@ -1844,35 +2079,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    * 每次扫描都确认位置，宿主重渲染把它们挤走时放回去。
    */
   function placeClientSlots(pane, toolbar) {
-    // 有悬浮项时两个摘要位分别落脚（见 placeFloatSlots）；否则沿用同一落脚处
-    if (floatOn("title") || floatOn("usage")) { placeFloatSlots(pane, toolbar); return; }
-    const t = pane.titleSlot;
-    const u = pane.usageSlot;
-    const home = clientHome(pane);
-    if (home === "left") {
-      // 模型旁：插在输入框左组里模型按钮所在节点之后（左组 flex-1，右侧有空位，不挤压模型按钮）
-      const anchor = modelAnchor(pane);
-      pane.usageHome = true;
-      if (anchor.nextElementSibling !== t || t.nextElementSibling !== u) {
-        anchor.after(t, u);
-        pane.needFit = true;
-      }
-      return;
-    }
-    if (home === "right") {
-      const right = pane.footerRight;
-      pane.usageHome = Boolean(right);
-      if (right && (right.firstElementChild !== t || t.nextElementSibling !== u)) {
-        right.prepend(t, u);
-        pane.needFit = true;
-      }
-      return;
-    }
-    pane.usageHome = Boolean(toolbar);
-    if (toolbar && (toolbar.previousElementSibling !== u || u.previousElementSibling !== t)) {
-      toolbar.before(t, u);
-      pane.needFit = true;
-    }
+    // 两个摘要位各自按自己设置的位置落脚（见 placeFloatSlots）；悬浮项恒落在标题栏
+    placeFloatSlots(pane, toolbar);
   }
 
   /**
@@ -1880,8 +2088,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
    * 同一落脚处内会话概览在前、额度与用量在后。每次扫描都确认位置，顺序已正确时不移动（避免反复触发 DOM 变更）。
    */
   function placeFloatSlots(pane, toolbar) {
-    const home = clientHome(pane);
-    const homeOf = (kind) => (floatOn(kind) ? "bar" : home);
+    const homeOf = (kind) => (floatOn(kind) ? "bar" : clientHome(pane, kind));
     const groups = { bar: [], left: [], right: [] };
     for (const [kind, slot] of [["title", pane.titleSlot], ["usage", pane.usageSlot]]) groups[homeOf(kind)].push(slot);
     // 标题栏：从靠近工具栏的一端往前排，保证 [会话概览][额度与用量][工具栏]
@@ -1961,6 +2168,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     ensureDock();
     renderRail();
     renderPop();
+    // 联网自检浮窗：只在语言或深浅色变化时重绘（数据轮询不重建，避免打断浮窗内的键盘焦点）
+    if (netEl && (netEl.getAttribute("data-lang") !== state.lang || netEl.classList.contains("agp-light") !== isLight())) renderNet();
   }
 
   /**
@@ -2015,6 +2224,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     const calls = meta && meta.hostMeta && meta.hostMeta.subagentCalls;
     r.calls.set(id, calls && calls.hostSource === "desktop" && calls.sessionId === id && Array.isArray(calls.rows) ? calls : null);
     if (r.calls.size > 16) r.calls.delete(r.calls.keys().next().value);
+    // 子智能体各自的 Token 与费用：逐个读它自己会话库里的数值（/v1/session，只读数值列，不读正文）；最多 8 个，单个失败不影响进度显示
+    await Promise.all(railKids(id).map((k) => loadSession(k).catch(() => {})));
   }
 
   /** 宿主侧栏里已渲染的子智能体名称（仅在宿主右侧栏展开时存在）；只取文本，最多 8 个 */
@@ -2035,6 +2246,25 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (x.status === "stopping") return "stopping";
     if (x.status === "stopped") return "stopped";
     return x.raw === 1 ? "done" : "unknown";
+  }
+
+  /** 当前会话的子智能体行（最多 8 个，最近在前）：优先宿主状态仓库（按创建时间倒序），其次适配器经数据桥给出的（原序）；元素含 id / status / raw / stepCount / createdMs */
+  function railKidRows(id) {
+    const r = state.rail;
+    const local = id && r.local && r.local.id === id ? r.local : null;
+    const calls = id ? r.calls.get(id) : null;
+    const rows = local ? local.rows.slice().sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0)) : calls ? calls.rows.slice() : [];
+    return rows.filter((x) => x && typeof x.id === "string" && x.id).slice(0, 8);
+  }
+  /** 当前会话的子智能体 id（顺序与侧卡显示一致） */
+  function railKids(id) { return railKidRows(id).map((x) => x.id); }
+
+  /** 子智能体自己的 Token 与折算费用（取自它自己会话库的数值，估算）；取不到返回 null，不用 0 充数 */
+  function subStats(id) {
+    const c = state.sessions.get(String(id));
+    const s = c && c.data;
+    if (!s || !s.found || !s.totals || !isNum(s.totals.total)) return null;
+    return [`${tok(s.totals.total)} Token`, isNum(s.cost) ? `≈${Core.formatUsd(s.cost)}` : ""].filter(Boolean).join(" · ");
   }
 
   /** 宿主状态仓库（带 trajectorySummaries，适配器读的就是它）：不依赖适配器和宿主右侧栏，找到后缓存，失效时重找；找不到时 30 秒内不重复遍历 React 树 */
@@ -2092,65 +2322,158 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     state.rail.local = calls ? { id: pane.id, rows: calls.rows, active: calls.active } : null;
   }
 
-  /** 侧卡内容：头部 + 滚动区（运行进度、子智能体）+ 底部说明；返回子节点数组 */
+  // ---- 步骤时间线（侧卡「运行进度」与会话概览「子智能体记录」共用）：只用步骤类型、序号、起止时间与子智能体元数据，不读步骤内容 ----
+
+  /** 时长显示：不足 1 分钟用「6.2 s」，否则 m:ss / h:mm:ss */
+  function fmtDur(ms) {
+    if (!isNum(ms) || ms < 0) return "—";
+    if (ms < 60000) return `${Core.formatSeconds(ms)} s`;
+    const sec = Math.floor(ms / 1000);
+    const hh = Math.floor(sec / 3600);
+    const mm = Math.floor((sec % 3600) / 60);
+    const ss = String(sec % 60).padStart(2, "0");
+    return hh ? `${hh}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+  }
+
+  /** 进度数据按序号升序；不是数组（未知）时返回 null */
+  const ascRows = (data) => (data && Array.isArray(data.rows) ? data.rows.slice().sort((a, b) => a.index - b.index) : null);
+
+  /** 当前一轮：最近一次「用户输入」（类型 14）之后的步骤；旧库没有类型列或窗口内没有用户输入时取全部 */
+  function currentRun(rows) {
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i].type === 14) return { input: rows[i], steps: rows.slice(i + 1) };
+    return { input: null, steps: rows };
+  }
+
+  /** 本轮用时：运行中为「开始至今」，空闲时为「开始至最后一步结束」；取不到返回 null */
+  function runElapsed(rows, live, now) {
+    if (!rows || !rows.length) return null;
+    const run = currentRun(rows);
+    const first = run.input || run.steps[0];
+    const t0 = first ? (isNum(first.createdMs) ? first.createdMs : first.startedMs) : null;
+    if (!isNum(t0)) return null;
+    if (live) return now - t0;
+    const ends = run.steps.map((x) => x.completedMs).filter(isNum);
+    return ends.length ? Math.max(...ends) - t0 : null;
+  }
+
+  /** 步骤状态：done 已结束 / run 进行中（库里标记进行中且该会话确在运行，避免中断后的旧行一直闪）/ wait 已记录 */
+  const stepState = (x, live) => (isNum(x.completedMs) ? "done" : x.running === true && live ? "run" : "wait");
+
+  /**
+   * 合并成时间线分组：相邻、同类型且都已结束的步骤合成一组（×N，耗时相加）；进行中的步骤单独一组。
+   * 耗时：步骤自身的起止时间；模型响应等步骤只在完成时落盘（起止相同），此时取「上一步结束 → 本步完成」的墙钟间隔，仍只用真实时间戳。
+   * 派生说明只用时间戳与状态：某步的时间窗里创建了子智能体 → 「委派 N 个子智能体」；进行中的步骤期间仍有子智能体在运行 → 「N 个子智能体运行中」。
+   */
+  function stepGroups(steps, live, kids, now) {
+    const out = [];
+    let prevEnd = null;
+    for (const x of steps) {
+      const st = stepState(x, live);
+      const own = isNum(x.startedMs) ? (st === "done" ? x.completedMs - x.startedMs : st === "run" ? now - x.startedMs : null) : null;
+      const gapFrom = (end) => (isNum(prevEnd) && isNum(end) && end >= prevEnd ? end - prevEnd : null);
+      const ms = isNum(own) && own > 0 ? own : st === "done" ? (gapFrom(x.completedMs) ?? own) : st === "run" ? (own ?? gapFrom(now)) : own;
+      if (isNum(x.completedMs)) prevEnd = x.completedMs;
+      const t0 = isNum(x.startedMs) ? x.startedMs : x.createdMs;
+      const t1 = st === "done" ? x.completedMs : now;
+      const made = isNum(t0) && isNum(t1) ? kids.filter((k) => isNum(k.createdMs) && k.createdMs >= t0 - 1000 && k.createdMs <= t1 + 1000).length : 0;
+      const prev = out[out.length - 1];
+      if (prev && prev.st === "done" && st === "done" && prev.type === x.type && !prev.made && !made) {
+        prev.n += 1;
+        prev.ms = isNum(prev.ms) && isNum(ms) ? prev.ms + ms : isNum(prev.ms) ? prev.ms : ms;
+        continue;
+      }
+      out.push({ type: x.type, index: x.index, st, ms, n: 1, made });
+    }
+    const running = kids.filter((k) => subState(k) === "run").length;
+    for (const g of out) g.desc = g.made ? L("railDelegated", { n: g.made }) : g.st === "run" && running ? L("railKidsRunning", { n: running }) : "";
+    return out;
+  }
+
+  /** 时间线：只显示最近 max 组，更早的折叠成一行说明；状态同时用圆点颜色与读屏文字表达 */
+  function timeline(groups, max) {
+    const shown = groups.slice(-max);
+    const more = groups.length - shown.length;
+    const stText = { done: L("railStepDone"), run: L("running"), wait: L("railStepWait") };
+    return h("ol", { class: "agp-tl" },
+      more > 0 ? h("li", { class: "agp-tl-more", text: L("railEarlier", { n: more }) }) : null,
+      shown.map((g) => {
+        const name = (Number.isInteger(g.type) ? Core.stepTypeLabel(state.lang, g.type) : L("railStepN", { n: g.index })) + (g.n > 1 ? ` ×${g.n}` : "");
+        return h("li", { "data-st": g.st },
+          h("b", { text: name, title: name }),
+          h("span", { text: g.desc, title: g.desc || null }),
+          h("u", { text: isNum(g.ms) && g.ms >= 0 ? fmtDur(g.ms) : g.st === "run" ? L("running") : "—" }),
+          h("span", { class: "agp-sr", text: ` · ${stText[g.st]}` }));
+      }));
+  }
+
+  const SUB_TAG = { run: "running", done: "railStepDone", stopped: "subStopped", stopping: "subStopping" };
+
+  /** 子智能体自己会话库里的数值（Token、费用、模型）；取不到返回 null */
+  function subData(id) {
+    const c = state.sessions.get(String(id));
+    return c && c.data && c.data.found ? c.data : null;
+  }
+
+  /** 侧卡里的子智能体卡片：整张卡是按钮，点开会话概览并展开该条记录。运行中的总步数未知，显示「已执行 N 步」与不确定进度条 */
+  function subCard(x) {
+    const st = subState(x);
+    const sd = subData(x.id);
+    const parts = [];
+    if (Number.isFinite(x.stepCount)) parts.push(L(st === "run" ? "subExecSteps" : "railSteps", { n: x.stepCount }));
+    if (sd && sd.totals && isNum(sd.totals.total)) parts.push(`${tok(sd.totals.total)} Token`);
+    if (sd && isNum(sd.cost)) parts.push(`≈${Core.formatUsd(sd.cost)}`);
+    const tag = L(SUB_TAG[st] || "unknown");
+    const short = String(x.id).slice(0, 8);
+    return h("button", { type: "button", class: "agp-subc", "data-act": "railSub", "data-id": x.id, "data-st": st, "aria-label": `${short} · ${tag}${parts.length ? ` · ${parts.join(" · ")}` : ""} · ${L("openOverview")}` },
+      h("span", { class: "agp-subc-h" },
+        h("i", { class: "agp-subc-dot", "data-st": st, "aria-hidden": "true" }),
+        h("b", { text: short }),
+        h("span", { class: "agp-tag", "data-st": st, text: tag })),
+      h("span", { class: `agp-subc-bar${st === "run" ? " agp-indet" : ""}`, "aria-hidden": "true" }, h("i", null)),
+      parts.length ? h("span", { class: "agp-subc-s", text: parts.join(" · ") }) : null);
+  }
+
+  /** 侧卡内容：头部（本轮状态与用时）+ 滚动区（运行进度时间线、子智能体卡片、打开会话概览）+ 底部说明；返回子节点数组 */
   function railBody(pane, live) {
     const r = state.rail;
     const id = pane.id;
     const p = id ? r.progress.get(id) : null;
-    const data = p ? p.data : undefined;
+    const rows = p ? ascRows(p.data) : null;
     const now = Date.now();
     const note = (text) => h("p", { class: "agp-note", text });
+    const kids = railKidRows(id);
 
-    // 运行进度：数据来自会话库里的步骤元数据；取不到显示未知，不用 0 充数
+    // 运行进度：本轮（最近一次用户输入之后）的步骤；取不到显示未知，不用 0 充数，也不编造未发生的步骤
     let progress;
-    if (!id || (p && data && Array.isArray(data.rows) && data.rows.length === 0)) progress = note(L("railNone"));
-    else if (!p) progress = note(L("loading"));
-    else if (!data || !Array.isArray(data.rows)) progress = note(L("railUnknown"));
+    let progAux = "";
+    if (!id) progress = note(L("railNone"));
+    else if (!p) progress = note(state.bridgeDown ? bridgeDownText() : L("loading")); // 数据桥不可用（含多个桌面服务无法归属）时 loadRail 不取数，显示具体原因而不是一直「加载中」
+    else if (!rows) progress = note(L("railUnknown"));
     else {
-      const rows = data.rows.slice().sort((a, b) => b.index - a.index);
-      const closedOf = (s) => Number.isFinite(s.completedMs);
-      const done = rows.filter(closedOf).length;
-      const items = rows.slice(0, 8).map((s) => {
-        const closed = closedOf(s);
-        // 库里残留的「进行中」标记只在窗格真的在生成时才算数，避免中断后的旧行一直闪
-        const running = !closed && s.running === true && pane.running === true;
-        const ms = Number.isFinite(s.startedMs) ? (closed ? s.completedMs - s.startedMs : running ? now - s.startedMs : null) : null;
-        return h("li", { class: "agp-step", "data-st": closed ? "done" : running ? "run" : "wait" },
-          h("i", { class: "agp-stdot" }),
-          h("span", { class: "agp-nm", text: L("railStepN", { n: s.index }) }),
-          h("span", { class: "agp-vl", text: ms !== null && ms >= 0 ? `${Core.formatSeconds(ms)} s` : L(closed ? "railStepDone" : running ? "running" : "railStepWait") }));
-      });
-      progress = [
-        h("div", { class: "agp-qbar", role: "img", "aria-label": L("railCount", { done, total: rows.length }) }, h("i", { style: { width: `${Math.round((done / rows.length) * 100)}%` } })),
-        note(L("railCount", { done, total: rows.length })),
-        h("ul", { class: "agp-st" }, items),
-      ];
+      const run = currentRun(rows);
+      if (!run.steps.length) progress = note(L(run.input && pane.running ? "railWaitFirst" : "railNone"));
+      else {
+        const done = run.steps.filter((x) => isNum(x.completedMs)).length;
+        const total = run.steps.length;
+        progAux = L("railStepsOf", { done, total });
+        progress = [
+          h("div", { class: "agp-qbar", role: "img", "aria-label": L("railCount", { done, total }) }, h("i", { style: { width: `${Math.round((done / total) * 100)}%` } })),
+          timeline(stepGroups(run.steps, pane.running === true, kids, now), 6),
+        ];
+      }
     }
 
-    // 子智能体：优先读宿主状态仓库（不依赖适配器与宿主侧栏）；其次适配器经数据桥给出的数据；再次宿主侧栏里已渲染的名称（状态未知）；都没有则显示未知
-    const local = id && r.local && r.local.id === id ? r.local : null;
-    const calls = id ? r.calls.get(id) : null;
+    // 子智能体：宿主状态仓库 / 适配器的数据 → 卡片；都没有时退回宿主侧栏里已渲染的名称（状态未知）；再没有显示未知
     let subs;
-    if (local) {
-      const rowsSorted = local.rows.slice().sort((a, b) => (b.createdMs || 0) - (a.createdMs || 0)).slice(0, 8);
-      subs = rowsSorted.length ? h("ul", { class: "agp-st" }, rowsSorted.map((x) => {
-        const st = subState(x);
-        const stText = st === "run" ? L("running") : st === "done" ? L("railStepDone") : st === "stopped" ? L("subStopped") : st === "stopping" ? L("subStopping") : L("unknown");
-        const steps = Number.isFinite(x.stepCount) ? ` · ${L("railSteps", { n: x.stepCount })}` : "";
-        return h("li", { class: "agp-step", "data-st": st === "run" ? "run" : st === "done" ? "done" : "wait" },
-          h("i", { class: "agp-stdot" }),
-          h("span", { class: "agp-nm", text: String(x.id).slice(0, 8) }),
-          h("span", { class: "agp-vl", text: stText + steps }));
-      })) : note(L("railNoSubs"));
-    } else if (calls) {
-      subs = calls.rows.length ? h("ul", { class: "agp-st" }, calls.rows.slice(0, 8).map((x) => {
-        const stText = x.status === "running" ? L("running") : x.status === "stopped" ? L("subStopped") : x.status === "stopping" ? L("subStopping") : L("unknown");
-        const steps = Number.isFinite(x.stepCount) ? ` · ${L("railSteps", { n: x.stepCount })}` : "";
-        return h("li", { class: "agp-step", "data-st": x.status === "running" ? "run" : "wait" },
-          h("i", { class: "agp-stdot" }),
-          h("span", { class: "agp-nm", text: String(x.id).slice(0, 8) }),
-          h("span", { class: "agp-vl", text: stText + steps }));
-      })) : note(L("railNoSubs"));
+    let subAux = "";
+    const haveRows = Boolean(id && ((r.local && r.local.id === id) || r.calls.get(id)));
+    if (haveRows) {
+      if (kids.length) {
+        const cnt = { run: 0, done: 0, stop: 0 };
+        for (const x of kids) { const st = subState(x); if (st === "run") cnt.run++; else if (st === "done") cnt.done++; else if (st === "stopped" || st === "stopping") cnt.stop++; }
+        subAux = [cnt.run ? L("railKRun", { n: cnt.run }) : "", cnt.done ? L("railKDone", { n: cnt.done }) : "", cnt.stop ? L("railKStop", { n: cnt.stop }) : ""].filter(Boolean).join(" · ");
+        subs = h("div", { class: "agp-subc-list" }, kids.map(subCard));
+      } else subs = note(L("railNoSubs"));
     } else {
       const names = domSubagents();
       subs = names.length
@@ -2158,15 +2481,67 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
         : note(L("railSubUnknown"));
     }
 
+    const el = runElapsed(rows, live, now);
+    const sub = live
+      ? [h("span", { class: "agp-run", "aria-hidden": "true" }), L("running"), el !== null ? ` · ${L("railElapsed", { t: fmtDur(el) })}` : ""]
+      : [L("idle"), el !== null ? ` · ${L("railLastRun", { t: fmtDur(el) })}` : ""];
     const head = h("header", { class: "agp-pop-h" },
       h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon("side", 16)),
-      h("div", { class: "agp-pop-t" }, h("b", { text: L("railTitle") }), h("span", { class: "agp-pop-sub" }, live ? [h("span", { class: "agp-run", "aria-hidden": "true" }), L("running")] : L("idle"))),
+      h("div", { class: "agp-pop-t" }, h("b", { text: L("railTitle") }), h("span", { class: "agp-pop-sub" }, sub)),
       h("button", { type: "button", class: "agp-ib", "data-act": "railClose", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
+    // 打开会话概览：新对话没有会话库，不提供
+    const openBtn = id && !paneIsNew(pane) ? h("button", { type: "button", class: "agp-btn agp-rail-open", "data-act": "railOverview" }, h("span", { text: L("openOverview") }), icon("chevDown", 14, "agp-rot-r")) : null;
     const body = h("div", { class: "agp-pop-b" },
-      r.show.p ? h("section", { class: "agp-sec" }, secH("history", L("railProgress")), progress) : null,
-      r.show.s ? h("section", { class: "agp-sec" }, secH("stacks", L("railSubagents")), subs) : null);
-    const foot = h("footer", { class: "agp-pop-f" }, h("span", { text: L("railHint") }));
+      r.show.p ? h("section", { class: "agp-sec" }, secH("history", L("railProgress"), progAux), progress) : null,
+      r.show.s ? h("section", { class: "agp-sec" }, secH("stacks", L("railSubagents"), subAux), subs) : null,
+      openBtn);
+    const foot = h("footer", { class: "agp-pop-f" }, h("span", { class: "agp-manual", text: L("railHint") }));
     return [head, h("div", { class: "agp-pop-scroll" }, body), foot];
+  }
+
+  /** 子智能体自己的运行步骤（/v1/progress，只读元数据）；会话概览展开某条记录时取，运行中随侧卡轮询刷新 */
+  async function loadSubProgress(id) {
+    if (!state.client || !id || state.bridges.length !== 1) return;
+    const prog = await bridgeFetch(`/v1/progress?id=${encodeURIComponent(id)}`, undefined, true);
+    if (state.destroyed) return;
+    const r = state.rail;
+    r.progress.set(id, { data: prog && "progress" in prog ? prog.progress : undefined, at: Date.now() });
+    if (r.progress.size > 16) r.progress.delete(r.progress.keys().next().value);
+  }
+
+  /** 会话概览「子智能体记录」（仅桌面客户端）：最近在前，每条可展开看它自己的步骤时间线与模型用量 */
+  function subRecordsView(pane) {
+    if (!state.client || !pane.id) return null;
+    const o = state.open;
+    let rows = railKidRows(pane.id);
+    // 宿主状态仓库与适配器都没有时，退回 Token 统计取到的直系子调用（状态未知）
+    if (!rows.length && o && Array.isArray(o.kids)) rows = o.kids.map((k) => ({ id: k }));
+    if (!rows.length) return null;
+    const note = (text) => h("p", { class: "agp-note", text });
+    const now = Date.now();
+    return h("div", { class: "agp-sec" }, secH("stacks", L("subRecords"), L("subRecordsAux", { n: rows.length })),
+      h("div", { class: "agp-subr-list" }, rows.map((x) => {
+        const st = subState(x);
+        const open = Boolean(o && o.subOpen === x.id);
+        const sd = subData(x.id);
+        const val = [sd && sd.totals && isNum(sd.totals.total) ? tok(sd.totals.total) : "", sd && isNum(sd.cost) ? Core.formatUsd(sd.cost) : ""].filter(Boolean).join(" · ") || "—";
+        const headBtn = h("button", { type: "button", class: "agp-subr-h", "data-act": "subOpen", "data-id": x.id, "data-fkey": `sub:${x.id}`, "aria-expanded": String(open) },
+          h("i", { class: "agp-subc-dot", "data-st": st, "aria-hidden": "true" }),
+          h("b", { text: String(x.id).slice(0, 8) }),
+          h("span", { class: "agp-grow" }),
+          h("span", { class: "agp-tag", "data-st": st, text: L(SUB_TAG[st] || "unknown") }),
+          h("span", { class: "agp-subr-v", text: val }),
+          icon(open ? "chevUp" : "chevDown", 14));
+        let body = null;
+        if (open) {
+          const p = state.rail.progress.get(x.id);
+          const rs = p ? ascRows(p.data) : null;
+          const tl = !p ? note(L("loading")) : !rs ? note(L("railUnknown")) : !rs.length ? note(L("railNone")) : timeline(stepGroups(rs, st === "run", [], now), 12);
+          const model = sd && sd.totals ? L("subModelLine", { model: sd.model || "—", i: tok(sd.totals.input), c: tok(sd.totals.cache), o: tok(sd.totals.output) }) : "";
+          body = h("div", { class: "agp-subr-b" }, tl, model ? h("p", { class: "agp-note agp-mono", text: model }) : null);
+        }
+        return h("div", { class: "agp-subr", "data-open": open ? "1" : "0" }, headBtn, body);
+      })));
   }
 
   /** 标题栏「Open IDE」旁的两个图标（进度、子智能体）：各自开关侧卡里对应的区块；有进行中的工作时图标右上角亮点 */
@@ -2208,7 +2583,29 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 
   function onRailClick(e) {
     const btn = e.target instanceof Element ? e.target.closest("[data-act]") : null;
-    if (!btn || btn.getAttribute("data-act") !== "railClose") return;
+    if (!btn || !railEl || !railEl.contains(btn)) return;
+    const act = btn.getAttribute("data-act");
+    if (act === "railOverview" || act === "railSub") {
+      const pane = railPane();
+      if (!pane || !pane.id || paneIsNew(pane)) return;
+      const o = state.open;
+      if (!(o && o.kind === "title" && o.pane === pane)) openPop("title", pane);
+      const sub = act === "railSub" ? btn.getAttribute("data-id") || "" : "";
+      if (sub && state.open) {
+        state.open.subOpen = sub;
+        void loadSubProgress(sub).then(renderAll);
+        void loadSession(sub).then(renderAll);
+      }
+      renderAll();
+      // 焦点移进概览：键盘用户可直接操作，Esc 收起后回到原处
+      if (popEl) {
+        popEl.focus({ preventScroll: true });
+        const row = sub ? popEl.querySelector(`[data-fkey="sub:${CSS_ESCAPE(sub)}"]`) : null;
+        if (row) { row.scrollIntoView({ block: "nearest" }); row.focus({ preventScroll: true }); }
+      }
+      return;
+    }
+    if (act !== "railClose") return;
     state.rail.open = false;
     for (const p of state.panes.values()) p.needFit = true;
     renderAll();
@@ -2276,7 +2673,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const c = id ? r.calls.get(id) : null;
       const lc = id && r.local && r.local.id === id ? r.local : null;
       const names = c || lc ? [] : domSubagents();
-      const key = JSON.stringify([id, live, state.lang, isLight(), r.show.p, r.show.s, p ? [p.at, p.data === undefined ? -1 : p.data && Array.isArray(p.data.rows) ? p.data.rows.length : -2] : null, c ? c.rows.map((x) => [x.id, x.status, x.stepCount]) : null, lc ? [lc.active, lc.rows.map((x) => [x.id, x.status, x.raw, x.stepCount])] : null, names, live ? Math.floor(Date.now() / 1000) : 0]);
+      const key = JSON.stringify([id, live, state.lang, isLight(), r.show.p, r.show.s, p ? [p.at, p.data === undefined ? -1 : p.data && Array.isArray(p.data.rows) ? p.data.rows.length : -2] : null, p && p.data && Array.isArray(p.data.rows) ? p.data.rows.map((x) => [x.index, x.type, x.completedMs]) : null, c ? c.rows.map((x) => [x.id, x.status, x.stepCount]) : null, lc ? [lc.active, lc.rows.map((x) => [x.id, x.status, x.raw, x.stepCount])] : null, /* 子智能体自己的 Token 数值取回后，侧卡也要跟着重建 */ railKids(id).map((k) => { const s = state.sessions.get(k); return s ? s.at : 0; }), paneIsNew(pane), names, live ? Math.floor(Date.now() / 1000) : 0]);
       if (railEl.dataset.key !== key) {
         const scroller = railEl.querySelector(".agp-pop-scroll");
         const keep = scroller ? scroller.scrollTop : 0;
@@ -2289,10 +2686,143 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     positionRail(pane);
   }
 
+
+  // ============================================================
+  // 客户端左侧栏「Agy-Proxy」菜单（仅桌面客户端）：插在宿主「自定义」之后（项目列表之上），
+  // 子项「代理设置 / 会话监控」各对应桌面插件的一个 MCP App global 视图，点击经宿主路由 /view/<viewId> 在客户端内部全页打开。
+  // 外观直接复用宿主「自定义」菜单项的类名，宿主换肤 / 深浅色切换时自动一致；宿主重渲染侧栏后由扫描循环放回原位。
+  // ============================================================
+
+  // 服务名 NAV_SERVER 定义在样式之前（与隐藏宿主重复入口的样式共用）
+  const NAV_VIEWS = [
+    { key: "proxy", tool: "open_agy_proxy", label: "navProxy", icon: "tune" },
+    { key: "monitor", tool: "open_session_monitor", label: "navMonitor", icon: "dashboard" },
+  ];
+  /** 宿主 MCP App 视图 ID 的格式（宿主源码 q3）：mcp-app/<服务名>/<工具名>，各段 encodeURIComponent */
+  const navViewId = (tool) => `mcp-app/${encodeURIComponent(NAV_SERVER)}/${encodeURIComponent(tool)}`;
+  let navEl = null;
+  /** 子菜单是否展开（只存内存；默认展开，便于第一次就看到两个入口） */
+  let navExpanded = true;
+  let hostRouter = null;
+  let hostRouterMissAt = 0;
+
+  /** 宿主路由（TanStack Router）实例：从 React 树里找带 navigate 与 /view/$viewId 路由的 router 属性；找不到时 30 秒内不重复遍历 */
+  function findHostRouter() {
+    if (hostRouter) return hostRouter;
+    if (Date.now() - hostRouterMissAt < 30000) return null;
+    const rootEl = document.getElementById("root") || document.body.firstElementChild;
+    const ck = rootEl ? Object.keys(rootEl).find((k) => k.startsWith("__reactContainer$")) : null;
+    const start = ck ? rootEl[ck] : null;
+    if (start) {
+      const stack = [start.stateNode && start.stateNode.current ? start.stateNode.current : start];
+      const seen = new Set();
+      let n = 0;
+      while (stack.length && n < 200000) {
+        const x = stack.pop();
+        n++;
+        if (!x || seen.has(x)) continue;
+        seen.add(x);
+        const r = x.memoizedProps && x.memoizedProps.router;
+        if (r && typeof r.navigate === "function" && r.routesById && Object.keys(r.routesById).some((k) => k.endsWith("/view/$viewId"))) { hostRouter = r; return r; }
+        if (x.child) stack.push(x.child);
+        if (x.sibling) stack.push(x.sibling);
+      }
+    }
+    hostRouterMissAt = Date.now();
+    return null;
+  }
+
+  /** 在客户端内部打开插件视图：优先走宿主路由（单页内切换，不重载）；路由不可用时退回整页跳转到同一路径 */
+  function openNavView(tool) {
+    const viewId = navViewId(tool);
+    const r = findHostRouter();
+    if (r) {
+      try { r.navigate({ to: "/view/$viewId", params: { viewId } }); return; } catch { hostRouter = null; }
+    }
+    location.assign(`/view/${encodeURIComponent(viewId)}`);
+  }
+
+  /** 当前路由对应的子项（未打开本插件视图时为空） */
+  function navActiveKey() {
+    let p = "";
+    try { p = decodeURIComponent(location.pathname); } catch { p = location.pathname; }
+    const hit = NAV_VIEWS.find((v) => p.endsWith(`/view/${decodeURIComponent(navViewId(v.tool))}`));
+    return hit ? hit.key : "";
+  }
+
+  /** 按宿主「自定义」项构建菜单：克隆其类名，保证尺寸、圆角、悬停与深浅色和宿主一致 */
+  function buildNav(hostItem) {
+    const cls = hostItem.className;
+    const item = (attrs, ic, text, extra) => h("a", { ...attrs, class: cls, title: "" },
+      h("span", { class: "shrink-0 flex items-center" }, icon(ic, 16)),
+      h("span", { class: "truncate", text }),
+      extra || null);
+    const head = item({ href: `/view/${encodeURIComponent(navViewId(NAV_VIEWS[0].tool))}`, "data-agp-nav": "head", "aria-expanded": String(navExpanded), "aria-label": `Agy-Proxy · ${L("navToggle")}` },
+      "shield", "Agy-Proxy", h("span", { class: "agp-nav-chev", "aria-hidden": "true" }, icon("chevDown", 16)));
+    const kids = h("div", { class: "agp-nav-kids", role: "group", "aria-label": "Agy-Proxy", hidden: !navExpanded },
+      NAV_VIEWS.map((v) => item({ href: `/view/${encodeURIComponent(navViewId(v.tool))}`, "data-agp-nav": v.key, "data-agp-label": v.label }, v.icon, L(v.label))));
+    const root = h("div", { class: "agp-nav", "data-agp": "nav", translate: "no", "data-lang": state.lang }, head, kids);
+    root.addEventListener("click", (e) => {
+      const a = e.target && e.target.closest ? e.target.closest("a[data-agp-nav]") : null;
+      if (!a || !root.contains(a)) return;
+      // 保留中键 / Ctrl 点击等浏览器默认行为以外，一律在宿主内部切换
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      const key = a.getAttribute("data-agp-nav");
+      if (key === "head") {
+        // 收起时：展开并打开「代理设置」；展开时：只收起（不跳转）
+        navExpanded = !navExpanded;
+        if (navExpanded) openNavView(NAV_VIEWS[0].tool);
+      } else {
+        const v = NAV_VIEWS.find((x) => x.key === key);
+        if (v) openNavView(v.tool);
+      }
+      updateNav();
+    });
+    return root;
+  }
+
+  /** 同步展开状态、当前项高亮与文案语言（只在有变化时写 DOM，避免触发宿主重复渲染） */
+  function updateNav() {
+    if (!navEl) return;
+    const head = navEl.querySelector('[data-agp-nav="head"]');
+    const kids = navEl.querySelector(".agp-nav-kids");
+    if (head && head.getAttribute("aria-expanded") !== String(navExpanded)) head.setAttribute("aria-expanded", String(navExpanded));
+    if (kids && kids.hidden === navExpanded) kids.hidden = !navExpanded;
+    const active = navActiveKey();
+    for (const a of navEl.querySelectorAll("a[data-agp-nav]")) {
+      const key = a.getAttribute("data-agp-nav");
+      // 子项高亮当前视图；收起时由父项代为高亮
+      const on = key === "head" ? Boolean(active) && !navExpanded : key === active;
+      if (on !== a.hasAttribute("aria-current")) { if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+    }
+    if (navEl.getAttribute("data-lang") !== state.lang) {
+      navEl.setAttribute("data-lang", state.lang);
+      for (const a of navEl.querySelectorAll("a[data-agp-label]")) {
+        const t = a.querySelector(".truncate");
+        if (t) t.textContent = L(a.getAttribute("data-agp-label"));
+      }
+      if (head) head.setAttribute("aria-label", `Agy-Proxy · ${L("navToggle")}`);
+    }
+  }
+
+  /** 把菜单放到宿主「自定义」项之后；宿主侧栏重渲染挤掉后放回去 */
+  function placeNav() {
+    if (!state.client || state.destroyed) return;
+    const hostItem = document.querySelector('a[href="/customizations"]');
+    if (!hostItem || !hostItem.parentElement) return;
+    if (!navEl) navEl = buildNav(hostItem);
+    if (hostItem.nextElementSibling !== navEl) hostItem.after(navEl);
+    updateNav();
+  }
+
   function scan() {
     scanQueued = false;
     if (state.destroyed || !document.body) return;
     ensureStyle();
+    // 客户端：左侧栏「Agy-Proxy」菜单（宿主重渲染侧栏后放回原位、同步当前项高亮）
+    // 菜单出错（宿主侧栏结构变化等）只影响菜单本身，不能打断摘要扫描
+    if (state.client) { try { placeNav(); } catch { /* 忽略 */ } }
     const bars = Array.from(document.querySelectorAll('[class*="@container/titlebar"]'));
     const single = bars.length === 1;
     for (const pane of Array.from(state.panes.values())) {
@@ -2305,7 +2835,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       if (id !== pane.id) {
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
-        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; void loadActivity(); }
+        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; void loadActivity(); }
         pane.needFit = true;
         if (id) {
           loadSession(id).then(renderAll);
@@ -2329,6 +2859,368 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     renderAll();
   }
 
+
+  // ============================================================
+  // 联网自检浮窗（IDE 聊天页与客户端共用）：数据桥按「DLL 加载 → 配置文件 → 代理端口 → 代理协议」诊断宿主的代理链路，
+  // 连续两次异常才在页面右下角弹出（避免偶发抖动打扰）；提供自动修复（宿主生成方案 → 写回 config.json → 询问是否重启）
+  // 与手动修复步骤。同一宿主的多个页面经 localStorage 共享「稍后」与「已在别处弹出」，不会重复弹。
+  // ============================================================
+
+  const NET_FIRST_MS = 12000; // 页面加载后首查延迟（避开宿主启动高峰）
+  const NET_POLL_MS = 180000; // 正常时 3 分钟查一次（宿主侧另有 60 秒缓存）
+  const NET_CONFIRM_MS = 20000; // 首次异常后隔 20 秒强制复查，两次都异常才弹出
+  const NET_SNOOZE_MS = 3600000; // 「稍后」：1 小时内不再弹出
+  const NET_SHOWN_GAP_MS = 600000; // 其它页面刚弹过（10 分钟内）时本页不再弹
+  const NET_LS = "agp.net.v1";
+  const NET_DOT = { ok: "check", fail: "close", warn: "warning", run: "cached", skip: "dash", wait: "dash" };
+  const net = {
+    /** 最近一次健康结果（来自 /v1/net-health 或修复方案） */
+    health: null,
+    /** 连续异常次数；下一次检查是否强制刷新 */
+    streak: 0, fresh: false,
+    nextAt: Date.now() + NET_FIRST_MS,
+    checking: false, busy: false,
+    /** diag 诊断 / fixing 修复中 / done 修复完成 / nofix 无自动方案 / error 修复失败 / restarting 重启中 */
+    phase: "diag",
+    /** @type {{ k: string, s: string, detail?: string }[]} 修复步骤 */
+    fix: [],
+    plan: null, result: null, manual: false, copied: "", error: "",
+  };
+  let netEl = null;
+
+  /** 联网自检专用请求：固定发给当前数据桥（修复方案只在生成它的那个桥上有效），超时按操作放宽 */
+  async function netFetch(path, body, timeoutMs) {
+    const b = state.bridges[state.bridgeIdx] || state.bridges[0];
+    if (!b) return null;
+    try {
+      const res = await fetch(`http://127.0.0.1:${b.port}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: body === undefined ? { "x-agp-token": b.token } : { "x-agp-token": b.token, "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: "no-store",
+        credentials: "omit",
+        signal: AbortSignal.timeout(timeoutMs || 20000),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return state.destroyed ? null : json;
+    } catch { return null; }
+  }
+
+  /** 跨页面共享的提示状态（同源页面共用）：until=稍后到期时间，shownAt=最近一次有页面弹出的时间 */
+  function netShared(patch) {
+    try {
+      const cur = JSON.parse(localStorage.getItem(NET_LS) || "{}") || {};
+      if (!patch) return cur;
+      const next = { ...cur, ...patch };
+      localStorage.setItem(NET_LS, JSON.stringify(next));
+      return next;
+    } catch { return {}; }
+  }
+  function netBlocked() {
+    const s = netShared();
+    const now = Date.now();
+    return (Number(s.until) || 0) > now || now - (Number(s.shownAt) || 0) < NET_SHOWN_GAP_MS;
+  }
+
+  /** 周期检查（由 tick 调用，页面可见时才会走到这里）；旧版数据桥没有该接口时静默 */
+  async function checkNet(force) {
+    if (net.checking || net.busy || !state.bridges.length) return;
+    net.checking = true;
+    net.nextAt = Date.now() + NET_POLL_MS;
+    const fresh = force || net.fresh;
+    net.fresh = false;
+    if (netEl) renderNet();
+    const json = await netFetch(`/v1/net-health?lang=${encodeURIComponent(state.lang)}${fresh ? "&fresh=1" : ""}`, undefined, 25000);
+    net.checking = false;
+    if (state.destroyed) return;
+    const hh = json && json.health;
+    if (!hh || !Array.isArray(hh.steps)) { if (netEl) renderNet(); return; }
+    net.health = hh;
+    if (hh.ok) {
+      net.streak = 0;
+    } else {
+      net.streak += 1;
+      // 第一次异常：20 秒后强制复查（宿主缓存不算数）
+      if (net.streak < 2 && !force) { net.fresh = true; net.nextAt = Date.now() + NET_CONFIRM_MS; }
+      else if (!netEl && !netBlocked()) openNet();
+    }
+    if (netEl) {
+      // 本页浮窗还开着：刷新「已在别处弹出」时间，其它页面不再重复弹
+      netShared({ shownAt: Date.now() });
+      renderNet();
+    }
+  }
+
+  function openNet() {
+    net.phase = "diag";
+    net.fix = [];
+    net.plan = null;
+    net.result = null;
+    net.manual = false;
+    net.error = "";
+    netShared({ shownAt: Date.now() });
+    // translate=no：客户端界面翻译引擎跳过本浮窗；自动弹出时不抢焦点（用户可能正在输入）
+    netEl = h("div", { role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no" });
+    netEl.addEventListener("click", onNetClick);
+    netEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeNet(true); return; }
+      // 浮窗里的按键不交给宿主的全局快捷键
+      e.stopPropagation();
+    });
+    document.body.appendChild(netEl);
+    renderNet();
+  }
+
+  /** 关闭浮窗；snooze=true 时 1 小时内同一宿主的页面都不再弹 */
+  function closeNet(snooze) {
+    if (snooze) netShared({ until: Date.now() + NET_SNOOZE_MS });
+    if (netEl) netEl.remove();
+    netEl = null;
+  }
+
+  const netApp = () => L(net.health && net.health.target === "ide" ? "netAppIde" : "netAppClient");
+  const netType = (t) => (t === "http" ? "HTTP" : t === "socks5" ? "SOCKS5" : String(t || ""));
+
+  function netRow(label, status, detail, message) {
+    return h("li", { class: "agp-net-step", "data-s": status },
+      h("span", { class: "agp-net-dot", "aria-hidden": "true" }, icon(NET_DOT[status] || "dash", 12)),
+      h("div", { class: "agp-net-txt" },
+        h("b", null, label, h("span", { class: "agp-net-sr", text: ` · ${L(`netS_${status === "wait" ? "skip" : status}`)}` })),
+        detail ? h("span", { text: detail }) : null,
+        message && message !== detail ? h("small", { text: message }) : null));
+  }
+
+  /** 诊断步骤的说明文字（参数里的协议名转成大写显示） */
+  function netStepDetail(st) {
+    const p = st.params || {};
+    return L(`net_${st.code}`, { ...p, type: netType(p.type), alt: netType(p.alt) });
+  }
+
+  function netProposalText(p) {
+    if (!p) return "";
+    if (p.kind === "restart") return L("netPropRestart", { app: netApp() });
+    if (p.kind === "dll") return L("netPropDll");
+    return L(p.reason === "protocol" ? "netPropProtocol" : "netPropScan", { host: p.proxy.host, port: p.proxy.port, type: netType(p.proxy.type) });
+  }
+
+  /** 按问题给出手动步骤；最后总是附上「重启生效」与「doctor.bat 诊断」 */
+  function netManualTips() {
+    const hh = net.health;
+    const ide = Boolean(hh && hh.target === "ide");
+    const map = {
+      noDir: [ide ? "netManDllIde" : "netManDll"],
+      dllMissing: [ide ? "netManDllIde" : "netManDll"],
+      dllNotLoaded: [],
+      needRestart: [],
+      dllBypass: ["netManInvalid", "netManLogs"],
+      configMissing: ["netManCreate", "netManStart"],
+      configInvalid: ["netManInvalid"],
+      portClosed: ["netManStart", "netManPort"],
+      handshake: ["netManType", "netManPort"],
+      protocolMismatch: ["netManType"],
+      auth: ["netManAuth"],
+      tunnel: ["netManNode"],
+    };
+    const keys = map[hh && hh.issue] || ["netManStart", "netManPort", "netManType"];
+    return [...keys, "netManRestart", "netManDoctor"].map((k) => L(k, { app: netApp() }));
+  }
+
+  function netCopyRow(label, text, key) {
+    return h("div", { class: "agp-net-code" },
+      h("span", { class: "agp-net-k", text: label }),
+      h("div", { class: "agp-net-cv" },
+        h("code", { text }),
+        h("button", { type: "button", class: "agp-btn", "data-net": "copy", "data-key": key, text: L(net.copied === key ? "netCopied" : "netCopy") })));
+  }
+
+  function netManualView() {
+    const hh = net.health;
+    const p = net.plan && net.plan.proposal && net.plan.proposal.kind === "proxy" ? net.plan.proposal.proxy
+      : hh && hh.issue === "protocolMismatch" && hh.proxy && hh.altType ? { ...hh.proxy, type: hh.altType } : null;
+    const snippet = p ? JSON.stringify({ proxy: { host: p.host, port: p.port, type: p.type } }, null, 2) : "";
+    return h("section", { class: "agp-net-man", "aria-label": L("netManTitle") },
+      h("div", { class: "agp-sec-h" }, icon("tune", 14), h("span", { text: L("netManTitle") })),
+      h("ol", null, netManualTips().map((t) => h("li", { text: t }))),
+      hh && hh.configPath ? netCopyRow(L("netManPath"), hh.configPath, "path") : null,
+      snippet ? netCopyRow(L("netManSnippet"), snippet, "snippet") : null,
+      h("div", null, h("button", { type: "button", class: "agp-btn", "data-net": "openProxy" }, icon("open", 14), h("span", { text: L("netOpenProxy") }))));
+  }
+
+  function netSubtitle() {
+    if (net.phase === "fixing") return L("netSubFixing");
+    if (net.phase === "done") return L("netSubDone");
+    if (net.phase === "nofix") return L("netSubNoFix");
+    if (net.phase === "restarting") return L("netSubRestarting");
+    if (net.phase === "error") return net.error || L("netSubFail");
+    if (net.checking) return L("netSubChecking");
+    return net.health && net.health.ok ? L("netSubOk") : L("netSubFail");
+  }
+
+  function renderNet() {
+    if (!netEl) return;
+    const hh = net.health;
+    const good = Boolean(hh && hh.ok) && net.phase === "diag";
+    netEl.className = `agp-scope agp-net${isLight() ? " agp-light" : ""}`;
+    netEl.setAttribute("aria-label", L("netTitle"));
+    netEl.setAttribute("data-lang", state.lang);
+    // 重绘前记下焦点所在的按钮，重绘后放回（键盘操作不丢位置）
+    const active = /** @type {HTMLElement | null} */ (document.activeElement);
+    const fkey = active && netEl.contains(active) ? (active.getAttribute("data-net") || (active.getAttribute("data-act") === "lang" ? "lang" : "")) : "";
+    const head = h("header", { class: "agp-pop-h" },
+      h("span", { class: `agp-pop-ic ${good || net.phase === "done" ? "agp-good" : "agp-bad"}`, "aria-hidden": "true" }, icon("shield", 16)),
+      h("div", { class: "agp-pop-t" }, h("b", { text: L("netTitle") }), h("span", { class: "agp-pop-sub", role: "status", "aria-live": "polite", text: netSubtitle() })),
+      langButton(),
+      h("button", { type: "button", class: "agp-ib", "data-net": "close", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
+    const body = [];
+    const fixView = ["fixing", "done", "error", "restarting"].includes(net.phase) || (net.phase === "nofix" && net.fix.length);
+    if (fixView) {
+      body.push(h("ol", { class: "agp-net-steps", "aria-label": L("netAuto") },
+        net.fix.map((f) => netRow(L(`netFix_${f.k}`), f.s, f.detail || ""))));
+      if (net.phase === "done") {
+        const r = net.result;
+        if (r && r.backupPath) body.push(h("p", { class: "agp-note", text: L("netBackup") }));
+        body.push(h("p", { class: "agp-net-ask", text: L("netAskRestart", { app: netApp() }) }));
+      }
+      if (net.phase === "restarting") body.push(h("p", { class: "agp-net-ask", text: L("netRestartingHint", { app: netApp() }) }));
+    } else if (hh) {
+      body.push(h("ol", { class: "agp-net-steps", "aria-label": L("netTitle") },
+        hh.steps.map((st) => netRow(L(`netStep_${st.key}`), st.status, netStepDetail(st), st.status === "fail" ? st.message : ""))));
+    }
+    if (net.phase === "nofix") body.push(h("p", { class: "agp-note", text: L("netFixNone") }));
+    if (net.manual || net.phase === "nofix" || net.phase === "error") body.push(netManualView());
+
+    const btn = (act, label, primary, disabled) => h("button", { type: "button", class: `agp-btn${primary ? " agp-primary" : ""}`, "data-net": act, disabled: Boolean(disabled), text: L(label) });
+    let actions;
+    if (net.phase === "fixing" || net.phase === "restarting") actions = [];
+    else if (net.phase === "done") actions = net.result && net.result.restart === false ? [btn("close", "close", true)] : [btn("later", "netRestartLater"), btn("restart", "netRestartNow", true)];
+    else if (net.phase === "nofix" || net.phase === "error") actions = [btn("recheck", "netRecheck", false, net.checking), btn("later", "netLater")];
+    else if (good) actions = [btn("close", "close", true)];
+    else actions = [
+      btn("manual", "netManual"),
+      btn("later", "netLater"),
+      hh && hh.fixable ? btn("auto", "netAuto", true, net.checking) : btn("recheck", "netRecheck", true, net.checking),
+    ];
+    const foot = actions.length ? h("footer", { class: "agp-pop-f agp-net-f" }, actions) : null;
+    const prevBody = netEl.querySelector(".agp-net-b");
+    const scrollTop = prevBody ? prevBody.scrollTop : 0;
+    netEl.replaceChildren(...[head, h("div", { class: "agp-net-b" }, body), foot].filter(Boolean));
+    const nb = netEl.querySelector(".agp-net-b");
+    if (nb) nb.scrollTop = scrollTop;
+    const manualBtn = netEl.querySelector('[data-net="manual"]');
+    if (manualBtn) manualBtn.setAttribute("aria-pressed", net.manual ? "true" : "false");
+    if (fkey) {
+      const again = /** @type {HTMLElement | null} */ (netEl.querySelector(fkey === "lang" ? '[data-act="lang"]' : `[data-net="${CSS_ESCAPE(fkey)}"]`));
+      // 原按钮在新状态下不存在（例如修复开始后）时，把焦点留在浮窗上
+      (again && !again.hasAttribute("disabled") ? again : netEl).focus();
+    }
+  }
+
+  /** 自动修复：生成方案（宿主侧必要时扫描本机代理）→ 执行 → 验证；每步结果实时显示 */
+  async function runNetFix() {
+    if (net.busy) return;
+    net.busy = true;
+    net.phase = "fixing";
+    net.error = "";
+    net.fix = [{ k: "plan", s: "run" }];
+    renderNet();
+    const done = (phase) => { net.phase = phase; net.busy = false; renderNet(); };
+    const pj = await netFetch("/v1/net-repair", { action: "plan", lang: state.lang }, 60000);
+    if (state.destroyed) return;
+    const plan = pj && pj.plan;
+    if (!plan) { net.fix[0] = { k: "plan", s: "fail", detail: bridgeDownText() }; net.error = L("netFixFailed", { reason: bridgeDownText() }); done("error"); return; }
+    net.plan = plan;
+    if (plan.health) net.health = plan.health;
+    if (!plan.proposal) {
+      // 重新检测后已经正常：直接回到诊断视图（显示全绿）
+      if (plan.health && plan.health.ok) { net.fix = []; done("diag"); return; }
+      net.fix[0] = { k: "plan", s: "fail", detail: L("netFixNone") };
+      done("nofix");
+      return;
+    }
+    net.fix[0] = { k: "plan", s: "ok", detail: netProposalText(plan.proposal) };
+    if (plan.proposal.kind === "restart") { net.result = { ok: true, restart: true }; done("done"); return; }
+    const k = plan.proposal.kind === "dll" ? "dll" : "write";
+    net.fix.push({ k, s: "run" });
+    renderNet();
+    const aj = await netFetch("/v1/net-repair", { action: "apply", id: plan.id, lang: state.lang }, 30000);
+    if (state.destroyed) return;
+    const r = aj && aj.result;
+    if (!r || !r.ok) {
+      const reason = r && r.reason ? r.reason : bridgeDownText();
+      net.fix[1] = { k, s: "fail", detail: r && r.reason === "expired" ? L("netExpired") : reason };
+      net.error = r && r.reason === "expired" ? L("netExpired") : L("netFixFailed", { reason });
+      done("error");
+      return;
+    }
+    net.fix[1] = { k, s: "ok", detail: k === "write" && r.proxy ? `${r.proxy.host}:${r.proxy.port} · ${netType(r.proxy.type)}` : "" };
+    if (r.verify) net.fix.push({ k: "verify", s: r.verify.ok ? "ok" : "warn", detail: r.verify.ok ? L("net_tunnelOk", { ms: r.verify.latencyMs }) : r.verify.message });
+    net.result = r;
+    net.streak = 0;
+    done("done");
+  }
+
+  async function runNetRestart() {
+    if (net.busy) return;
+    net.busy = true;
+    net.phase = "restarting";
+    renderNet();
+    const j = await netFetch("/v1/net-repair", { action: "restart" }, 20000);
+    if (state.destroyed) return;
+    const r = j && j.result;
+    net.busy = false;
+    if (!r || !r.ok) {
+      net.error = L("netRestartFailed", { reason: (r && r.reason) || bridgeDownText() });
+      net.phase = "error";
+    }
+    renderNet();
+  }
+
+  async function netCopy(key) {
+    const hh = net.health;
+    const p = net.plan && net.plan.proposal && net.plan.proposal.kind === "proxy" ? net.plan.proposal.proxy
+      : hh && hh.issue === "protocolMismatch" && hh.proxy && hh.altType ? { ...hh.proxy, type: hh.altType } : null;
+    const text = key === "path" ? (hh && hh.configPath) || "" : p ? JSON.stringify({ proxy: { host: p.host, port: p.port, type: p.type } }, null, 2) : "";
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); } catch {
+      // 剪贴板接口不可用（非安全上下文等）：退回 execCommand
+      const ta = h("textarea", { style: { position: "fixed", opacity: "0" } });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch { /* 忽略 */ }
+      ta.remove();
+    }
+    net.copied = key;
+    renderNet();
+    later(() => { if (net.copied === key) { net.copied = ""; renderNet(); } }, 1800);
+  }
+
+  /** 中 → 英 → 俄循环（摘要弹层与本浮窗共用）。客户端写入桌面设置 clientUiLang（重启后保留）；IDE 聊天页只钉住本页（仅存内存） */
+  function cycleLang() {
+    state.lang = LANG_ORDER[(Math.max(0, LANG_ORDER.indexOf(state.lang)) + 1) % LANG_ORDER.length];
+    if (state.client) { state.config.clientUiLang = state.lang; saveConfig("clientUiLang"); }
+    else state.langPinned = true;
+  }
+
+  function onNetClick(e) {
+    const b = e.target && e.target.closest ? e.target.closest("button") : null;
+    if (!b || !netEl || !netEl.contains(b) || b.disabled) return;
+    // 头部语言按钮沿用摘要弹层的处理：切换后整页文案一起更新
+    if (b.getAttribute("data-act") === "lang") { cycleLang(); renderNet(); renderAll(); return; }
+    const act = b.getAttribute("data-net");
+    if (act === "close" || act === "later") closeNet(true);
+    else if (act === "manual") { net.manual = !net.manual; renderNet(); }
+    else if (act === "auto") void runNetFix();
+    else if (act === "restart") void runNetRestart();
+    else if (act === "recheck") { net.phase = "diag"; net.fix = []; net.error = ""; void checkNet(true); }
+    else if (act === "copy") void netCopy(b.getAttribute("data-key") || "");
+    else if (act === "openProxy") {
+      if (state.client) openNavView("open_agy_proxy");
+      else void sendAction("openProxy");
+    }
+  }
+
   let scanQueued = false;
   function queueScan() {
     if (scanQueued || state.destroyed) return;
@@ -2349,7 +3241,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     for (const r of records) {
       const t = r.target;
       const el = t instanceof Element ? t : t.parentElement;
-      if (el && (el.closest(".agp-slot") || (popEl && popEl.contains(el)) || (railEl && railEl.contains(el)) || (glowEl && glowEl.contains(el)))) continue;
+      if (el && (el.closest(".agp-slot") || (popEl && popEl.contains(el)) || (railEl && railEl.contains(el)) || (glowEl && glowEl.contains(el)) || (netEl && netEl.contains(el)))) continue;
       queueScan();
       return;
     }
@@ -2370,9 +3262,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
     }
+    // 设置每 5 秒回读一次，别处（监控页、另一窗口）的修改很快热更新到本页；本页有未写入的修改时 applyConfig 会跳过
+    if (sec % (CONFIG_POLL_MS / 1000) === 0) loadConfig().then(renderAll);
     if (sec % (TODAY_POLL_MS / 1000) === 0) {
       loadToday().then(renderAll);
-      loadConfig().then(renderAll);
       // 区间用量只在面板打开时刷新，避免没人看时反复扫会话库
       if (state.open) loadPeriods().then(renderAll);
     }
@@ -2384,8 +3277,12 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       // 子智能体状态直接读宿主状态仓库（只读元数据，开销很小），不管侧卡是否展开都刷新，后台子智能体运行时右缘光效也能亮
       if (rp) refreshLocal(rp);
       if (rp && rp.id && (state.rail.open || rp.running)) loadRail(rp).then(renderAll);
+      const so = state.open && state.open.subOpen;
+      if (so && (state.open.pane.running || railKidRows(state.open.pane.id).some((x) => x.id === so && subState(x) === "run"))) loadSubProgress(so).then(renderAll);
     }
     if (state.open) positionPop();
+    // 联网自检：到点检查（首查在加载 12 秒后；异常时 20 秒后复查）
+    if (Date.now() >= net.nextAt) void checkNet(false);
     scan();
   }
 
@@ -2411,7 +3308,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       return;
     }
     state.bridgeDown = clean.length === 0;
-    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.activityReadKey = ""; }
+    if (state.open) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; state.open.activityReadKey = ""; }
     activitySeq++;
     if (state.client) {
       // 解绑作废待写、过期响应和按旧价格计算的缓存。页面本身读取的账户额度不属于桥，保留。
@@ -2446,6 +3343,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
     if (popEl) popEl.remove();
     if (railEl) railEl.remove();
     if (glowEl) glowEl.remove();
+    if (navEl) navEl.remove();
+    if (netEl) netEl.remove();
     for (const pane of state.panes.values()) { pane.titleSlot.remove(); pane.usageSlot.remove(); pane.railSlot.remove(); }
     state.panes.clear();
     const st = document.getElementById("agp-summary-style");
@@ -2466,9 +3365,10 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
       })),
       bridges: state.bridges.length, bridgeDown: state.bridgeDown, bridgeAmbiguous: state.bridgeAmbiguous, quotaGroups: state.quota.map((g) => g.id),
       today: state.today ? state.today.totals : null, config: { style: state.config.style, unit: state.config.unit, clientTitleFloat: state.config.clientTitleFloat, clientUsageFloat: state.config.clientUsageFloat, clientAutoSide: state.config.clientAutoSide, clientRailPinned: state.config.clientRailPinned },
-      client: state.client, placement: placement(), dockClosed: state.dockClosed,
+      client: state.client, placement: { title: placementOf("title"), usage: placementOf("usage") }, dockClosed: state.dockClosed,
       rail: { open: state.rail.open, live: railLive(railPane()), shown: Boolean(railEl && !railEl.hidden), glow: Boolean(glowEl && glowEl.classList.contains("agp-on")), local: state.rail.local ? { n: state.rail.local.rows.length, active: state.rail.local.active, states: state.rail.local.rows.map((x) => [String(x.id).slice(0, 8), x.status, x.raw, x.stepCount]) } : null },
       open: state.open ? { kind: state.open.kind, editing: state.open.editing } : null,
+      net: { shown: Boolean(netEl), phase: net.phase, streak: net.streak, issue: net.health ? net.health.issue : null, ok: net.health ? net.health.ok : null },
     }),
   });
 

@@ -33,6 +33,8 @@ const { checkGemini } = require("./lib/geminiCheck");
 const { ExtensionUpdater, DEFAULT_MIRRORS } = require("./lib/updater");
 const { probeProxy } = require("./lib/proxyProbe");
 const { scanLocalProxies } = require("./lib/proxyScan");
+// 联网自检与修复：摘要页发现代理链路异常时弹修复浮窗（诊断 / 生成方案 / 写回 config.json / 重启 IDE）
+const { createNetDoctor } = require("./lib/netDoctor");
 const { restartIde } = require("./lib/restart");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
@@ -348,10 +350,6 @@ function activate(context) {
     languagePref: () => vscode.workspace.getConfiguration(CONFIG_SECTION).get("language", "auto"),
     setLanguage,
     // 「客户端」页签：客户端目录、独立备份目录的 ConfigStore（不与 IDE 共用 last-good-config.json）、插件内置 DLL、经确认的客户端重启
-    clientDir: () => desktopHub.clientDir(),
-    makeClientStore: (/** @type {string} */ dir) => new ConfigStore(path.join(dir, "config.json"), path.join(context.globalStorageUri.fsPath, "client"), tr),
-    payloadDll: guard.payloadDll,
-    restartClient: () => desktopHub.restart(),
   });
   const openSettings = () => ConfigPanel.show(panelDeps());
 
@@ -434,9 +432,37 @@ function activate(context) {
     const core = fs.existsSync(packagedCore) ? packagedCore : path.join(context.extensionPath, "..", "shared", "summary-core.js");
     return [core, path.join(context.extensionPath, "media", "summary-page.js")];
   };
+  // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
+  // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板
+  const netDoctor = createNetDoctor({
+    target: "ide",
+    getDir: () => info.installDir,
+    getStore: () => store,
+    dllLoaded: () => guard.check().dllLoaded,
+    repairDll: async () => {
+      const r = guard.restore();
+      if (r.ok && r.restored.length > 0) sessionPendingRestart = true;
+      await refresh();
+      ConfigPanel.refreshIfOpen();
+      return r.ok ? { ok: true } : { ok: false, reason: r.error };
+    },
+    // 扫描时带上 IDE 的 http.proxy 设置作为候选来源
+    scan: (o) => scanLocalProxies({ ...o, ideProxy: vscode.workspace.getConfiguration("http").get("proxy", "") }),
+    onWritten: () => {
+      sessionPendingRestart = true;
+      void refresh();
+      ConfigPanel.refreshIfOpen();
+    },
+    // 重启会退出 IDE：先回应页面，稍后再执行（重启器启动失败时 restartIde 自行提示且不退出 IDE）
+    restart: async () => {
+      setTimeout(() => void restart(), 400);
+      return { ok: true };
+    },
+  });
   const summaryBridge = new SummaryBridge({
     data: summaryData,
     host: "ide",
+    netDoctor,
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     getConfig: summaryConfig,
     updateConfig: updateSummaryConfig,
@@ -453,6 +479,9 @@ function activate(context) {
         openMonitor(id ? { hostSource: cand ? cand.hostSource : "ide", sessionId: id } : undefined);
       } else if (type === "openPrices") {
         await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary.prices`);
+      } else if (type === "openProxy") {
+        // 联网自检浮窗：打开代理配置面板
+        await vscode.commands.executeCommand(`${CONFIG_SECTION}.openSettings`);
       } else {
         await vscode.commands.executeCommand("workbench.action.openSettings", `${CONFIG_SECTION}.summary`);
       }
@@ -557,7 +586,13 @@ function activate(context) {
     const r = updateClientDll(dir, guard.payloadDll, tr);
     if (!r.ok) { reportClientDeployFailure(r); return; }
     log("info", `桌面客户端 DLL 已更新：${dir}${r.backupPath ? `（旧文件：${r.backupPath}）` : ""}`);
-    void vscode.window.showInformationMessage(tr(r.changed ? "client.dllUpdated" : "client.dllUpToDate"));
+    if (r.changed) {
+      // DLL 已更换：给出「重启客户端」按钮，点击后复用桌面入口的重启流程（先模态确认，只请求正常关闭，不强杀；取消则什么都不动）
+      const restartLabel = tr("client.hubRestart");
+      void vscode.window.showInformationMessage(tr("client.dllUpdated"), restartLabel).then((choice) => { if (choice === restartLabel) void desktopHub.restart(); });
+    } else {
+      void vscode.window.showInformationMessage(tr("client.dllUpToDate"));
+    }
   };
 
   /** 复制来源：DLL 优先插件内置副本，其次 IDE 目录；config 优先 IDE 目录（沿用用户端口与规则），其次内置默认模板 */
@@ -1141,11 +1176,15 @@ function activate(context) {
   // 桌面客户端补丁：启动后延迟检测一次，之后每 10 分钟复检（客户端自动更新可能在 IDE 运行期间清空其安装目录）。
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
   // 旧补丁的非模态通知可能一直未回答，监控检测不应排队等待该选择。
-  const checkDesktop = () => {
+  const checkDesktop = (first = false) => {
     void runClientPatchCheck(); // 独立的代理补丁维护流程不属于监控插件互检。
-    if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) void desktopHub.refresh();
+    if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) {
+      const refreshed = desktopHub.refresh();
+      // 只在 IDE 启动后的首次自检里再核对一次安装包版本：桌面插件版本落后时给出「升级」提示（点了才执行，客户端在运行会先确认再关闭）；之后每 10 分钟的复检只刷新状态，不再弹窗
+      if (first === true) void refreshed.then(() => desktopHub.check(false, true)).catch((e) => log("warn", `桌面插件升级检测失败：${/** @type {Error} */ (e).message || String(e)}`));
+    }
   };
-  const clientPatchStartup = setTimeout(checkDesktop, 6000);
+  const clientPatchStartup = setTimeout(() => checkDesktop(true), 6000);
   const clientPatchTimer = setInterval(checkDesktop, 10 * 60 * 1000);
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
   context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });

@@ -16,7 +16,7 @@ function fixture(t) {
   const src = path.join(root, "src");
   const dst = path.join(D.pluginsDir(home), D.PLUGIN_NAME);
   const write = (dir, rel, body) => { const p = path.join(dir, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, body); };
-  const config = { mcpServers: { antigravity_proxy_monitor: { command: "node", args: ["${PLUGIN_ROOT}/server.js"] } } };
+  const config = { mcpServers: { agp: { command: "node", args: ["${PLUGIN_ROOT}/server.js"] } } };
   write(src, "plugin.json", JSON.stringify({ ...entry, version: "1.2.3" }));
   write(src, "mcp_config.json", JSON.stringify(config));
   for (const f of ["server.js", "ui-builder.js", "desktop-bridge.js", "assets/logo.svg", "media/monitor.js", "shared/monitor-core.js", "shared/extra.js"]) write(src, f, "// " + f);
@@ -227,4 +227,28 @@ test("安装包缺少桌面插件载荷：目标目录存在时报 noSource，�
   const r = await D.detectDesktopPlugin(o);
   assert.equal(r.status, "noSource");
   assert.equal(r.installed, false);
+});
+
+test("版本方向：已安装版本早于安装包才标为可升级（按数字段比较，2.6.9 早于 2.6.10）；更新版本或同版本内容被改动的冲突不带升级标记", async (t) => {
+  const f = fixture(t);
+  const state = async () => D.detectDesktopPlugin(f.use(() => listed([entry])));
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "1.2.0" }));
+  let r = await state();
+  assert.equal(r.status, "conflict");
+  assert.deepEqual(r.versionMismatch, { installed: "1.2.0", packaged: "1.2.3", outdated: true });
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "1.3.0" }));
+  r = await state();
+  assert.deepEqual(r.versionMismatch, { installed: "1.3.0", packaged: "1.2.3", outdated: false });
+  // 数字段按数值比较，不能按字符串比较
+  f.write(f.src, "plugin.json", JSON.stringify({ ...entry, version: "2.6.10" }));
+  f.write(f.dst, "plugin.json", JSON.stringify({ ...entry, version: "2.6.9" }));
+  r = await state();
+  assert.equal(r.versionMismatch.outdated, true);
+  // 同版本但内容被改动：仍是冲突，但没有版本信息，不会被当成可升级
+  f.write(f.src, "plugin.json", JSON.stringify({ ...entry, version: "1.2.3" }));
+  f.publish();
+  f.write(f.dst, "shared/extra.js", "corrupt");
+  r = await state();
+  assert.equal(r.status, "conflict");
+  assert.equal("versionMismatch" in r, false);
 });

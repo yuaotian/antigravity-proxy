@@ -10,6 +10,11 @@ let core;
 try {
   core = require("../media/config-core.js");
 } catch {
-  core = require("../../shared/config-core.js");
+  try {
+    // 桌面插件包：本文件与 config-core.js 同在 shared/ 目录（build.ps1 复制），供「Agy-Proxy」代理设置页复用 ConfigStore
+    core = require("./config-core.js");
+  } catch {
+    core = require("../../shared/config-core.js");
+  }
 }
 module.exports = core;
