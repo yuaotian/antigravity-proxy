@@ -1,0 +1,637 @@
+/*
+ * 会话摘要位共享核心（纯函数、零依赖、UMD）：
+ * 供 IDE 插件宿主侧（设置校验、单测）与注入到 Agent 聊天页面的脚本共用，避免两份逻辑漂移。
+ *
+ * 内容：字段注册表、摘要配置校验、数字/时长/百分比格式化、宿主额度结构归一化、分段取值。
+ * 约定：实测 0 显示 "0"，缺失 null 显示 "—"；额度与上下文偏高时除颜色外还会给出 tone（配图标与文字）。
+ */
+(function (root, factory) {
+  "use strict";
+  const api = factory();
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  } else {
+    root.AGPSummaryCore = api;
+  }
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const STYLES = ["a", "b", "c", "d"];
+  const UNITS = ["cn", "en"];
+
+  /**
+   * 字段注册表：group 用于底部摘要在不同类别之间加竖线分隔；icon 为页面内置图标名。
+   * 标签分中 / 英 / 俄三套，俄文缺失时回退英文，其它语言一律用英文。
+   */
+  const FIELDS = {
+    title: {
+      io: { icon: "swap", zh: "输入 · 输出", en: "Input · Output", ru: "Вход · Выход" },
+      ctx: { icon: "stacks", zh: "上下文占用", en: "Context usage", ru: "Занятость контекста" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", ru: "Скорость вывода (последний ход)" },
+      hit: { icon: "cached", zh: "缓存命中（上一轮）", en: "Cache hit (last turn)", ru: "Попадания в кэш (последний ход)" },
+      total: { icon: "data", zh: "本会话 Token 合计", en: "Session tokens", ru: "Токены сессии" },
+      ttft: { icon: "timer", zh: "首字时长（上一轮）", en: "Time to first token", ru: "Время до первого токена" },
+      cost: { icon: "cost", zh: "本会话折算费用", en: "Session cost estimate", ru: "Оценка стоимости сессии" },
+    },
+    usage: {
+      q5: { icon: "hourglass", zh: "5 小时额度（当前分组）", en: "5-hour quota (current group)", ru: "Квота 5 часов (текущая группа)", group: "q" },
+      qw: { icon: "schedule", zh: "每周额度（当前分组）", en: "Weekly quota (current group)", ru: "Недельная квота (текущая группа)", group: "q" },
+      tps: { icon: "bolt", zh: "吐字速度（上一轮）", en: "Output speed (last turn)", ru: "Скорость вывода (последний ход)", group: "s" },
+      today: { icon: "chart", zh: "今日 Token", en: "Tokens today", ru: "Токены за сегодня", group: "d" },
+      todayCost: { icon: "cost", zh: "今日折算费用", en: "Cost today (estimate)", ru: "Стоимость за сегодня (оценка)", group: "d" },
+      qOther: { icon: "hourglass", zh: "其他分组 5 小时额度", en: "5-hour quota (other group)", ru: "Квота 5 часов (другая группа)", group: "q" },
+    },
+    statistics: {
+      mcp: { icon: "tools", zh: "MCP 工具调用", en: "MCP tool calls", ru: "Вызовы инструментов MCP" },
+      skills: { icon: "lightbulb", zh: "技能调用", en: "Skill invocations", ru: "Вызовы навыков" },
+      agents: { icon: "people", zh: "子智能体调用", en: "Subagent invocations", ru: "Вызовы подагентов" },
+      compression: { icon: "compress", zh: "压缩", en: "Compression", ru: "Сжатие" },
+    },
+  };
+
+  const DEFAULT_FIELDS = {
+    title: [["io", true], ["ctx", true], ["tps", false], ["hit", false], ["total", false], ["ttft", false], ["cost", false]],
+    usage: [["q5", true], ["qw", true], ["tps", true], ["today", true], ["todayCost", false], ["qOther", false]],
+  };
+
+  // 桌面客户端的摘要默认更精简（标题栏默认「上下文 · 5h 额度 · 今日 Token」）；字段集合与 IDE 相同，只是默认勾选与顺序不同
+  const CLIENT_DEFAULT_FIELDS = {
+    title: [["ctx", true], ["io", false], ["tps", false], ["hit", false], ["total", false], ["ttft", false], ["cost", false]],
+    usage: [["q5", true], ["today", true], ["qw", false], ["tps", false], ["todayCost", false], ["qOther", false]],
+  };
+
+  // 桌面客户端摘要的放置位置：顶部标题栏最右侧（默认）/ 聊天输入框里模型选择的右边 / 聊天输入框最右侧 / 右侧固定面板
+  const PLACEMENTS = ["titlebar", "model", "composer", "dock"];
+  // 子智能体直系清单的有效期（毫秒）；与 server.js、hostObservations.js、activity-tools.js 的同名常量保持一致
+  const SUBAGENT_CALLS_TTL_MS = 35000;
+  // 宿主 trajectory 状态码：2 与 4 判为运行中，3 判为停止中，其余为未知（取值沿用 5adb0c6 的判定，未见宿主文档，需随宿主升级复核）
+  const TRAJECTORY_RUNNING = [2, 4];
+  const TRAJECTORY_STOPPING = 3;
+
+  /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
+  const TEXT = {
+    zh: {
+      switchLanguage: "切换语言", langName: "中文",
+      floatTitle: "会话概览：悬浮", floatUsage: "额度与用量：悬浮", autoSide: "有 AI 调用时自动显示进度与子智能体", railPinned: "固定显示进度与子智能体", optOn: "开", optOff: "关", editFields: "编辑字段",
+      railTitle: "进度与子智能体", railProgress: "运行进度", railSubagents: "子智能体", railStepN: "步骤 {n}", railStepDone: "已完成", railStepWait: "已记录", railCount: "已完成 {done} / {total}", railSteps: "{n} 步", railNone: "暂无步骤记录", railNoSubs: "暂无子智能体调用",
+      railUnknown: "未取得进度数据（需要较新的桌面插件）", railSubUnknown: "未取得子智能体数据：适配器未启用；展开宿主右侧栏后可读取名称。", railFromHost: "名称来自宿主界面，状态未知。", railHint: "只读取会话库中的步骤元数据，不含内容。", subStopped: "已停止", subStopping: "停止中",
+      todayConvs: "{n} 个会话", todayHint: "新对话：显示今日所有会话的合计；开始对话或选择旧对话后，自动切换为本会话。",
+      ambiguousClient: "多个桌面服务，当前窗口归属未知；请在桌面监控页编辑本端设置。",
+      delegations: "已观测委派", directChildren: "直系子会话（部分）", otherMcp: "其他 MCP（匿名）", eventOk: "成功", eventFailed: "失败",
+      overview: "会话概览", usage: "额度与用量", running: "运行中", idle: "空闲", noData: "尚未采到数据", newChat: "新会话",
+      sessionTokens: "本会话 Token", speed: "吐字速度", lastAvg: "上一轮 · 会话均值", turnsCount: "共 {n} 轮请求",
+      composition: "Token 构成", cacheNotInInput: "缓存不计入输入", input: "输入", cacheRead: "缓存读取", output: "输出",
+      perTurn: "逐轮用量", recentTurns: "最近 {n} 轮", context: "上下文窗口", limit: "上限 {v}", mainAgent: "当前会话",
+      ctxWarn: "已用 {p}%，接近提醒线", ctxCrit: "已用 {p}%，建议压缩上下文", live: "实时指标", lastVsAvg: "上一轮 / 会话均值",
+      cacheHit: "缓存命中", ttft: "首字时长", reqs: "请求轮数", failed: "失败 {n}", cost: "折算费用", avg: "均值 {v}",
+      costHint: "按内置价目折算，仅供参考", noPrice: "无匹配价目", updatedAt: "数据更新于 {t}", openMonitor: "打开完整监控",
+      quota: "额度", allGroups: "所有分组", currentModel: "当前模型", fiveHour: "5 小时", weekly: "每周",
+      resetIn: "{d}后重置 · {t}", full: "满额", today: "今日", thisSession: "本会话", todayUsage: "今日用量", sessionUsage: "本会话用量",
+      allClients: "本机所有客户端", tokenTotal: "Token 合计", requests: "{n} 次请求", modelShare: "模型消耗占比", byToken: "按 Token",
+      sessionSpeed: "本会话速度", hostData: "宿主数据 · 刷新于 {t}", quotaUnavailable: "暂时拿不到额度数据", editPrices: "编辑价目",
+      fields: "摘要显示字段", selected: "已选 {n} 项", fieldsHint: "勾选要在摘要里常显的字段。序号越小越优先保留，宽度不够时从末尾开始收起。",
+      reset: "恢复默认", done: "完成", style: "摘要风格", styleA: "文字", styleB: "胶囊", styleC: "图标", styleD: "进度条",
+      unit: "单位", customize: "自定义摘要字段", close: "关闭", refresh: "刷新额度", moveUp: "上移", moveDown: "下移",
+      bridgeDown: "插件未连接，暂时没有会话数据", turnN: "第 {n} 轮", expand: "按 Enter 展开详情", none: "未选择常显字段",
+      d: "天", h: "小时", m: "分", lowQuota: "额度偏低", critQuota: "额度告急",
+      lab_ctx: "上下文", lab_tps: "吐字", lab_hit: "缓存", lab_total: "合计", lab_ttft: "首字", lab_cost: "约", lab_week: "周",
+      lab_today: "今日", lab_todayCost: "今日约", lab_input: "输入", lab_output: "输出",
+      thinkingOf: "输出中含思考 {v}", costPartial: "部分模型未设价目，仅供参考",
+      placement: "显示位置", placeTitlebar: "标题栏", placeModel: "模型旁", placeComposer: "输入框", placeDock: "右侧固定",
+      noBridgeClient: "桌面监控插件未连接，本端设置与会话数据暂不可用", localMonitorHint: "完整监控：若 Plugins 中没有 Session Monitor，请到「自定义 → 已安装 → Antigravity Proxy Monitor → MCP」核对工具是否启用。", localPricesHint: "可在客户端完整监控的价目页编辑。",
+      activity: "当前会话活动", activityScope: "仅最近已观测事件，不含预算或声明", unknown: "未知", agents: "子智能体", skills: "技能", compression: "压缩", hostAppearance: "本端共用外观",
+      range3: "3 天", range7: "7 天", range30: "30 天", usage3d: "近 3 天用量", usage7d: "近 7 天用量", usage30d: "近 30 天用量",
+      loading: "加载中…", unknownTsNote: "另有 {n} 轮缺时间戳，未计入区间",
+      statistics: "统计", mcpToolCalls: "MCP 工具调用", skillInvocations: "技能调用", subagentInvocations: "子智能体调用", sessionCompression: "会话压缩",
+      viewMcpDetails: "查看 MCP 工具详情", viewToolCall: "查看工具调用详情", parameters: "参数", returnValue: "返回值", copyAll: "全部复制", copyParameters: "复制参数", copyReturnValue: "复制返回值",
+      subagentConfig: "子智能体配置", globalSettings: "全局设置", model: "模型", thinkingLevel: "思考等级", timeout: "超时时间", maxRetries: "最大重试次数", agentOverrides: "单个代理覆盖",
+      railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错",
+    },
+    en: {
+      switchLanguage: "Switch language", langName: "English",
+      floatTitle: "Overview: floating", floatUsage: "Quota & usage: floating", autoSide: "Show progress & subagents when the AI runs", railPinned: "Pin progress & subagents", optOn: "On", optOff: "Off", editFields: "Edit fields",
+      railTitle: "Progress & subagents", railProgress: "Run progress", railSubagents: "Subagents", railStepN: "Step {n}", railStepDone: "Done", railStepWait: "Recorded", railCount: "{done} / {total} done", railSteps: "{n} steps", railNone: "No step records", railNoSubs: "No subagent calls",
+      railUnknown: "Progress data unavailable (needs a newer desktop plugin)", railSubUnknown: "Subagent data unavailable: the adapter is off; names can be read while the host's right panel is open.", railFromHost: "Names come from the host UI; state unknown.", railHint: "Reads step metadata only from the session database, never content.", subStopped: "Stopped", subStopping: "Stopping",
+      todayConvs: "{n} conversations", todayHint: "New chat: totals across all conversations today. Switches to this conversation once you send a message or pick an older one.",
+      ambiguousClient: "Multiple desktop services; the owner of this window is unknown. Edit settings in the desktop monitor.",
+      delegations: "Observed delegations", directChildren: "Direct subagents (partial)", otherMcp: "Other MCP (anonymous)", eventOk: "Succeeded", eventFailed: "Failed",
+      overview: "Session overview", usage: "Quota & usage", running: "Running", idle: "Idle", noData: "No data yet", newChat: "New chat",
+      sessionTokens: "Session tokens", speed: "Output speed", lastAvg: "Last turn · session avg", turnsCount: "{n} requests",
+      composition: "Token mix", cacheNotInInput: "Cache not counted as input", input: "Input", cacheRead: "Cache read", output: "Output",
+      perTurn: "Per turn", recentTurns: "Last {n} turns", context: "Context window", limit: "Limit {v}", mainAgent: "This conversation",
+      ctxWarn: "{p}% used, nearing the warning line", ctxCrit: "{p}% used, consider compacting", live: "Live metrics", lastVsAvg: "Last / avg",
+      cacheHit: "Cache hit", ttft: "First token", reqs: "Requests", failed: "{n} failed", cost: "Cost estimate", avg: "avg {v}",
+      costHint: "Estimated from built-in prices; reference only", noPrice: "No matching price", updatedAt: "Updated {t}", openMonitor: "Open full monitor",
+      quota: "Quota", allGroups: "All groups", currentModel: "Current model", fiveHour: "5 hours", weekly: "Weekly",
+      resetIn: "Resets in {d} · {t}", full: "Full", today: "Today", thisSession: "Session", todayUsage: "Usage today", sessionUsage: "Session usage",
+      allClients: "All local clients", tokenTotal: "Tokens", requests: "{n} requests", modelShare: "By model", byToken: "By tokens",
+      sessionSpeed: "Session speed", hostData: "From host · refreshed {t}", quotaUnavailable: "Quota is unavailable right now", editPrices: "Edit prices",
+      fields: "Summary fields", selected: "{n} selected", fieldsHint: "Tick the fields to show. Lower numbers stay visible longer when space runs out.",
+      reset: "Reset", done: "Done", style: "Style", styleA: "Text", styleB: "Pills", styleC: "Icons", styleD: "Meters",
+      unit: "Units", customize: "Customize summary", close: "Close", refresh: "Refresh quota", moveUp: "Move up", moveDown: "Move down",
+      bridgeDown: "Extension not connected, no session data", turnN: "Turn {n}", expand: "Press Enter for details", none: "No fields selected",
+      d: "d ", h: "h ", m: "m", lowQuota: "Quota low", critQuota: "Quota critical",
+      lab_ctx: "Ctx", lab_tps: "", lab_hit: "Cache", lab_total: "Total", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Wk",
+      lab_today: "Today", lab_todayCost: "Today ~", lab_input: "In", lab_output: "Out",
+      thinkingOf: "Output includes {v} thinking", costPartial: "Some models have no price; estimate only",
+      placement: "Position", placeTitlebar: "Title bar", placeModel: "Beside model", placeComposer: "Input box", placeDock: "Docked right",
+      noBridgeClient: "Desktop monitor disconnected; local settings and session data are unavailable", localMonitorHint: "If Session Monitor is missing from Plugins, check which tools are enabled in Customizations → Installed → Antigravity Proxy Monitor → MCP.", localPricesHint: "Edit prices in the desktop monitor’s price page.",
+      activity: "Session activity", activityScope: "Recent observations only, not budgets or declarations", unknown: "Unknown", agents: "Subagents", skills: "Skills", compression: "Compression", hostAppearance: "Appearance shared on this host",
+      range3: "3d", range7: "7d", range30: "30d", usage3d: "Usage, last 3 days", usage7d: "Usage, last 7 days", usage30d: "Usage, last 30 days",
+      loading: "Loading…", unknownTsNote: "{n} more turns have no timestamp and are not counted",
+      statistics: "Statistics", mcpToolCalls: "MCP tool calls", skillInvocations: "Skill invocations", subagentInvocations: "Subagent invocations", sessionCompression: "Session compression",
+      viewMcpDetails: "View MCP tool details", viewToolCall: "View tool call details", parameters: "Parameters", returnValue: "Return value", copyAll: "Copy all", copyParameters: "Copy parameters", copyReturnValue: "Copy return value",
+      subagentConfig: "Subagent configuration", globalSettings: "Global settings", model: "Model", thinkingLevel: "Thinking level", timeout: "Timeout", maxRetries: "Max retries", agentOverrides: "Agent overrides",
+      railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error",
+    },
+    ru: {
+      switchLanguage: "Сменить язык", langName: "Русский",
+      floatTitle: "Обзор сессии: плавающий", floatUsage: "Квоты и использование: плавающий", autoSide: "Показывать прогресс и субагентов при вызовах ИИ", railPinned: "Закрепить прогресс и субагентов", optOn: "Вкл", optOff: "Выкл", editFields: "Изменить поля",
+      railTitle: "Прогресс и субагенты", railProgress: "Ход выполнения", railSubagents: "Субагенты", railStepN: "Шаг {n}", railStepDone: "Готово", railStepWait: "Записан", railCount: "Готово {done} из {total}", railSteps: "шагов: {n}", railNone: "Записей о шагах нет", railNoSubs: "Вызовов субагентов нет",
+      railUnknown: "Данные о ходе выполнения недоступны (нужен более новый плагин)", railSubUnknown: "Данные о субагентах недоступны: адаптер не включён; имена можно прочитать при открытой правой панели хоста.", railFromHost: "Имена взяты из интерфейса хоста, состояние неизвестно.", railHint: "Читаются только метаданные шагов из базы сессии, без содержимого.", subStopped: "Остановлен", subStopping: "Останавливается",
+      todayConvs: "Сессий: {n}", todayHint: "Новый чат: сумма по всем сессиям за сегодня. После первого сообщения или выбора прежней сессии переключится на неё.",
+      ambiguousClient: "Найдено несколько настольных служб; владелец окна неизвестен. Измените настройки в настольном мониторе.",
+      delegations: "Наблюдаемые делегирования", directChildren: "Прямые субагенты (частично)", otherMcp: "Другой MCP (анонимно)", eventOk: "Успех", eventFailed: "Ошибка",
+      overview: "Обзор сессии", usage: "Квоты и использование", running: "Выполняется", idle: "Простаивает", noData: "Данных пока нет", newChat: "Новый чат",
+      sessionTokens: "Токены сессии", speed: "Скорость вывода", lastAvg: "Последний ход · среднее по сессии", turnsCount: "Запросов: {n}",
+      composition: "Состав токенов", cacheNotInInput: "Кэш не входит во вход", input: "Вход", cacheRead: "Чтение кэша", output: "Выход",
+      perTurn: "По ходам", recentTurns: "Последние ходы: {n}", context: "Окно контекста", limit: "Лимит {v}", mainAgent: "Этот диалог",
+      ctxWarn: "Занято {p}%, близко к порогу", ctxCrit: "Занято {p}%, стоит сжать контекст", live: "Текущие показатели", lastVsAvg: "Последний / среднее",
+      cacheHit: "Попадания в кэш", ttft: "Первый токен", reqs: "Запросы", failed: "Ошибок: {n}", cost: "Оценка стоимости", avg: "в среднем {v}",
+      costHint: "Оценка по встроенному прайсу, только для справки", noPrice: "Нет подходящей цены", updatedAt: "Обновлено {t}", openMonitor: "Открыть полный монитор",
+      quota: "Квота", allGroups: "Все группы", currentModel: "Текущая модель", fiveHour: "5 часов", weekly: "Неделя",
+      resetIn: "Сброс через {d} · {t}", full: "Полная", today: "Сегодня", thisSession: "Сессия", todayUsage: "Использование сегодня", sessionUsage: "Использование сессии",
+      allClients: "Все локальные клиенты", tokenTotal: "Токены", requests: "Запросов: {n}", modelShare: "По моделям", byToken: "По токенам",
+      sessionSpeed: "Скорость сессии", hostData: "От хоста · обновлено {t}", quotaUnavailable: "Квота сейчас недоступна", editPrices: "Изменить цены",
+      fields: "Поля сводки", selected: "Выбрано: {n}", fieldsHint: "Отметьте поля для показа. При нехватке места первыми скрываются поля с большим номером.",
+      reset: "Сбросить", done: "Готово", style: "Стиль", styleA: "Текст", styleB: "Плашки", styleC: "Значки", styleD: "Шкалы",
+      unit: "Единицы", customize: "Настроить сводку", close: "Закрыть", refresh: "Обновить квоту", moveUp: "Вверх", moveDown: "Вниз",
+      bridgeDown: "Расширение не подключено, данных сессии нет", turnN: "Ход {n}", expand: "Нажмите Enter для подробностей", none: "Поля не выбраны",
+      d: "д", h: "ч", m: "мин", lowQuota: "Квота на исходе", critQuota: "Квота почти исчерпана",
+      lab_ctx: "Контекст", lab_tps: "", lab_hit: "Кэш", lab_total: "Всего", lab_ttft: "TTFT", lab_cost: "~", lab_week: "Нед.",
+      lab_today: "Сегодня", lab_todayCost: "Сегодня ~", lab_input: "Вх", lab_output: "Вых",
+      thinkingOf: "В выводе рассуждения: {v}", costPartial: "Для некоторых моделей нет цен; только оценка",
+      placement: "Расположение", placeTitlebar: "Строка заголовка", placeModel: "Рядом с моделью", placeComposer: "Поле ввода", placeDock: "Панель справа",
+      noBridgeClient: "Настольный монитор не подключён: настройки и данные сессии недоступны", localMonitorHint: "Если в разделе Plugins нет Session Monitor, проверьте, какие инструменты включены: Персонализация → Установлено → Antigravity Proxy Monitor → MCP.", localPricesHint: "Цены меняются на странице цен настольного монитора.",
+      activity: "Активность сессии", activityScope: "Только недавние события, не бюджеты или объявления", unknown: "Неизвестно", agents: "Субагенты", skills: "Навыки", compression: "Сжатие", hostAppearance: "Общий вид в этом приложении",
+      range3: "3 дн.", range7: "7 дн.", range30: "30 дн.", usage3d: "Использование за 3 дня", usage7d: "Использование за 7 дней", usage30d: "Использование за 30 дней",
+      loading: "Загрузка…", unknownTsNote: "Ещё {n} ходов без времени, не учтены",
+      statistics: "Статистика", mcpToolCalls: "Вызовы инструментов MCP", skillInvocations: "Вызовы навыков", subagentInvocations: "Вызовы подагентов", sessionCompression: "Сжатие сессии",
+      viewMcpDetails: "Просмотреть детали инструмента MCP", viewToolCall: "Просмотреть детали вызова", parameters: "Параметры", returnValue: "Возвращаемое значение", copyAll: "Копировать всё", copyParameters: "Копировать параметры", copyReturnValue: "Копировать возвращаемое значение",
+      subagentConfig: "Конфигурация субагента", globalSettings: "Глобальные параметры", model: "Модель", thinkingLevel: "Уровень обдумывания", timeout: "Истечение времени", maxRetries: "Максимум попыток", agentOverrides: "Переопределение агентов",
+      railPlacement: "Позиция правой боковой панели", floatingRail: "Плавающая", dockedRight: "Закреплённая справа", autoShowProgress: "Автоматически показывать прогресс при вызовах ИИ", pinProgress: "Закрепить прогресс", priceSyncOpt: "Раз в сутки синхронизировать цены моделей с models.dev (ваши цены приоритетнее)", mcpDetailOpt: "Показывать параметры и результаты вызовов MCP в шагах (читает содержимое сеанса)", mcpDetailTitle: "Сведения о вызовах MCP", mcpDetailOff: "Выключено: включите «Показывать параметры и результаты вызовов MCP в шагах» в настройках", mcpDetailNone: "В последних шагах нет вызовов MCP", mcpNoResult: "Результат не получен", mcpTruncated: "Слишком длинно, обрезано", mcpErrored: "Ошибка",
+    },
+  };
+
+  /** 取文案：缺失时回退英文，再回退键名；{x} 占位替换 */
+  function t(lang, key, params) {
+    const dict = lang === "zh" || lang === "ru" ? TEXT[lang] : TEXT.en;
+    let s = dict[key] !== undefined ? dict[key] : (TEXT.en[key] !== undefined ? TEXT.en[key] : key);
+    if (params) for (const k of Object.keys(params)) s = s.split(`{${k}}`).join(String(params[k]));
+    return s;
+  }
+
+  /** 由语言设置得到页面语言（zh / ru / en；读不到或识别不了的语言一律回落中文，与插件宿主的 resolveLang 口径一致） */
+  function resolveLang(value) {
+    const v = String(value || "").toLowerCase();
+    if (v.startsWith("ru")) return "ru";
+    if (v.startsWith("en")) return "en";
+    return "zh";
+  }
+
+  function fieldName(kind, id, lang) {
+    const f = FIELDS[kind] && FIELDS[kind][id];
+    if (!f) return id;
+    // 俄文标签缺失时回退英文
+    return lang === "zh" ? f.zh : lang === "ru" ? (f.ru || f.en) : f.en;
+  }
+
+  /**
+   * 校验字段列表：只保留已知字段、去重，并把遗漏的已知字段按默认顺序补在末尾（未勾选）。
+   * 接受 ["io","ctx"]（只列勾选项）或 [{id,on}] 两种形式。
+   * table 为默认清单（IDE 用 DEFAULT_FIELDS，桌面客户端用 CLIENT_DEFAULT_FIELDS）；未设置时按它给出默认勾选与顺序。
+   */
+  function sanitizeFields(kind, raw, table) {
+    const defaults = (table || DEFAULT_FIELDS)[kind] || [];
+    const known = FIELDS[kind] ? Object.keys(FIELDS[kind]) : [];
+    const out = [];
+    const seen = new Set();
+    const list = Array.isArray(raw) ? raw : null;
+    if (list) {
+      for (const item of list) {
+        const id = typeof item === "string" ? item : item && typeof item === "object" ? item.id : "";
+        const on = typeof item === "string" ? true : Boolean(item && item.on);
+        if (!known.includes(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push({ id, on });
+      }
+    }
+    if (!list) {
+      return defaults.map(([id, on]) => ({ id, on }));
+    }
+    for (const [id] of defaults) {
+      if (!seen.has(id)) out.push({ id, on: false });
+    }
+    return out;
+  }
+
+  /** 设置里保存的形式：只存勾选项的有序 id 列表 */
+  function serializeFields(list) {
+    return (Array.isArray(list) ? list : []).filter((x) => x && x.on).map((x) => x.id);
+  }
+
+  // ============================================================
+  // 内置默认价目
+  // ============================================================
+
+  /** 价目键归一化：去掉末尾括号档位（如“(XHigh)”）、转小写、空白改连字符，使“Gemini 4 Neon (XHigh)”与“gemini-4-neon”等价；规则须与 summary-data.js 的 priceFor 保持一致 */
+  function normPriceKey(s) {
+    return String(s).replace(/\s*\([^)]*\)\s*$/, "").trim().toLowerCase().replace(/\s+/g, "-");
+  }
+
+  const price = (input, cacheRead, output) => Object.freeze({ input, cacheRead, output });
+  const GEMINI_31_PRO = price(2, 0.2, 12);
+
+  /**
+   * 内置默认价目（美元 / 百万 Token，Standard 档文本口径，键为监控里显示的模型 slug）。
+   * 来源：https://aistudio.google.com/docs/pricing（2026-11-30 核对，页面没有“最后更新”日期）。
+   * 仅供参考：Antigravity 按额度计费；3.1 Pro 只收录 ≤200k 提示档，音频输入与缓存存储费不计；
+   * 带促销期的模型（4 系 Carbon / Argon、3.6 / 3.8 Flash）按促销到期后的标准价给出。
+   * 未收录的模型不计入费用并标记 partial；用户在 antigravityProxy.summary.prices 里的同名项优先。
+   */
+  const DEFAULT_PRICES = Object.freeze({
+    "gemini-4-carbon": price(4, 0.2, 20),
+    "gemini-4-argon": price(4, 0.2, 20),
+    "gemini-4-neon": price(3, 0.15, 15),
+    "gemini-4-hydrogen": price(1.5, 0.075, 7.5),
+    "gemini-3.8-flash": price(1.5, 0.15, 7.5),
+    "gemini-3.6-flash": price(1.5, 0.15, 7.5),
+    "gemini-3.5-flash-lite": price(0.3, 0.03, 2.5),
+    "gemini-3.1-flash-lite": price(0.25, 0.025, 1.5),
+    "gemini-3-flash-preview": price(0.5, 0.05, 3),
+    "gemini-3.1-pro-preview": GEMINI_31_PRO,
+    // 监控里常见的无 preview 后缀写法，价目与上一行相同
+    "gemini-3.1-pro": GEMINI_31_PRO,
+    "gemini-2.5-flash-lite": price(0.1, 0.01, 0.4),
+    // Claude Opus 5.5：来源 https://platform.claude.com/docs/en/about-claude/pricing（2026-11-30 核对）；缓存读取按官网缓存命中价（输入价的 0.05 倍），键名归一化后与监控里的 Claude Opus 5.5 (High) 一致
+    "Claude Opus 5.5": price(4, 0.2, 20),
+  });
+
+  /**
+   * 校验用户自定义价目（不含内置项）：最多 64 条、名称最长 80 字符、数值非负。
+   * 读取设置（sanitizeConfig）与写回设置（扩展宿主 updateSummaryConfig）共用这一份校验，避免两处口径漂移。
+   * @param {any} raw
+   * @returns {Record<string, { input: number, cacheRead: number, output: number }>}
+   */
+  function sanitizeUserPrices(raw, limit = 64) {
+    /** @type {Record<string, { input: number, cacheRead: number, output: number }>} */
+    const out = {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      // limit 默认 64（用户自定义价目）；联网同步的价目条数更多，由调用方传入更大的上限
+      for (const [k, v] of Object.entries(raw).slice(0, limit)) {
+        if (!k || typeof v !== "object" || v === null) continue;
+        const n = (x) => (Number.isFinite(Number(x)) && Number(x) >= 0 ? Number(x) : 0);
+        out[String(k).slice(0, 80)] = { input: n(v.input), cacheRead: n(v.cacheRead !== undefined ? v.cacheRead : v.cache), output: n(v.output) };
+      }
+    }
+    return out;
+  }
+
+  /** 校验整份摘要配置 */
+  function sanitizeConfig(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const style = STYLES.includes(String(r.style)) ? String(r.style) : "a";
+    const unit = UNITS.includes(String(r.unit)) ? String(r.unit) : "cn";
+    // 用户价目先校验；下方再合并内置默认价目
+    const prices = sanitizeUserPrices(r.prices);
+    const taken = new Set(Object.keys(prices).map(normPriceKey));
+    // 联网同步的价目（models.dev 官方条目，由调用方经 syncedPrices 传入，条数上限 200）：优先级 用户价目 > 同步价目 > 内置默认；priceSync=false 时完全不用
+    if (r.priceSync !== false) {
+      for (const [k, v] of Object.entries(sanitizeUserPrices(r.syncedPrices, 200))) {
+        if (!taken.has(normPriceKey(k))) { prices[k] = v; taken.add(normPriceKey(k)); }
+      }
+    }
+    // 合并内置默认价目：用户项在前、同步项居中、默认项在后（priceFor 按键顺序命中，同名时靠前者优先）；归一化后与前者同名的默认项直接跳过
+    for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
+      if (!taken.has(normPriceKey(k))) prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output };
+    }
+    return {
+      enabled: r.enabled !== false,
+      style,
+      unit,
+      titleFields: sanitizeFields("title", r.titleFields),
+      usageFields: sanitizeFields("usage", r.usageFields),
+      // 桌面客户端独立的一套：放置位置与两组字段（与 IDE 互不影响）
+      clientPlacement: PLACEMENTS.includes(String(r.clientPlacement)) ? String(r.clientPlacement) : "titlebar",
+      // 客户端：两个面板各自可设为「悬浮」（都悬浮则合并）；开始运行时自动展开宿主右侧栏（默认开启，可关闭）
+      clientTitleFloat: r.clientTitleFloat === true,
+      clientUsageFloat: r.clientUsageFloat === true,
+      clientAutoSide: r.clientAutoSide !== false,
+      // 进度与子智能体侧卡「固定显示」（默认关闭）
+      clientRailPinned: r.clientRailPinned === true,
+      // 步骤内 MCP 调用的参数与返回值：需要读取会话库的步骤正文列，默认关闭，必须由用户主动开启
+      clientMcpDetail: r.clientMcpDetail === true,
+      // 联网同步价目开关（默认开启）：关闭后不联网，也不使用已缓存的同步价目
+      priceSync: r.priceSync !== false,
+      clientTitleFields: sanitizeFields("title", r.clientTitleFields, CLIENT_DEFAULT_FIELDS),
+      clientUsageFields: sanitizeFields("usage", r.clientUsageFields, CLIENT_DEFAULT_FIELDS),
+      prices,
+    };
+  }
+
+  /** 摘要所用字段清单在配置里的键名：桌面客户端与 IDE 各用一套 */
+  function fieldsKey(kind, client) {
+    if (client) return kind === "title" ? "clientTitleFields" : "clientUsageFields";
+    return kind === "title" ? "titleFields" : "usageFields";
+  }
+
+  /** 字段是否依赖插件数据桥（额度类字段由宿主页面自己取，不依赖数据桥） */
+  function needsBridge(kind, id) {
+    return !(kind === "usage" && (id === "q5" || id === "qw" || id === "qOther"));
+  }
+
+  // ============================================================
+  // 格式化
+  // ============================================================
+
+  function isNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
+  /** Token 数：万/亿 或 K/M；null→“—”，0→“0” */
+  function formatTokens(v, unit) {
+    if (!isNum(v) || v < 0) return "—";
+    const n = Math.trunc(v);
+    if (n === 0) return "0";
+    if (unit === "en") {
+      if (n < 1000) return String(n);
+      if (n < 1e6) { const k = n / 1000; return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}K`; }
+      if (n < 1e9) { const m = n / 1e6; return `${m >= 100 ? Math.round(m) : Number(m.toFixed(2))}M`; }
+      return `${Number((n / 1e9).toFixed(2))}B`;
+    }
+    if (n < 10000) return n.toLocaleString("en-US");
+    if (n < 1e8) { const w = n / 1e4; return `${w >= 1000 ? Math.round(w) : Number(w.toFixed(1))}万`; }
+    return `${Number((n / 1e8).toFixed(2))}亿`;
+  }
+
+  /** 完整千分位（无障碍名称与提示用） */
+  function formatCount(v) {
+    if (!isNum(v) || v < 0) return "—";
+    return Math.trunc(v).toLocaleString("en-US");
+  }
+
+  function formatSpeed(v) {
+    return isNum(v) ? v.toFixed(1) : "—";
+  }
+
+  /** 毫秒 → 秒（一位小数） */
+  function formatSeconds(ms) {
+    return isNum(ms) ? (ms / 1000).toFixed(1) : "—";
+  }
+
+  function formatPct(v) {
+    return isNum(v) ? `${Number(v.toFixed(1))}%` : "—";
+  }
+
+  function formatUsd(v) {
+    if (!isNum(v)) return "—";
+    return v >= 100 ? `$${v.toFixed(0)}` : `$${v.toFixed(2)}`;
+  }
+
+  function formatClock(ms) {
+    if (!isNum(ms) || ms <= 0) return "—";
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+
+  /** 重置时间：“2 小时 13 分后重置 · 18:57”；跨天时附月/日 */
+  function formatReset(resetMs, nowMs, lang) {
+    if (!isNum(resetMs) || resetMs <= 0) return "";
+    const diff = Math.max(0, resetMs - nowMs);
+    const mins = Math.round(diff / 60000);
+    const days = Math.floor(mins / 1440);
+    const hours = Math.floor((mins % 1440) / 60);
+    const m = mins % 60;
+    const L = (k) => t(lang, k);
+    const sp = lang === "zh" || lang === "ru" ? " " : "";
+    let dur;
+    if (days > 0) dur = `${days}${sp}${L("d")}${sp}${hours}${sp}${L("h")}`;
+    else if (hours > 0) dur = `${hours}${sp}${L("h")}${sp}${m}${sp}${L("m")}`;
+    else dur = `${m}${sp}${L("m")}`;
+    const d = new Date(resetMs);
+    const p = (n) => String(n).padStart(2, "0");
+    const sameDay = new Date(nowMs).toDateString() === d.toDateString();
+    const at = sameDay ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    return t(lang, "resetIn", { d: dur.trim(), t: at });
+  }
+
+  // 额度色阶：剩余 ≥30% 常规，10%–30% 偏低，<10% 告急；上下文占用 ≥55% 提醒，≥80% 建议压缩
+  function quotaTone(frac) {
+    if (!isNum(frac)) return "normal";
+    return frac < 0.1 ? "error" : frac < 0.3 ? "warn" : "normal";
+  }
+
+  function ctxTone(frac) {
+    if (!isNum(frac)) return "normal";
+    return frac >= 0.8 ? "error" : frac >= 0.55 ? "warn" : "normal";
+  }
+
+  // ============================================================
+  // 宿主额度结构归一化（retrieveUserQuotaSummary 的 response）
+  // ============================================================
+
+  /**
+   * 把宿主返回的 groups[].buckets[] 归一为 [{ id, name, five, week }]；
+   * bucketId 形如 "gemini-5h" / "gemini-weekly" / "3p-5h"，前缀即分组键。
+   */
+  function normalizeQuota(response) {
+    const groups = response && Array.isArray(response.groups) ? response.groups : [];
+    const out = [];
+    for (const g of groups) {
+      const buckets = Array.isArray(g && g.buckets) ? g.buckets : [];
+      const item = { id: "", name: String((g && g.displayName) || "").trim(), five: null, week: null };
+      for (const b of buckets) {
+        const id = String((b && b.bucketId) || "").toLowerCase();
+        const m = id.match(/^(.+?)-(5h|weekly|week|daily)$/);
+        if (!m) continue;
+        item.id = item.id || m[1];
+        // 宿主有 protobuf 与扁平两种返回；缺值与真实的零额度保持区分。
+        const rem = b.remaining && b.remaining.case === "remainingFraction" ? b.remaining.value : b.remainingFraction;
+        const sec = b.resetTime && b.resetTime.seconds !== undefined ? Number(b.resetTime.seconds) : null;
+        const slot = {
+          frac: isNum(rem) ? Math.max(0, Math.min(1, rem)) : null,
+          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : isNum(b.resetTimeMs) && b.resetTimeMs > 0 ? b.resetTimeMs : null,
+          disabled: Boolean(b.disabled),
+        };
+        if (m[2] === "5h") item.five = slot;
+        else if (m[2] === "weekly" || m[2] === "week") item.week = slot;
+      }
+      if (item.id && (item.five || item.week)) out.push(item);
+    }
+    return out;
+  }
+
+  /** 当前所选模型属于哪个额度分组：Gemini 模型归 gemini，其余（Claude / GPT 等）归第三方分组 */
+  function groupIdForModel(modelLabel, groups) {
+    const label = String(modelLabel || "").toLowerCase();
+    const ids = (groups || []).map((g) => g.id);
+    if (/gemini/.test(label) && ids.includes("gemini")) return "gemini";
+    const other = ids.find((id) => id !== "gemini");
+    return other || ids[0] || "";
+  }
+
+  // ============================================================
+  // 摘要分段取值（与具体渲染风格无关）
+  // ============================================================
+
+  /**
+   * 只投影桌面宿主已加载、父 ID 明确且有子智能体声明的直接调用；不取标题、摘要、角色说明或正文。
+   * 摘要 store 不是完整调用历史，即使本次没有匹配也只代表当前快照；最后修改时间不是结束时间。
+   * @param {any} summaries
+   * @param {string} parentId
+   */
+  function directSubagentCalls(summaries, parentId) {
+    const validId = /^[a-z0-9][a-z0-9_-]{5,80}$/i;
+    if (typeof parentId !== "string" || !validId.test(parentId) || !summaries || typeof summaries !== "object" ||
+        Array.isArray(summaries) || !Object.prototype.hasOwnProperty.call(summaries, parentId) || !summaries[parentId]) return null;
+    const rows = [];
+    let inspected = 0;
+    for (const id in summaries) {
+      if (!Object.prototype.hasOwnProperty.call(summaries, id)) continue;
+      if (++inspected > 4096 || rows.length >= 64) break;
+      if (id === parentId || !validId.test(id)) continue;
+      const entry = summaries[id];
+      const meta = entry && entry.trajectoryMetadata;
+      if (!meta || (meta.parentConversationId || entry.parentConversationId) !== parentId ||
+          !meta.subagentSpec || typeof meta.subagentSpec !== "object") continue;
+      // 分叉/旁问同样可能带父键，必须排除，不能只凭不同的 ID 或模型当作子调用。
+      if (entry.isSideQuestion || meta.isSideQuestion || entry.trajectoryType === 22 || meta.trajectoryType === 22 ||
+          entry.baseTrajectoryIdentifier?.identifier?.value || meta.baseTrajectoryIdentifier?.identifier?.value ||
+          entry.parentCascadeId || meta.parentCascadeId) continue;
+      const spec = meta.subagentSpec;
+      if (!Object.prototype.hasOwnProperty.call(spec, "typeName") && !Object.prototype.hasOwnProperty.call(spec, "role")) continue;
+      const seconds = Number((meta.createdAt || entry.createdTime)?.seconds);
+      const createdMs = Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 8640000000000 ? seconds * 1000 : null;
+      const status = entry.killed ? "stopped" : TRAJECTORY_RUNNING.includes(entry.status) ? "running" : entry.status === TRAJECTORY_STOPPING ? "stopping" : "unknown";
+      rows.push({ id, status, createdMs, completedMs: null, stepCount: Number.isSafeInteger(entry.stepCount) && entry.stepCount >= 0 ? entry.stepCount : null });
+    }
+    return { rows, partial: true };
+  }
+
+  /**
+   * @param {"title" | "usage"} kind
+   * @param {string} id
+   * @param {{ lang: string, unit: string, session: any, today: any, quota: any[], groupId: string, isNew: boolean }} ctx
+   * @returns {{ lab: string, val: string, unit?: string, frac?: number, tone?: string, aria: string, in?: string, out?: string, pre?: string } | null}
+   */
+  function fieldValue(kind, id, ctx) {
+    const { lang, unit } = ctx;
+    const L = (k, p) => t(lang, k, p);
+    const s = ctx.session;
+    const last = s && s.last;
+    if (kind === "title") {
+      // 新对话没有本会话数据：只映射「今日全部会话」合计能回答的字段，其余单会话指标（上下文、速度等）不显示，不用 0 充数
+      if (ctx.isNew) {
+        const td = ctx.today;
+        const tt = td && td.totals ? td.totals : null;
+        switch (id) {
+          case "io": return { lab: "", val: "", pre: L("lab_today"), in: formatTokens(tt ? tt.input : null, unit), out: formatTokens(tt ? tt.output : null, unit), aria: `${L("todayUsage")} ${L("input")} ${formatCount(tt ? tt.input : null)}, ${L("output")} ${formatCount(tt ? tt.output : null)}` };
+          case "total": return { lab: L("lab_today"), val: formatTokens(tt ? tt.total : null, unit), aria: `${L("todayUsage")} ${formatCount(tt ? tt.total : null)}` };
+          case "cost": return { lab: L("lab_todayCost"), val: formatUsd(td ? td.cost : null), aria: `${L("todayUsage")} ${L("cost")} ${formatUsd(td ? td.cost : null)}` };
+          default: return null;
+        }
+      }
+      switch (id) {
+        case "io": {
+          const i = s && s.totals ? s.totals.input : null;
+          const o = s && s.totals ? s.totals.output : null;
+          return { lab: "", val: "", in: formatTokens(i, unit), out: formatTokens(o, unit), aria: `${L("input")} ${formatCount(i)}, ${L("output")} ${formatCount(o)}` };
+        }
+        case "ctx": {
+          const used = last ? last.contextTokens : null;
+          const lim = last ? last.contextLimit : null;
+          if (!isNum(used) || !isNum(lim) || lim <= 0) return { lab: L("lab_ctx"), val: isNum(used) ? formatTokens(used, unit) : "—", aria: `${L("context")} ${isNum(used) ? formatCount(used) : "—"}` };
+          const frac = Math.min(1, used / lim);
+          const p = Math.round(frac * 100);
+          return { lab: L("lab_ctx"), val: `${p}%`, frac, tone: ctxTone(frac), aria: `${L("context")} ${p}%` };
+        }
+        case "tps": return { lab: L("lab_tps"), val: formatSpeed(last ? last.tps : null), unit: "tok/s", aria: `${L("speed")} ${formatSpeed(last ? last.tps : null)} tok/s` };
+        case "hit": return { lab: L("lab_hit"), val: formatPct(last ? last.hitRate : null), aria: `${L("cacheHit")} ${formatPct(last ? last.hitRate : null)}` };
+        case "total": return { lab: L("lab_total"), val: formatTokens(s && s.totals ? s.totals.total : null, unit), aria: `${L("sessionTokens")} ${formatCount(s && s.totals ? s.totals.total : null)}` };
+        case "ttft": return { lab: L("lab_ttft"), val: formatSeconds(last ? last.ttftMs : null), unit: "s", aria: `${L("ttft")} ${formatSeconds(last ? last.ttftMs : null)} s` };
+        case "cost": return { lab: L("lab_cost"), val: formatUsd(s ? s.cost : null), aria: `${L("cost")} ${formatUsd(s ? s.cost : null)}` };
+        default: return null;
+      }
+    }
+    const groups = ctx.quota || [];
+    const cur = groups.find((g) => g.id === ctx.groupId) || null;
+    const other = groups.find((g) => g.id !== ctx.groupId) || null;
+    const qv = (g, slotKey, lab) => {
+      const slot = g && g[slotKey];
+      if (!slot || !isNum(slot.frac)) return { lab, val: "—", aria: `${lab} —` };
+      const p = Math.round(slot.frac * 100);
+      return { lab, val: `${p}%`, frac: slot.frac, tone: quotaTone(slot.frac), aria: `${g.name || g.id} ${lab} ${p}%` };
+    };
+    switch (id) {
+      case "q5": return qv(cur, "five", "5h");
+      case "qw": return qv(cur, "week", L("lab_week"));
+      case "qOther": return other ? qv(other, "five", `${(other.name || other.id).slice(0, 1).toUpperCase()}·5h`) : null;
+      case "tps": return ctx.isNew ? null : { lab: L("lab_tps"), val: formatSpeed(last ? last.tps : null), unit: "tok/s", aria: `${L("speed")} ${formatSpeed(last ? last.tps : null)} tok/s` };
+      case "today": {
+        const v = ctx.today && ctx.today.totals ? ctx.today.totals.total : null;
+        return { lab: L("lab_today"), val: formatTokens(v, unit), aria: `${L("todayUsage")} ${formatCount(v)}` };
+      }
+      case "todayCost": return { lab: L("lab_todayCost"), val: formatUsd(ctx.today ? ctx.today.cost : null), aria: `${L("todayUsage")} ${L("cost")} ${formatUsd(ctx.today ? ctx.today.cost : null)}` };
+      default: return null;
+    }
+  }
+
+  /** 只投影同宿主同会话的真实活动；Hook 窗口和短时直系子会话快照有不同的新鲜度。 */
+  function overviewActivity(host, id, activity, calls, now = Date.now()) {
+    const match = (v, ttl) => !!id && v?.hostSource === host && v.sessionId === id && Number.isFinite(v.sampledAt) && v.sampledAt <= now && now - v.sampledAt < ttl;
+    const day = 24 * 3600000;
+    const a = match(activity, day) && activity.status === "observed" ? activity : null;
+    const direct = host === "desktop" && match(calls, SUBAGENT_CALLS_TTL_MS) && calls.partial === true && Array.isArray(calls.rows) ? calls.rows.length : null;
+    const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : null;
+    const recent = Array.isArray(a?.events) ? a.events.filter((e) => Number.isFinite(e?.at) && e.at <= now && now - e.at < day).slice(0, 3) : [];
+    return { sampledAt: a?.sampledAt ?? null, mcp: count(a?.mcpCalls), delegates: count(a?.subagentInvocations), direct,
+      events: recent.map((e) => ({ tool: ["ag_proxy_report_progress", "ag_proxy_get_subagents", "invoke_subagent"].includes(e.tool) ? e.tool : "mcp", ok: typeof e.ok === "boolean" ? e.ok : null, at: e.at })) };
+  }
+
+  return Object.freeze({
+    STYLES,
+    UNITS,
+    FIELDS,
+    DEFAULT_FIELDS,
+    CLIENT_DEFAULT_FIELDS,
+    PLACEMENTS,
+    fieldsKey,
+    needsBridge,
+    TEXT,
+    t,
+    resolveLang,
+    fieldName,
+    sanitizeFields,
+    serializeFields,
+    sanitizeConfig,
+    sanitizeUserPrices,
+    DEFAULT_PRICES,
+    normPriceKey,
+    formatTokens,
+    formatCount,
+    formatSpeed,
+    formatSeconds,
+    formatPct,
+    formatUsd,
+    formatClock,
+    formatReset,
+    quotaTone,
+    ctxTone,
+    normalizeQuota,
+    groupIdForModel,
+    directSubagentCalls,
+    overviewActivity,
+    fieldValue,
+  });
+});

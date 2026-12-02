@@ -964,6 +964,18 @@ code,
   cursor: pointer;
 }
 
+/* 配置目标页签条（IDE / 桌面客户端）：.tabs 本身是抽屉里 flex:1 的写法，这里在纵向 flex 的 .app 里必须取消，否则会撑满高度 */
+.tabs.target-tabs {
+  flex: none;
+  display: flex;
+  padding: 0 var(--s5);
+  border-bottom: 1px solid var(--border);
+}
+
+.target-tabs .tab {
+  padding: 6px 14px;
+}
+
 .tab[aria-selected="true"] {
   color: var(--vscode-foreground);
   border-bottom-color: var(--vscode-focusBorder);

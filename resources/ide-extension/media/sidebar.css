@@ -326,6 +326,15 @@ body {
 /* ---------- 日志 ---------- */
 .logs-card { padding-bottom: 6px; }
 
+/* 标题本身即可展开，和独立日志窗口的图标分开，窄栏中仍有足够点击面积。 */
+.log-toggle {
+  flex: 1; display: flex; align-items: center; gap: 4px;
+  border: 0; border-radius: var(--radius); background: transparent; color: inherit;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; min-height: 24px; cursor: pointer;
+}
+.log-toggle:hover { background: var(--hover); }
+.log-toggle:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+
 .logs-tools {
   display: flex;
   gap: 4px;
@@ -487,8 +496,8 @@ mark {
 .toast.warn { border-color: var(--warn); }
 .toast.error { border-color: var(--err); }
 
-/* ---------- 桌面客户端翻译启动卡：醒目主按钮，未检测到客户端时置灰 ---------- */
-.act.i18n-launch-btn {
+/* ---------- 桌面监控卡：环境检测/安装为主操作 ---------- */
+.act.desktop-monitor-btn {
   width: 100%;
   margin-top: 6px;
   justify-content: center;
@@ -498,13 +507,28 @@ mark {
   border-color: transparent;
 }
 
-.act.i18n-launch-btn:hover {
+/* 空会话组不占位，有活跃项时保留原生按钮的焦点与触控命中区。 */
+.mon-sb-active:not(:empty) { display: grid; gap: 4px; }
+
+.act.desktop-monitor-btn:hover {
   background: var(--vscode-button-hoverBackground);
   color: var(--vscode-button-foreground);
 }
 
-.act.i18n-launch-btn:disabled,
-.act.i18n-launch-btn:disabled:hover {
+/* 保留翻译操作，但弱于桌面监控主按钮。 */
+.act.desktop-translation-btn { width: 100%; margin-top: 4px; justify-content: center; }
+
+/* agy 终端入口：主按钮占满剩余宽度，右侧下拉（插件内终端 / 外部终端）贴边；极窄侧栏下换成上下两行 */
+.agy-term-row { display: flex; gap: 4px; margin-top: 4px; align-items: stretch; }
+.agy-term-row .act.desktop-translation-btn { flex: 1 1 auto; width: auto; min-width: 0; margin-top: 0; }
+.agy-mode-sel { flex: 0 1 auto; max-width: 46%; min-width: 0; padding: 0 4px; font: inherit; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--vscode-dropdown-border, var(--border)); border-radius: 4px; }
+.agy-mode-sel:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+@media (max-width: 240px) { .agy-term-row { flex-direction: column; } .agy-mode-sel { max-width: none; padding: 4px; } }
+
+.act.desktop-monitor-btn:disabled,
+.act.desktop-monitor-btn:disabled:hover,
+.act.desktop-translation-btn:disabled,
+.act.desktop-translation-btn:disabled:hover {
   background: transparent;
   color: var(--vscode-disabledForeground, var(--vscode-foreground));
   border-color: var(--border);
@@ -597,6 +621,7 @@ mark {
 @media (max-width: 240px) {
   .kv-key { display: none; }
   .act span { display: none; }
+  .i18n-sb-card .act span { display: block; }
   .act { justify-content: center; }
 }
 

@@ -7,7 +7,7 @@
  * 实现已抽到 resources/shared/client-patch-core.js（唯一源文件），IDE 插件与桌面 MCP 插件共用，避免两份拷贝漂移：
  * - 打包后 VSIX 内：从 ./shared/client-patch-core.js 加载（由 build.ps1 复制）；
  * - 仓库内开发与单测：直接加载 ../../shared/client-patch-core.js。
- * 对外导出与改造前完全一致，调用方（extension.js 与现有单测）无需改动。
+ * 原有导出保持不变，另新增 compareClientDll / updateClientDll（配置面板「客户端」页签用）。
  */
 
 function loadCore() {
@@ -28,4 +28,6 @@ module.exports = {
   checkClientPatch: core.checkClientPatch,
   deployClientPatch: core.deployClientPatch,
   readPeMachine: core.readPeMachine,
+  compareClientDll: core.compareClientDll,
+  updateClientDll: core.updateClientDll,
 };

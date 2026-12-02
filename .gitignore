@@ -73,3 +73,5 @@ agy_path.txt
 *.pref
 
 .tmp*/
+
+docs/*

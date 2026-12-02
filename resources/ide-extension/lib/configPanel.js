@@ -7,7 +7,8 @@
  *
  * 消息协议（webview → host）：
  *   ready | reload | save{raw} | probe{proxy} | scan{proxy} | restart | repair | createDefault
- *   openConfigFile | openLogs | import | export{raw} | copy{text}
+ *   openConfigFile | openLogs | import | export{raw} | copy{text} | setTarget{target} | updateDll
+ *   页签：meta.target=ide 读写 IDE 安装目录的配置；meta.target=client 读写桌面客户端目录的配置（meta.clientAvailable 表示本机找到了客户端）。
  * 消息协议（host → webview）：
  *   init{lang, read, meta, intent?} | lang{lang} | meta{meta} | saved{ok, error?} | probeResult{result}
  *   scanResult{result} | imported{raw} | toast{kind, text}
@@ -17,7 +18,9 @@
 const fs = require("fs");
 const crypto = require("crypto");
 const Core = require("./core");
+const path = require("path");
 const { probeProxy } = require("./proxyProbe");
+const { compareClientDll, updateClientDll } = require("./clientPatch");
 
 class ConfigPanel {
   /** @type {ConfigPanel | undefined} */
@@ -39,6 +42,10 @@ class ConfigPanel {
    * @property {() => string} lang             当前界面语言（zh-cn / en / ru）
    * @property {() => string} languagePref     语言偏好（auto / zh-cn / en / ru）
    * @property {(lang: string) => Promise<void>} setLanguage 切换界面语言
+   * @property {() => string} clientDir 当前选定的桌面客户端目录（本机没有客户端时为空串）
+   * @property {(dir: string) => import("./configStore").ConfigStore} makeClientStore 客户端目录的 ConfigStore（备份目录与 IDE 分开）
+   * @property {string} payloadDll 插件内置的 version.dll 路径（更新客户端 DLL 的唯一来源）
+   * @property {() => Promise<boolean>} restartClient 经用户确认后重启桌面客户端；已重启返回 true
    */
 
   /**
@@ -70,6 +77,13 @@ class ConfigPanel {
   /** @param {PanelDeps} deps @param {"onboarding" | "scan" | undefined} intent */
   constructor(deps, intent) {
     this.deps = deps;
+    /** 当前页签：ide=IDE 安装目录的配置；client=桌面客户端目录的配置 */
+    this.target = "ide";
+    /** 客户端的配置或 DLL 已改、但客户端还没重启 */
+    this.clientPending = false;
+    /** @type {import("./configStore").ConfigStore | null} */
+    this.clientStore = null;
+    this.clientStoreDir = "";
     // Webview 加载完成（ready）后随首个 init 下发一次，避免脚本尚未就绪时消息丢失
     this.pendingIntent = intent;
     const { vscode, extensionUri } = deps;
@@ -92,19 +106,73 @@ class ConfigPanel {
     void this.panel.webview.postMessage(msg);
   }
 
+  /** 客户端目录已不存在（例如被卸载）时回落到 IDE 页签，避免把 IDE 配置当成客户端配置去写 */
+  normalizeTarget() {
+    if (this.target === "client" && !this.deps.clientDir()) this.target = "ide";
+  }
+
+  /** 当前页签的目标目录：ide=IDE 安装目录；client=桌面客户端目录 */
+  targetDir() {
+    return this.target === "client" ? this.deps.clientDir() : this.deps.info.installDir;
+  }
+
+  /** 当前页签的 ConfigStore。客户端用独立备份目录：不与 IDE 共用 last-good-config.json，避免补丁守护恢复 IDE 配置时读到客户端的配置 */
+  currentStore() {
+    if (this.target !== "client") return this.deps.store;
+    const dir = this.deps.clientDir();
+    if (!this.clientStore || this.clientStoreDir !== dir) {
+      this.clientStore = this.deps.makeClientStore(dir);
+      this.clientStoreDir = dir;
+    }
+    return this.clientStore;
+  }
+
   meta() {
+    this.normalizeTarget();
     const { info, guard, isPendingRestart } = this.deps;
+    const clientDir = this.deps.clientDir();
+    const base = { target: this.target, clientAvailable: Boolean(clientDir) };
+    if (this.target !== "client") {
+      return { ...base, installDir: info.installDir, configPath: info.configPath, patch: guard.check(), pendingRestart: isPendingRestart() };
+    }
+    // 客户端：DLL 只比对、不在这里替换；dllStatus 为 same / different / missing / noPayload，界面据此提示「可更新」；是否已被客户端加载无从判断，置 null
+    const cmp = compareClientDll(clientDir, this.deps.payloadDll);
     return {
-      installDir: info.installDir,
-      configPath: info.configPath,
-      patch: guard.check(),
-      pendingRestart: isPendingRestart(),
+      ...base,
+      installDir: clientDir,
+      configPath: path.join(clientDir, "config.json"),
+      patch: { dllExists: fs.existsSync(path.join(clientDir, "version.dll")), dllLoaded: null, dllStatus: cmp.status },
+      pendingRestart: this.clientPending,
     };
+  }
+
+  /** 客户端页签：用插件内置的 version.dll 更新客户端目录里的 DLL（用户点击才执行；新 DLL 在客户端下次启动时加载，不结束任何进程） */
+  runClientDllUpdate() {
+    const { t } = this.deps;
+    const dir = this.deps.clientDir();
+    if (!dir) {
+      this.post({ type: "toast", kind: "warn", text: t("client.notFound") });
+      return;
+    }
+    const r = updateClientDll(dir, this.deps.payloadDll, t);
+    if (!r.ok) {
+      const text = r.reason === "noDllSource"
+        ? t("client.dllNoPayload")
+        : r.reason === "archMismatch"
+          ? t("client.archMismatch", { detail: r.error || "" })
+          : t("client.deployFailed", { error: r.error || r.reason });
+      this.post({ type: "toast", kind: "error", text });
+    } else {
+      if (r.changed) this.clientPending = true;
+      this.post({ type: "toast", kind: "info", text: t(r.changed ? "client.dllUpdated" : "client.dllUpToDate") });
+    }
+    this.postMeta();
   }
 
   /** @param {"onboarding" | "scan"} [intent] */
   postInit(intent) {
-    const read = this.deps.store.read();
+    this.normalizeTarget();
+    const read = this.currentStore().read();
     this.post({ type: "init", lang: this.deps.lang(), languagePref: this.deps.languagePref(), intent, read: { status: read.status, raw: read.raw, error: read.error }, meta: this.meta() });
   }
 
@@ -114,7 +182,13 @@ class ConfigPanel {
 
   /** @param {any} msg */
   async onMessage(msg) {
-    const { vscode, info, store, t } = this.deps;
+    const { vscode, t } = this.deps;
+    // 当前页签（ide / client）的存储与目录
+    this.normalizeTarget();
+    const store = this.currentStore();
+    const dir = this.targetDir();
+    const configPath = dir ? path.join(dir, "config.json") : "";
+    const logsDir = dir ? path.join(dir, "logs") : "";
     try {
       switch (msg?.type) {
         case "ready":
@@ -134,7 +208,9 @@ class ConfigPanel {
           }
           const r = store.write(msg.raw);
           if (r.ok) {
-            this.deps.onSaved();
+            // IDE：标记待重启并刷新状态栏；客户端：DLL 只在客户端启动时读配置，记为待重启客户端
+            if (this.target === "client") this.clientPending = true;
+            else this.deps.onSaved();
             this.post({ type: "saved", ok: true, meta: this.meta() });
           } else {
             this.post({ type: "saved", ok: false, error: r.error });
@@ -144,6 +220,17 @@ class ConfigPanel {
         case "setLanguage": {
           await this.deps.setLanguage(String(msg.lang || "auto"));
           this.post({ type: "lang", lang: this.deps.lang(), languagePref: this.deps.languagePref() });
+          break;
+        }
+        case "setTarget": {
+          // 切换页签：宿主换目标并重发 init；未保存的修改由界面侧拦截，这里不判断
+          const next = msg.target === "client" ? "client" : "ide";
+          if (next === "client" && !this.deps.clientDir()) {
+            this.post({ type: "toast", kind: "warn", text: t("client.notFound") });
+            break;
+          }
+          this.target = next;
+          this.postInit();
           break;
         }
         case "probe": {
@@ -157,11 +244,20 @@ class ConfigPanel {
           break;
         }
         case "restart":
-          await this.deps.restart();
+          if (this.target === "client") {
+            // 客户端：经确认后重启；重启后新 DLL 与新配置才生效，随后清除待重启标记
+            if (await this.deps.restartClient()) this.clientPending = false;
+            this.postMeta();
+          } else await this.deps.restart();
           break;
         case "repair":
-          await this.deps.repair();
-          this.postInit();
+        case "updateDll":
+          // 客户端页签：用插件内置 DLL 更新（用户点击才执行）；IDE 页签：原有的补丁修复
+          if (this.target === "client") this.runClientDllUpdate();
+          else if (msg.type === "repair") {
+            await this.deps.repair();
+            this.postInit();
+          }
           break;
         case "createDefault": {
           // 优先使用插件随附的发布版默认配置（版本号与 DLL 一致），缺失时退回共享核心默认值
@@ -173,20 +269,21 @@ class ConfigPanel {
           }
           const r = store.write(raw);
           if (!r.ok) this.post({ type: "toast", kind: "error", text: r.error });
+          else if (this.target === "client") this.clientPending = true;
           else this.deps.onSaved();
           this.postInit();
           break;
         }
         case "openConfigFile":
-          if (fs.existsSync(info.configPath)) {
-            await vscode.window.showTextDocument(vscode.Uri.file(info.configPath), { preview: false });
+          if (configPath && fs.existsSync(configPath)) {
+            await vscode.window.showTextDocument(vscode.Uri.file(configPath), { preview: false });
           } else {
             this.post({ type: "toast", kind: "warn", text: t("host.configNotExist") });
           }
           break;
         case "openLogs":
-          if (fs.existsSync(info.logsDir)) await vscode.env.openExternal(vscode.Uri.file(info.logsDir));
-          else this.post({ type: "toast", kind: "warn", text: t("ext.logsNotFound", { path: info.logsDir }) });
+          if (logsDir && fs.existsSync(logsDir)) await vscode.env.openExternal(vscode.Uri.file(logsDir));
+          else this.post({ type: "toast", kind: "warn", text: t("ext.logsNotFound", { path: logsDir }) });
           break;
         case "import": {
           const picked = await vscode.window.showOpenDialog({

@@ -56,6 +56,9 @@
 | `child_injection` | bool | `true` | 是否注入子进程 |
 | `traffic_logging` | bool | `false` | 是否记录流量日志 |
 | `diagnostics.agent_ip_probe` | bool | `false` | 是否探测代理出口 IP 并关联 location 日志 |
+| `ui.client_hook` | bool | `true` | 桌面客户端钩子总开关（写在客户端目录的 config.json 里）：打开客户端时自动注入界面翻译与会话摘要；设为 `false` 后重启客户端即还原入口并清理产物 |
+| `ui.client_hook_mode` | string | `"asar"` | 钩子方式: `asar`(等长改写 app.asar 内 package.json 的 main，写入前备份、可还原) / `overlay`(只在 resources/app 生成覆盖目录，不改 app.asar；实测 Antigravity 2.36.0 / Electron 44.9.1 启动时不会加载该目录，所以在当前客户端不生效，仅作为其它客户端版本的备选)；无效值回退 `asar` |
+| `ui.load_notify` | string | `"once"` | DLL 加载提示: `once`(默认，不弹 Windows 窗口，加载结果写入日志目录的 `load-status.json`，由 IDE 插件或桌面客户端用内置提示告知；成功按 DLL 版本只提示一次，配置读取失败进入 BYPASS 时每个新状态提示一次) / `none`(不提示，也不写状态文件) / `messagebox`(使用 Windows 原生弹窗，每次加载都弹)；无效值回退 `once` |
 | `target_processes` | array | `[]` | 目标进程列表 (空=全部) |
 | `proxy_rules.allowed_ports` | array | `[80, 443]` | 端口白名单 (空=全部) |
 | `proxy_rules.dns_mode` | string | `"direct"` | DNS策略: `direct`(直连) / `proxy`(走代理) |

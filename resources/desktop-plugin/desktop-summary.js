@@ -1,0 +1,211 @@
+// @ts-check
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const crypto = require("crypto");
+
+function shared(name, dev) {
+  const packaged = path.join(__dirname, "shared", name);
+  return require(fs.existsSync(packaged) ? packaged : path.join(__dirname, dev, name));
+}
+const Core = shared("summary-core.js", "../shared");
+const { SummaryData } = shared("summary-data.js", "../shared");
+const { SummaryBridge } = shared("summaryBridge.js", "../ide-extension/lib");
+const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
+const { readSessionActivity } = shared("session-activity.js", "../shared");
+const PriceSync = shared("price-sync.js", "../shared");
+const { findClientDirs } = shared("client-patch-core.js", "../shared");
+
+const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "prices"];
+const own = (v, key) => Object.prototype.hasOwnProperty.call(v, key);
+const root = (home) => path.join(home, ".gemini", "antigravity-proxy");
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const uid = () => process.pid + "." + crypto.randomBytes(8).toString("hex");
+function resolveDataDir(arg, env, home) {
+  return [arg, env].find((v) => typeof v === "string" && path.isAbsolute(v) && !v.includes("$" + "{")) || path.join(root(home), "desktop-data");
+}
+
+/** 只接受已证实的 Windows 链：本进程 → 同一安装根的 language_server.exe → Antigravity.exe。 */
+function matchDesktopOwner(rows, parentPid, dirs) {
+  if (!Array.isArray(rows) || rows.length !== 2 || !Number.isSafeInteger(parentPid) || parentPid <= 0) return null;
+  const [ls, owner] = rows;
+  if (ls?.ProcessId !== parentPid || !Number.isSafeInteger(owner?.ProcessId) || owner.ProcessId <= 0 ||
+      owner.ProcessId === ls.ProcessId || ls.ParentProcessId !== owner.ProcessId || owner.ParentProcessId === ls.ProcessId || owner.ParentProcessId === owner.ProcessId ||
+      String(ls.Name).toLowerCase() !== "language_server.exe" || String(owner.Name).toLowerCase() !== "antigravity.exe") return null;
+  const canon = (p) => typeof p === "string" && path.win32.isAbsolute(p) ? path.win32.normalize(p).toLowerCase() : "";
+  return dirs.some((dir) => !!canon(dir) && canon(ls.ExecutablePath) === canon(path.win32.join(dir, "resources", "bin", "language_server.exe")) &&
+    canon(owner.ExecutablePath) === canon(path.win32.join(dir, "Antigravity.exe"))) ? owner.ProcessId : null;
+}
+
+/** 获取父链只查询两个确切 PID 的四个身份属性，不枚举系统进程、不读命令行。失败只停用摘要桥。 */
+async function inspectDesktopOwner() {
+  if (process.platform !== "win32" || !process.env.SystemRoot || !Number.isSafeInteger(process.ppid) || process.ppid <= 0) return null;
+  const dirs = findClientDirs();
+  if (!dirs.length) return null;
+  const script = ["$ErrorActionPreference='Stop'", "$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+    "$props=@('ProcessId','ParentProcessId','Name','ExecutablePath')", "$p=Get-CimInstance Win32_Process -Property $props -Filter 'ProcessId=" + process.ppid + "'",
+    "if(!$p -or $p.Name -ine 'language_server.exe' -or $p.ParentProcessId -le 0){return}",
+    "$g=Get-CimInstance Win32_Process -Property $props -Filter ('ProcessId='+[uint32]$p.ParentProcessId)",
+    "if(!$g -or $g.Name -ine 'Antigravity.exe'){return}", "@($p,$g) | Select-Object -Property $props | ConvertTo-Json -Compress"].join(";");
+  const exe = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise((resolve) => {
+    require("child_process").execFile(exe, ["-NoProfile", "-NoLogo", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { timeout: 5000, maxBuffer: 16384, windowsHide: true, encoding: "utf8" }, (err, text) => {
+        if (err) return resolve(null);
+        try { resolve(matchDesktopOwner(JSON.parse(text), process.ppid, dirs)); } catch { resolve(null); }
+      });
+  });
+}
+
+/** 只接受本宿主的完整补丁；拒绝整笔越域写而非部分成功。空字段数组合法，绝不能回退默认。 */
+function validate(patch) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some((k) => !KEYS.includes(k))) throw new Error("invalid_setting");
+  const out = {};
+  for (const k of Object.keys(patch)) {
+    const v = patch[k];
+    if (k === "enabled" ? typeof v !== "boolean" : k === "style" ? !Core.STYLES.includes(v) : k === "unit" ? !Core.UNITS.includes(v) : k === "clientPlacement" ? !Core.PLACEMENTS.includes(v) : ["clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync"].includes(k) ? typeof v !== "boolean" : false) throw new Error("invalid_setting");
+    if (k === "clientTitleFields" || k === "clientUsageFields") {
+      const kind = k === "clientTitleFields" ? "title" : "usage";
+      if (!Array.isArray(v) || v.length > 16 || v.some((x) => !own(Core.FIELDS[kind], typeof x === "string" ? x : x?.id))) throw new Error("invalid_setting");
+      out[k] = Core.serializeFields(Core.sanitizeFields(kind, v, Core.CLIENT_DEFAULT_FIELDS));
+    } else if (k === "prices") {
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("invalid_setting");
+      out[k] = Core.sanitizeUserPrices(v);
+    } else out[k] = v;
+  }
+  return out;
+}
+
+/** 登记里的价目是内置与用户项的合并值。首次迁移只带差异，避免冻结以后的内置调价。 */
+function migrate(home) {
+  const file = path.join(root(home), "client-hook.json");
+  try {
+    if (fs.statSync(file).size > 512 * 1024) return {};
+    const c = JSON.parse(fs.readFileSync(file, "utf8"))?.summary?.config;
+    if (!c || typeof c !== "object") return {};
+    const patch = {};
+    for (const k of KEYS) if (own(c, k)) {
+      try { Object.assign(patch, validate({ [k]: c[k] })); } catch { /* 单个旧键损坏不丢其余偏好。 */ }
+    }
+    for (const [k, v] of Object.entries(patch.prices || {})) {
+      const builtin = Core.DEFAULT_PRICES[k];
+      if (builtin && ["input", "cacheRead", "output"].every((key) => builtin[key] === v[key])) delete patch.prices[k];
+    }
+    return patch;
+  } catch { return {}; }
+}
+
+/** 完整内容先写私有临时文件；首次建立用硬链接保证已有设置永不被并发迁移覆盖。 */
+function writeAtomic(file, data, initial) {
+  const tmp = file + "." + uid() + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", flag: "wx", mode: 0o600 });
+    if (initial) {
+      try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== "EEXIST") throw e; }
+    } else fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+function createDesktopSummary(opts = {}) {
+  const home = opts.home || os.homedir();
+  const dataDir = resolveDataDir(opts.dataDir, opts.pluginData, home);
+  const file = path.join(dataDir, "summary-settings.json");
+  const priceFile = path.join(dataDir, "price-sync.json");
+  const data = opts.data || new SummaryData({ homeDir: home });
+  function read() {
+    // 仅 ENOENT 触发一次性迁移。现有文件损坏时保留现场，不覆盖用户设置。
+    let text;
+    try { text = fs.readFileSync(file, "utf8"); } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      writeAtomic(file, { v: 1, settings: migrate(home) }, true);
+      text = fs.readFileSync(file, "utf8");
+    }
+    const j = JSON.parse(text);
+    if (!j || j.v !== 1 || !j.settings || typeof j.settings !== "object") throw new Error("invalid_store");
+    return validate(j.settings);
+  }
+  function getConfig() {
+    // 同步价目只读本地缓存文件（不联网）；priceSync 为 false 时 sanitizeConfig 会忽略它
+    const full = Core.sanitizeConfig({ ...read(), syncedPrices: PriceSync.loadPrices(priceFile) });
+    return Object.fromEntries(KEYS.map((k) => [k, full[k]]));
+  }
+  async function saveConfig(patch) {
+    try {
+      const update = validate(patch);
+      read();
+      // 同一目录可有多个 MCP 进程。持锁后重读再合并，避免不同面板最后一次写覆盖另一键。
+      const lock = file + ".lock";
+      const ticket = lock + "." + uid();
+      fs.writeFileSync(ticket, String(process.pid), { flag: "wx", mode: 0o600 });
+      let locked = false;
+      try {
+        for (let i = 0; i < 50 && !locked; i++) {
+          try { fs.linkSync(ticket, lock); locked = true; } catch (e) {
+            if (e.code !== "EEXIST") throw e;
+            // 只让一个回收者二次核实死进程，绝不按锁龄删除活跃写入者的锁。
+            let reaper;
+            try {
+              reaper = fs.openSync(lock + ".reap", "wx", 0o600);
+              const owner = Number(fs.readFileSync(lock, "utf8"));
+              if (Number.isSafeInteger(owner) && owner > 0) {
+                try { process.kill(owner, 0); } catch (gone) { if (gone.code === "ESRCH") fs.unlinkSync(lock); }
+              }
+            } catch { /* 正由另一进程持有或已经释放。 */ }
+            finally { if (reaper !== undefined) { fs.closeSync(reaper); fs.rmSync(lock + ".reap", { force: true }); } }
+            await sleep(12);
+          }
+        }
+        if (!locked) throw new Error("settings_busy");
+        writeAtomic(file, { v: 1, settings: { ...read(), ...update } }, false);
+      } finally { if (locked) fs.rmSync(lock, { force: true }); fs.rmSync(ticket, { force: true }); }
+      return { ok: true };
+    } catch (e) { return { ok: false, reason: ["settings_busy", "invalid_setting"].includes(e.message) ? e.message : "settings_io" }; }
+  }
+  // 语言来自当前打开面板，不落盘；避免两个窗口相互修改偏好或依赖 IDE 语言。
+  const getUsage = (lang = "zh-cn") => buildUsageView({ host: "desktop", summaryData: data,
+    getSummaryConfig: () => ({ ...getConfig(), lang: Core.resolveLang(lang) }), getUserPrices: () => read().prices || {} });
+  const inspectOwner = opts.inspectOwner || inspectDesktopOwner;
+  // 模型价目同步：到期才联网（每天至多成功一次），只取官方价目写入本地缓存；priceSync 关闭、设置损坏或没有 fetcher 时不联网，失败静默，不影响摘要
+  const syncPrices = async () => {
+    if (closed || !opts.fetcher) return;
+    try { if (read().priceSync === false) return; } catch { return; }
+    await PriceSync.syncIfDue({ file: priceFile, fetcher: opts.fetcher, proxy: opts.getProxy ? opts.getProxy() : null });
+  };
+  let start, refresh, bridge, priceTimer;
+  // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
+  let bridgeState = "pending";
+  let closed = false;
+  return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => bridge ? bridge.readHostMeta("desktop", id) : { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
+    start() {
+      if (closed) return Promise.reject(new Error("closed"));
+      if (!start) start = Promise.resolve().then(inspectOwner).then(async (desktopOwnerPid) => {
+        // 全局插件也能被 IDE/CLI 启动；保留这些宿主的标准 stdio，但绝不把它们登记为桌面窗口的桥。
+        if (closed || !Number.isSafeInteger(desktopOwnerPid) || desktopOwnerPid <= 0) {
+          // 只记录原因枚举：非 Windows 没有父链校验；其余情况是未能证明由桌面客户端启动（IDE/命令行启动属正常）
+          if (!closed) bridgeState = process.platform === "win32" ? "ownerUnproven" : "unsupportedPlatform";
+          return 0;
+        }
+        bridge = new SummaryBridge({ host: "desktop", desktopOwnerPid, registryDir: path.join(root(home), "desktop-summary-bridge"), data, getConfig, getUsage,
+          getActivity: (id) => readSessionActivity("desktop", id, { home }), scripts: [], log: () => {}, onAction: () => ({ handled: false }),
+          updateConfig: async (p) => { const r = await saveConfig(p); if (!r.ok) throw new Error(r.reason); } });
+        const port = await bridge.start();
+        if (closed) { bridge.dispose(); return 0; }
+        bridgeState = "running";
+        refresh = setInterval(() => bridge.writeRegistry(), 60000);
+        refresh.unref();
+        // 价目同步：启动后稍等再取，之后每小时检查一次是否到期（到期才联网）；任何失败都不抛出
+        setTimeout(() => void syncPrices().catch(() => {}), 8000).unref();
+        priceTimer = setInterval(() => void syncPrices().catch(() => {}), 3600000);
+        priceTimer.unref();
+        return port;
+      }).catch((e) => { start = null; bridgeState = "startFailed"; throw e; });
+      return start;
+    },
+    dispose() { closed = true; clearInterval(refresh); clearInterval(priceTimer); if (bridge?.server) bridge.dispose(); },
+  };
+}
+
+module.exports = { createDesktopSummary, resolveDataDir, matchDesktopOwner, KEYS };

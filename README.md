@@ -209,7 +209,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 | 设置项 | 默认 | 说明 |
 |:--|:--|:--|
-| `antigravityProxy.language` | `auto` | 界面语言：`auto` / `zh-cn` / `en` / `ru` |
+| `antigravityProxy.language` | `auto` | 界面语言：`auto`（跟随系统 / IDE 显示语言，识别不了回落简体中文）/ `zh-cn` / `en` / `ru`；默认 `auto` |
 | `antigravityProxy.patchGuard.autoRestore` | `true` | 启动时自动恢复被更新清除的补丁 |
 | `antigravityProxy.statusBar.enabled` | `true` | 是否显示状态栏 |
 | `antigravityProxy.statusBar.probeIntervalSeconds` | `60` | 代理连通检测间隔（秒）；`0` 只在启动和保存后检测 |
@@ -364,6 +364,12 @@ Antigravity 自动更新可能会删除安装目录里的补丁文件：
 - 不参与本项目的构建与发布；本项目代码为从零实现并持续维护，并非原 DLL 的源码；
 - 本仓库不分发原帖中的 DLL，如需获取请前往原帖：https://linux.do/t/topic/1189424；
 - 若原帖作者希望移除相关内容，请提 Issue，我会第一时间配合。
+
+## 参考与致谢
+
+- [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（作者 WhiteBr1ck，MIT 协议）：面向 Antigravity 桌面客户端的增强工具。本项目监控页中的折算费用与价目、用量看板、缓存异常标注等功能参考了它的思路与交互，感谢作者的开源分享；
+- agy-powertools 只覆盖桌面客户端，IDE 插件一侧的注入方式与数据链路和它差异很大，由本项目自行研究实现；本项目仅借鉴思路，代码均为自行编写，未直接复制其源码（日后若直接引用，将保留其 MIT 版权声明）；
+- 内置的 Gemini 默认价目（美元 / 百万 Token）取自 [Google AI Studio 官方定价页](https://aistudio.google.com/docs/pricing)；折算费用仅供参考，Antigravity 实际按额度计费。
 
 ---
 

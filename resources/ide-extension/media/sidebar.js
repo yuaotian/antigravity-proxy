@@ -28,24 +28,30 @@
   const LANG_CODE = { "zh-cn": "中", en: "EN", ru: "RU" };
   const langCode = () => LANG_CODE[LANG] || "EN";
 
+  /** @typedef {{id:number, ts:string, level:string, text:string, source:string}} SidebarLogLine */
   /** 本地状态（宿主模型 + 日志缓冲 + 过滤条件） */
   const state = {
     /** @type {any} */
     model: null,
-    /** @type {{id:number, ts:string, level:string, text:string, source:string}[]} */
+    /** @type {SidebarLogLine[]} */
     logs: [],
+    /** 暂停时冻结可查看的快照，收起期间继续接收的行仅进入实时缓冲。 @type {SidebarLogLine[]|null} */
+    pausedLogs: null,
     filter: { level: "all", query: "" },
     paused: false,
+    logsCollapsed: true,
     autoScroll: true,
     /** 当前日志文件（语言切换重建骨架后要恢复页脚） */
     logFile: "",
     /** @type {Record<string, any>} */
     settings: {},
-    /** @type {{ candidateCount: number, activeCount: number, latestCandidate: any } | null} */
+    /** @type {{ candidateCount: number, activeCount: number, activeSessions?: {hostSource:string,sessionId:string,shortId:string}[] } | null} */
     monitorSummary: null,
     /** @type {any} */
     announcement: null,
     annCollapsed: false,
+    /** 只保存最近一次手动选择；新公告使用自己的默认值。 @type {{key:string,collapsed:boolean}|null} */
+    annPreference: null,
     previewEffectId: "ribbons",
   };
 
@@ -63,12 +69,15 @@
     if (saved) {
       if (saved.filter) state.filter = { level: saved.filter.level || "all", query: saved.filter.query || "" };
       state.paused = !!saved.paused;
+      if (typeof saved.annPreference?.key === "string" && typeof saved.annPreference.collapsed === "boolean") {
+        state.annPreference = saved.annPreference;
+      }
     }
   } catch { /* 忽略损坏状态 */ }
 
   const saveState = () => {
     try {
-      vscode.setState({ filter: state.filter, paused: state.paused });
+      vscode.setState({ filter: state.filter, paused: state.paused, annPreference: state.annPreference });
     } catch { /* 忽略 */ }
   };
 
@@ -128,6 +137,46 @@
   /** @type {Record<string, HTMLElement>} */
   const refs = {};
 
+  /** 同步可见性、箭头和读屏状态；键盘和鼠标使用同一个开关，不移动焦点。
+   * @param {HTMLElement} button @param {HTMLElement} body @param {boolean} collapsed @param {string} title */
+  function setDisclosure(button, body, collapsed, title) {
+    body.hidden = collapsed;
+    button.title = title + " · " + T(collapsed ? "ui.expand" : "ui.collapse");
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-expanded", String(!collapsed));
+    const arrow = button.querySelector(".codicon");
+    if (arrow) arrow.className = collapsed ? "codicon codicon-chevron-right" : "codicon codicon-chevron-down";
+  }
+
+  /** 只报告对方状态，不从 IDE 侧栏安装、修复或打开桌面插件。 @type {Record<string, string>} */
+  const DESKTOP_CONTROLS = {
+    noClient: "client.hubNoClient", checking: "client.hubChecking", missing: "client.hubMissing", incomplete: "client.hubIncomplete",
+    missingUnverified: "client.hubListUnavailable", partialUnverified: "client.hubPartialUnverified", disabled: "client.hubDisabled",
+    ready: "client.hubReady", copied: "client.hubCopied", conflict: "client.hubConflict", noSource: "client.hubNoSource", unknown: "client.hubUnknown",
+  };
+
+  /** 状态变化只更新本卡，不重建侧栏或打断搜索输入。 */
+  function applyDesktopSettings() {
+    const primary = /** @type {HTMLButtonElement} */ (refs["desktop-monitor-btn"]);
+    if (!primary) return;
+    const status = state.settings.desktopMonitorState || (state.settings.desktopClientInstalled ? "unknown" : "noClient");
+    const hintKey = Object.hasOwn(DESKTOP_CONTROLS, status) ? DESKTOP_CONTROLS[status] : DESKTOP_CONTROLS.unknown;
+    const labelKey = "client.hubDetect";
+    const facts = state.settings.desktopPluginFacts;
+    refs["desktop-monitor-hint"].textContent = [T(hintKey), facts?.version ? "v" + facts.version : "", facts ? T(facts.enabled === true ? "peer.on" : facts.enabled === false ? "peer.off" : "peer.unknown") : ""].filter(Boolean).join(" · ");
+    refs["desktop-monitor-label"].textContent = T(labelKey);
+    primary.title = T(labelKey);
+    primary.disabled = status === "checking";
+    // PowerShell 7：宿主探测到已安装时显示「✅已安装」并禁用安装动作；探测结果随设置推送，语言切换重建骨架后也会重新应用
+    const pwshBtn = /** @type {HTMLButtonElement} */ (refs["pwsh-install-btn"]);
+    if (pwshBtn && refs["pwsh-label"]) {
+      const done = Boolean(state.settings.pwshInstalled);
+      refs["pwsh-label"].textContent = T(done ? "pwsh.installedBtn" : "pwsh.install");
+      pwshBtn.disabled = done;
+      pwshBtn.title = done ? T("pwsh.present", { path: state.settings.pwshPath || "" }) : T("pwsh.install");
+    }
+  }
+
   function buildSkeleton() {
     document.documentElement.lang = (I18n && I18n.HTML_LANG[LANG]) || "en";
     app.textContent = "";
@@ -151,16 +200,40 @@
       updateBtn,
     );
 
-    // ---- 桌面客户端翻译启动卡（中/俄界面；本机未检测到客户端时按钮置灰） ----
-    const clientInstalled = Boolean(state.settings && state.settings.desktopClientInstalled);
-    const i18nLaunchBtn = h("button", {
-      class: "act i18n-launch-btn", id: "i18n-launch-btn",
-      on: { click: () => post({ type: "action", action: "launchDesktopI18n" }) },
-    }, icon("globe"), h("span", { text: T("client.i18nLaunch") }));
-    i18nLaunchBtn.disabled = !clientInstalled;
-    i18nLaunchBtn.title = clientInstalled ? T("client.i18nLaunch") : T("client.i18nNoClient");
-    const i18nHint = h("div", { class: "meta", id: "i18n-launch-hint", text: clientInstalled ? T("client.i18nLaunchHint") : T("client.i18nNoClient") });
-    const i18nCard = h("section", { class: "card i18n-sb-card" }, i18nHint, i18nLaunchBtn);
+    // 桌面监控为主操作；下方为带临时代理的 agy 终端入口，不参与插件安装。
+    const hubTitle = h("div", { class: "card-head" }, h("span", { text: T("client.desktopHubTitle") }));
+    const hubHint = h("div", { id: "desktop-monitor-hint", class: "meta", role: "status" });
+    const hubLabel = h("span");
+    const hubBtn = h("button", { class: "act desktop-monitor-btn", id: "desktop-monitor-btn",
+      on: { click: () => post({ type: "action", action: "refreshDesktopMonitor" }) },
+    }, icon("pulse"), hubLabel);
+    // 原「翻译界面启动桌面客户端」已并入默认行为（客户端打开即按界面语言自动翻译），此处入口改为带临时代理的 agy 终端
+    // agy 终端入口：主按钮 + 右侧下拉（插件内终端 / 外部终端）。下拉选择只记在本页状态里，点击时随动作回传，宿主按白名单取值
+    const agyMode = () => (state.settings.agyTerminalMode === "external" ? "external" : "internal");
+    const agyTermBtn = h("button", {
+      class: "act desktop-translation-btn", id: "agy-term-btn", title: T("agy.openTemp"),
+      on: { click: () => post({ type: "action", action: "openAgyTerminal", mode: agyMode() }) },
+    }, icon("terminal"), h("span", { text: T("agy.openTemp") }));
+    const agyModeSel = /** @type {HTMLSelectElement} */ (h("select", {
+      class: "agy-mode-sel", id: "agy-mode-sel", title: T("agy.modeTitle"), "aria-label": T("agy.modeTitle"),
+      on: { change: (e) => { state.settings.agyTerminalMode = e.target.value === "external" ? "external" : "internal"; } },
+    }, ...["internal", "external"].map((m) => h("option", { value: m, text: T(m === "external" ? "agy.modeExternal" : "agy.modeInternal") }))));
+    agyModeSel.value = agyMode();
+    // PowerShell 7 安装入口：agy 终端优先使用 pwsh，缺失时可在此主动安装；点击只回传动作名，下载与提权都在宿主侧执行。
+    // 已安装时的「✅已安装」状态由 applyDesktopSettings 按宿主推送的 pwshInstalled 刷新
+    const pwshLabel = h("span", { text: T("pwsh.install") });
+    const pwshBtn = h("button", {
+      class: "act desktop-translation-btn", id: "pwsh-install-btn", title: T("pwsh.install"),
+      on: { click: () => { if (!state.settings.pwshInstalled) post({ type: "action", action: "installPwsh" }); } },
+    }, icon("cloud-download"), pwshLabel);
+    const i18nCard = h("section", { class: "card i18n-sb-card" }, hubTitle, hubHint, hubBtn,
+      h("div", { class: "agy-term-row" }, agyTermBtn, agyModeSel), pwshBtn);
+    refs["desktop-monitor-hint"] = hubHint;
+    refs["desktop-monitor-label"] = hubLabel;
+    refs["desktop-monitor-btn"] = hubBtn;
+    refs["pwsh-label"] = pwshLabel;
+    refs["pwsh-install-btn"] = pwshBtn;
+    applyDesktopSettings();
 
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----
     const monitorSummaryText = h("div", { class: "mon-sb-summary", id: "mon-sb-summary", text: T("side2.monitorEmpty") });
@@ -175,11 +248,12 @@
         h("button", { class: "mini", title: T("side.openMonitor"), on: { click: () => post({ type: "action", action: "openMonitor" }) } }, icon("link-external")),
       ),
       monitorSummaryText,
+      h("div", { id: "mon-sb-active", class: "mon-sb-active" }),
       monitorHint,
       monitorOpenBtn,
     );
 
-    // ---- 公开重置公告轻卡（位于会话摘要与状态卡之间，支持折叠与纯前端预览） ----
+    // 侧栏优先展示公开公告；完整监控页仍遵循会话、指标、公告、趋势、请求的顺序。
     const sbAnnText = h("div", { class: "sb-ann-text", id: "sb-ann-text", text: T("ann.empty") });
     const sbAnnMeta = h("div", { class: "meta", id: "sb-ann-meta", text: "" });
     const sbAnnScope = h("div", { class: "sb-ann-scope", id: "sb-ann-scope", text: T("ann.scopeTitle") });
@@ -219,18 +293,16 @@
         h("span", { text: T("ann.sectionTitle") }),
         h("span", { class: "badge", id: "sb-ann-badge", hidden: true }),
         h("button", {
-          class: "mini", id: "sb-ann-toggle", title: state.annCollapsed ? T("ui.expand") : T("ui.collapse"),
-          "aria-expanded": state.annCollapsed ? "false" : "true",
+          class: "mini", id: "sb-ann-toggle", "aria-controls": "sb-ann-body",
           on: {
             click: () => {
               state.annCollapsed = !state.annCollapsed;
-              const body = refs["sb-ann-body"];
-              if (body) body.hidden = state.annCollapsed;
-              const btn = refs["sb-ann-toggle"];
-              if (btn) {
-                btn.title = state.annCollapsed ? T("ui.expand") : T("ui.collapse");
-                btn.setAttribute("aria-expanded", state.annCollapsed ? "false" : "true");
+              const key = state.announcement?.latest?.claimKey;
+              if (key && state.announcement.hasAnnouncement) {
+                state.annPreference = { key, collapsed: state.annCollapsed };
+                saveState();
               }
+              setDisclosure(refs["sb-ann-toggle"], sbAnnBody, state.annCollapsed, T("ann.sectionTitle"));
             },
           },
         }, icon(state.annCollapsed ? "chevron-right" : "chevron-down")),
@@ -343,6 +415,7 @@
     const pauseBtn = h("button", { class: "mini", id: "log-pause", title: state.paused ? T("logs.resume") : T("logs.pause"), on: {
       click: () => {
         state.paused = !state.paused;
+        state.pausedLogs = state.paused ? state.logs.slice() : null;
         saveState();
         pauseBtn.title = state.paused ? T("logs.resume") : T("logs.pause");
         pauseBtn.classList.toggle("active", state.paused);
@@ -356,17 +429,28 @@
       state.autoScroll = logsList.scrollTop + logsList.clientHeight >= logsList.scrollHeight - 12;
     });
 
-    const logsCard = h("section", { class: "card logs-card" },
-      h("div", { class: "card-head" },
-        h("span", { text: T("side2.logsTitle") }),
-        h("button", { class: "mini", title: T("logs.openPanel"), on: { click: () => post({ type: "action", action: "openLogWindow" }) } }, icon("window")),
-      ),
-      h("div", { class: "logs-tools" }, levelSelect, search, pauseBtn),
-      logsList,
+    // 收起时只保留有界内存缓冲，展开再一次性按当前筛选补画日志。
+    const logsBody = h("div", { id: "logs-body" },
+      h("div", { class: "logs-tools" }, levelSelect, search, pauseBtn), logsList,
       h("div", { class: "logs-foot" },
         h("span", { class: "log-file", id: "log-file", text: T("logs.noFile") }),
         h("span", { class: "log-count", id: "log-count", text: "" }),
       ),
+    );
+    const logsToggle = h("button", { class: "log-toggle", id: "log-toggle", "aria-controls": "logs-body",
+      on: { click: () => {
+        state.logsCollapsed = !state.logsCollapsed;
+        setDisclosure(logsToggle, logsBody, state.logsCollapsed, T("side2.logsTitle"));
+        if (!state.logsCollapsed) renderLogs(true);
+      } },
+    }, icon("chevron-right"), h("span", { text: T("side2.logsTitle") }));
+    setDisclosure(logsToggle, logsBody, state.logsCollapsed, T("side2.logsTitle"));
+    const logsCard = h("section", { class: "card logs-card" },
+      h("div", { class: "card-head" },
+        logsToggle,
+        h("button", { class: "mini", title: T("logs.openPanel"), on: { click: () => post({ type: "action", action: "openLogWindow" }) } }, icon("window")),
+      ),
+      logsBody,
     );
     refs["logs-list"] = logsList;
     refs["log-file"] = /** @type {any} */ (logsCard.querySelector("#log-file"));
@@ -393,13 +477,14 @@
 
     app.append(h("div", { class: "sb" },
       head,
-      h("div", { class: "sb-scroll" }, monitorCard, i18nCard, sbAnnCard, statusCard, ipCard, gemCard, logsCard, actionGrid),
+      h("div", { class: "sb-scroll" }, sbAnnCard, monitorCard, i18nCard, statusCard, ipCard, gemCard, actionGrid, logsCard),
       h("div", { class: "toast", id: "toast", hidden: true }),
     ));
 
     // 重新缓存节点引用（骨架重建后旧引用失效）
     refs["mon-sb-summary"] = /** @type {any} */ (app.querySelector("#mon-sb-summary"));
     refs["mon-sb-hint"] = /** @type {any} */ (app.querySelector("#mon-sb-hint"));
+    refs["mon-sb-active"] = app.querySelector("#mon-sb-active");
     refs["sb-ann-body"] = /** @type {any} */ (app.querySelector("#sb-ann-body"));
     refs["sb-ann-toggle"] = /** @type {any} */ (app.querySelector("#sb-ann-toggle"));
     refs["sb-ann-text"] = /** @type {any} */ (app.querySelector("#sb-ann-text"));
@@ -819,15 +904,16 @@
   /** @param {boolean} [force] 强制整表重建（过滤条件变化时） */
   function renderLogs(force = false) {
     const list = refs["logs-list"];
-    if (!list) return;
-    const filtered = state.logs.filter(matchesFilter).slice(-MAX_RENDERED);
+    if (!list || state.logsCollapsed) return;
+    const source = state.pausedLogs || state.logs;
+    const filtered = source.filter(matchesFilter).slice(-MAX_RENDERED);
     list.textContent = "";
     const frag = document.createDocumentFragment();
     for (const line of filtered) frag.append(renderLine(line, state.filter.query));
     list.append(frag);
     const count = refs["log-count"];
     if (count) {
-      count.textContent = T("logs.count", { shown: filtered.length, total: state.logs.length });
+      count.textContent = T("logs.count", { shown: filtered.length, total: source.length });
     }
     if (!state.paused && state.autoScroll) list.scrollTop = list.scrollHeight;
     if (force) state.autoScroll = true;
@@ -838,7 +924,7 @@
     if (!Array.isArray(lines) || lines.length === 0) return;
     state.logs.push(...lines);
     if (state.logs.length > MAX_WEBVIEW_LINES) state.logs.splice(0, state.logs.length - MAX_WEBVIEW_LINES);
-    if (state.paused) return;
+    if (state.paused || state.logsCollapsed) return;
     const list = refs["logs-list"];
     if (!list) return;
     const added = lines.filter(matchesFilter);
@@ -865,6 +951,8 @@
   /** @param {any} snapshot */
   function resetLogs(snapshot) {
     state.logs = Array.isArray(snapshot?.lines) ? snapshot.lines.slice(-MAX_WEBVIEW_LINES) : [];
+    // 文件切换或截断时以新快照为准，暂停也不展示上一文件的旧行。
+    state.pausedLogs = state.paused ? state.logs.slice() : null;
     setLogFile(snapshot?.file);
     state.autoScroll = true;
     renderLogs(true);
@@ -893,13 +981,24 @@
     const sumEl = refs["mon-sb-summary"];
     const hintEl = refs["mon-sb-hint"];
     if (!sumEl) return;
+    // 真实会话列表按身份和顺序变化才替换，后台轮询不会打断键盘焦点。
+    const sessionBox = refs["mon-sb-active"];
+    if (sessionBox) {
+      const active = summary?.activeSessions || [];
+      const signature = JSON.stringify([document.documentElement.lang, active]);
+      if (sessionBox.dataset.signature !== signature) {
+        sessionBox.dataset.signature = signature;
+        sessionBox.replaceChildren(...active.map((c) => h("button", { class: "act", type: "button", title: T("mon.g.sdOpenRequests"),
+          on: { click: () => post({ type: "openActiveSession", hostSource: c.hostSource, sessionId: c.sessionId }) } }, icon("pulse"), c.hostSource + " · #" + c.shortId)));
+      }
+    }
     if (!summary || !summary.candidateCount) {
       sumEl.textContent = T("side2.monitorEmpty");
       if (hintEl) hintEl.textContent = T("side2.monitorHint");
       return;
     }
     sumEl.textContent = T("side2.monitorCandidates", { count: summary.candidateCount, active: summary.activeCount || 0 });
-    if (hintEl) hintEl.textContent = T("side2.monitorHint");
+    if (hintEl) hintEl.textContent = T("mon.g.sdCoverage");
   }
 
   /** 渲染窄侧栏的公开重置公告轻卡 */
@@ -910,6 +1009,10 @@
     const badgeEl = refs["sb-ann-badge"];
     const linkEl = refs["sb-ann-link"];
     const latest = ann && ann.hasAnnouncement ? ann.latest : null;
+    const pref = state.annPreference;
+    // 只复用同一条可信公告的手动状态；离线缓存沿用原发布时间的默认值。
+    state.annCollapsed = pref && latest?.claimKey === pref.key ? pref.collapsed : Boolean(ann?.defaultCollapsed);
+    if (refs["sb-ann-toggle"]) setDisclosure(refs["sb-ann-toggle"], refs["sb-ann-body"], state.annCollapsed, T("ann.sectionTitle"));
     if (textEl) {
       if (!latest) {
         textEl.textContent = T("ann.empty");
@@ -990,6 +1093,10 @@
       }
       case "model":
         applyModel(msg.model);
+        break;
+      case "settings":
+        Object.assign(state.settings, msg.settings || {});
+        applyDesktopSettings();
         break;
       case "monitorSummary":
         applyMonitorSummary(msg.summary);

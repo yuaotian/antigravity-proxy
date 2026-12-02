@@ -5,6 +5,32 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Core = require("../../shared/monitor-core.js");
 
+test("缓存骤降标注：同模型上一条命中率 >= 50% 且本条 < 20% 才标出；口径未知、出错、输入过小不误报", () => {
+  const mk = (id, model, input, cache, extra) => ({ id, model, status: "ok", inputTokens: input, cacheReadTokens: cache, tsMs: null, ...extra });
+  // 请求列表最新在前：c 相对同模型的 a 由 95% 骤降到 3.8%，中间的 b 是另一个模型，不参与比较
+  const reqs = [
+    mk("c", "m1", 5000, 200, { tsMs: 160000 }),
+    mk("b", "m2", 1000, 1000),
+    mk("a", "m1", 500, 9500, { tsMs: 100000 }),
+  ];
+  const drops = Core.annotateCacheDrops(reqs, false);
+  assert.equal(drops.size, 1);
+  assert.deepEqual(drops.get(0), { prev: 95, cur: 3.8, gap: 60 });
+  // 缓存口径未知或已含在输入里时不判定，避免误报
+  assert.equal(Core.annotateCacheDrops(reqs, "unknown").size, 0);
+  assert.equal(Core.annotateCacheDrops(reqs, true).size, 0);
+  // 任一条没有时间戳时只给命中率变化，不猜间隔
+  const noTs = [mk("c", "m1", 5000, 200), mk("a", "m1", 500, 9500)];
+  assert.equal(Core.annotateCacheDrops(noTs, false).get(0).gap, null);
+  // 本条出错不判定；本条输入加缓存读取不足 4000 不判定
+  assert.equal(Core.annotateCacheDrops([mk("c", "m1", 5000, 200, { status: "error" }), mk("a", "m1", 500, 9500)], false).size, 0);
+  assert.equal(Core.annotateCacheDrops([mk("c", "m1", 3000, 100), mk("a", "m1", 500, 9500)], false).size, 0);
+  // 上一条同模型请求出错时跳过它，改和更早的成功请求比较
+  assert.equal(Core.annotateCacheDrops([mk("c", "m1", 5000, 200), mk("x", "m1", 100, 100, { status: "error" }), mk("a", "m1", 500, 9500)], false).size, 1);
+  // 入参不是数组时返回空表
+  assert.equal(Core.annotateCacheDrops(null, false).size, 0);
+});
+
 test("M4 指标不补猜：严格区分实测 0、缺失 — 与部分覆盖", () => {
   assert.equal(Core.formatCount(0), "0");
   assert.equal(Core.formatCount(null), "—");

@@ -59,12 +59,22 @@
     proxyHealth: null,
     /** 桌面端只读代理/日志摘要面板 */
     desktopSubView: "monitor", // "monitor" | "proxy"
+    /** 当前页按图标轨切换；宿主额度与本地用量的可用性分别判断。 */
+    page: "ov",
+    hostMeta: /** @type {any} */ (null),
+    activity: null,
+    selfCheck: null,
+    checkBusy: false,
+    checkError: false,
+    checkDelivery: null,
+    canStartChat: false,
+    selectedChildId: "",
     /** @type {any} */
     desktopProxyInfo: null,
     desktopLink: null,
-    desktopLinkPref: null,
-    desktopLinkAction: null,
     annCollapsed: false,
+    /** 仅 IDE 将手动选择关联到一条公告；桌面仍沿用宿主原有的折叠偏好。 */
+    annPreference: /** @type {{key:string,collapsed:boolean}|null} */ (null),
     modalOpen: false,
     /** 键盘无障碍：打开公告详情前的原触发元素 */
     /** @type {HTMLElement | null} */
@@ -81,11 +91,11 @@
   // 恢复面板 UI 折叠偏好（不含任何认领游标）
   const persisted = hostBridge.getState ? hostBridge.getState() : null;
   if (persisted && typeof persisted === "object") {
-    state.annCollapsed = Boolean(persisted.annCollapsed);
+    if (HOST_TYPE !== "ide") state.annCollapsed = Boolean(persisted.annCollapsed);
+    else if (typeof persisted.annPreference?.key === "string" && typeof persisted.annPreference.collapsed === "boolean") {
+      state.annPreference = persisted.annPreference;
+    }
   }
-  const saveUiPrefs = () => {
-    if (hostBridge.setState) hostBridge.setState({ annCollapsed: state.annCollapsed });
-  };
 
   const post = (msg) => hostBridge.postMessage(msg);
 
@@ -102,7 +112,8 @@
       else if (k === "disabled") /** @type {any} */ (el).disabled = v;
       else el.setAttribute(k, v === true ? "" : String(v));
     }
-    for (const c of children.flat()) {
+    // 递归展开嵌套数组：页面渲染里会把多个节点放进数组再作为一个子项传入，只展开一层会把内层数组当成文本显示成 [object HTMLParagraphElement]
+    for (const c of children.flat(Infinity)) {
       if (c === null || c === undefined || c === false) continue;
       el.append(c instanceof Node ? c : document.createTextNode(String(c)));
     }
@@ -533,6 +544,12 @@
     const latest = ann && ann.latest ? ann.latest : null;
     const hasTrusted = Boolean(ann && ann.hasAnnouncement && latest);
     const isBanked = Boolean(latest && latest.type === "banked");
+    const key = hasTrusted ? latest.claimKey : "";
+    if (HOST_TYPE === "ide") {
+      // 忽略旧版无公告标识的布尔值，避免把上一条公告的手动选择带给新公告。
+      state.annCollapsed = state.annPreference && state.annPreference.key === key
+        ? state.annPreference.collapsed : Boolean(ann?.defaultCollapsed);
+    }
 
     const previewBtn = h("button", {
       type: "button",
@@ -582,13 +599,20 @@
 
     const collapseBtn = h("button", {
       type: "button",
+      id: "ann-toggle",
       class: "btn sm",
       "aria-expanded": state.annCollapsed ? "false" : "true",
       on: {
         click: () => {
           state.annCollapsed = !state.annCollapsed;
-          saveUiPrefs();
+          if (HOST_TYPE === "ide") {
+            state.annPreference = { key, collapsed: state.annCollapsed };
+            if (key) hostBridge.setState?.({ annPreference: state.annPreference });
+          } else {
+            hostBridge.setState?.({ annCollapsed: state.annCollapsed });
+          }
           render();
+          if (HOST_TYPE === "ide") document.getElementById("ann-toggle")?.focus();
         },
       },
     }, h("span", { text: state.annCollapsed ? T("ui.expand") : T("ui.collapse") }));
@@ -862,49 +886,17 @@
   // ============================================================
   // 桌面端只读代理与日志概览子视图（不重写第二套配置表单）
   // ============================================================
-  /** 桌面联动卡：客户端补丁补齐、IDE 配套插件安装、自动补齐开关（默认关闭；所有写入均由用户点击触发） */
+  /** 与对端只交换状态；CLI 安装清单没有启用证据时保留未知。 */
   function buildDesktopLinkCard() {
-    const link = state.desktopLink;
-    const act = state.desktopLinkAction;
-    const pref = state.desktopLinkPref || { autoRestoreDll: false };
-    const client = link ? link.client : null;
-    const ide = link ? link.ide : null;
-    const restoreBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkRestoreDll" }) } }, T("mon.linkRestoreBtn"));
-    restoreBtn.disabled = !(client && client.found && client.needsPatch);
-    const installBtn = h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "linkInstallIde" }) } }, T("mon.linkInstallBtn"));
-    installBtn.disabled = !(ide && ide.found && ide.vsixFound && ide.installed !== true);
-    const autoBtn = h("button", {
-      type: "button", class: "btn sm", "aria-pressed": pref.autoRestoreDll ? "true" : "false",
-      on: { click: () => post({ type: "linkSetPref", autoRestoreDll: !pref.autoRestoreDll }) },
-    }, pref.autoRestoreDll ? T("mon.linkAutoOn") : T("mon.linkAutoOff"));
-    let clientText = T("mon.loading");
-    let ideText = T("mon.loading");
-    if (link) {
-      clientText = !client || !client.found
-        ? T("mon.linkClientNone")
-        : (client.needsPatch ? T("mon.linkClientMissing", { files: client.missing.join(", ") }) : T("mon.linkClientOk"));
-      if (!ide || !ide.found) ideText = T("mon.linkIdeNotFound");
-      else if (ide.installed === true) ideText = T("mon.linkIdeInstalled", { version: ide.version || "—" });
-      else if (ide.installed === false) ideText = ide.vsixFound ? T("mon.linkIdeMissing") : T("mon.linkNoVsix");
-      else ideText = T("mon.linkIdeUnknown");
-    }
-    let actText = "";
-    if (act) {
-      if (!act.ok) actText = T("mon.linkResultFailed", { reason: act.reason || "error" });
-      else if (act.kind === "installIde") actText = T("mon.linkResultInstalled");
-      else if (act.kind === "setPref") actText = T("mon.linkResultPrefSaved");
-      else actText = T("mon.linkResultRestored", { files: (act.restored || []).join(", ") || "—" });
-    }
+    const ide = state.desktopLink?.ide;
+    const status = ide?.installed === true ? T("mon.linkIdeInstalled", { version: ide.version || "—" }) : ide?.installed === false ? T("mon.g.peerMissing") : T("mon.linkIdeUnknown");
     return h("section", { class: "card" },
       h("div", { class: "card-hd" },
-        h("h2", { text: T("mon.linkTitle") }),
-        h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getLinkStatus", auto: false }) } }, T("mon.refresh")),
+        h("h2", { text: T("mon.g.peerTitle") }),
+        h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "getLinkStatus" }) } }, T("mon.refresh")),
       ),
       h("div", { class: "card-bd" },
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: clientText }), restoreBtn),
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: ideText }), installBtn),
-        h("div", { class: "desktop-link-row" }, h("div", { class: "card-sub", text: T("mon.linkAutoHint") }), autoBtn),
-        actText ? h("div", { class: "card-sub", "aria-live": "polite", text: actText }) : null,
+        h("div", { text: status }), h("div", { class: "card-sub", text: T(ide?.active === true ? "mon.g.peerActive" : "mon.g.peerUnknown") }),
       ),
     );
   }
@@ -998,29 +990,182 @@
   // ============================================================
   // 整体渲染
   // ============================================================
+  // ============================================================
+  // G 方案「极光图标轨」外壳：悬浮图标轨 + 页头 + 页面容器
+  // ============================================================
+  /** 页面顺序也是键盘导航顺序；错误筛选已并入请求页。 */
+  const G_NAV = [
+    ["ov", "grid", () => T("mon.g.nav.ov"), () => T("mon.g.navS.ov")],
+    ["rq", "list", () => T("mon.g.nav.rq"), () => T("mon.g.navS.rq")],
+    ["ac", "user", () => T("mon.g.nav.ac"), () => T("mon.g.navS.ac")],
+    ["pr", "tag", () => T("mon.g.nav.pr"), () => T("mon.g.navS.pr")],
+    ["st", "gear", () => T("mon.g.nav.st"), () => T("mon.g.navS.st")],
+    ["mo", "ring", () => T("mon.g.nav.mo"), () => T("mon.g.navS.mo")],
+    ["sm", "dual", () => T("mon.g.nav.sm"), () => T("mon.g.navS.sm")],
+    ["tk", "layers", () => T("mon.g.nav.tk"), () => T("mon.g.navS.tk")],
+    ["sa", "bot", () => T("mon.g.nav.sa"), () => T("mon.g.navS.sa")],
+    ["sd", "folder", () => T("mon.g.nav.sd"), () => T("mon.g.navS.sd")],
+  ];
+
+  /** 各页面渲染（monitor-pages.js）；t 用包装函数，语言切换后自动取最新的 T */
+  const Pages = win.AGPMonitorPages
+    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render(), openSession, selectSubagent })
+    : null;
+  const gIcon = (name) => (Pages ? Pages.ic(name) : null);
+
+  // 点击不等于已跳转：仅在宿主确认相同键且取得其快照后切页。
+  let pendingDetail = "";
+  let lastMetaRead = 0;
+  let lastActivityRead = 0;
+  // 展开才取一个子会话的指标；列表变动、换绑和离开页面都不能复用旧明细。
+  function selectSubagent(childId) {
+    if (HOST_TYPE !== "desktop" || state.page !== "sa") return;
+    state.selectedChildId = state.hostMeta?.subagentCalls?.rows.some((r) => r.id === childId) ? childId : "";
+    requestMeta(true);
+  }
+  function openSession(candidate) {
+    pendingDetail = candidate.key;
+    post({ type: "selectSession", hostSource: candidate.hostSource, sessionId: candidate.sessionId, showRequests: true });
+  }
+
+  function requestMeta(force = false) {
+    if (!["ac", "sa"].includes(state.page) || document.visibilityState === "hidden") return;
+    if (!force && Date.now() - lastMetaRead < 10000) return;
+    const b = state.monitor?.bound;
+    lastMetaRead = Date.now();
+    post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId });
+  }
+
+  function receiveMonitor(mon, targetKey) {
+    if (!mon) return;
+    const changed = (state.monitor?.bound?.key || "") !== (mon.bound?.key || "");
+    state.monitor = mon;
+    if (changed || mon.bindState !== "bound") { state.hostMeta = null; state.activity = null; state.selectedChildId = ""; }
+    // IDE 窄栏可以打开一个全新面板，也可以复用已经存在的面板。
+    if (targetKey) pendingDetail = targetKey;
+    if (pendingDetail && mon.bound?.key === pendingDetail) {
+      const found = mon.candidates.some((c) => c.key === pendingDetail && c.status === "active");
+      pendingDetail = "";
+      if (found && mon.snapshot?.key === mon.bound.key && mon.bindState === "bound") gotoPage("rq");
+      else showToast("info", T("mon.g.sdChanged"));
+    }
+    requestMeta(changed);
+    requestActivity(changed);
+  }
+
+  // 仅在展示本次采样的页上读取，并始终回传明确绑定的来源和会话。
+  function requestActivity(force) {
+    const b = state.monitor?.bound;
+    if (!b || state.monitor.bindState !== "bound" || !["ov", "mo"].includes(state.page) || document.visibilityState === "hidden") return;
+    if (!force && Date.now() - lastActivityRead < 10000) return;
+    lastActivityRead = Date.now();
+    post({ type: "getSessionActivity", hostSource: b.hostSource, sessionId: b.sessionId });
+  }
+
+  /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
+  function gotoPage(id) {
+    state.page = G_NAV.some((n) => n[0] === id) ? id : "ov";
+    if (state.page !== "sa") state.selectedChildId = "";
+    pendingDetail = "";
+    state.desktopSubView = "monitor";
+    if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
+    requestMeta(true);
+    requestActivity(true);
+    if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
+    render();
+    window.scrollTo(0, 0);
+    const a = document.querySelector(`.g-rail a[data-v="${state.page}"]`);
+    if (a) a.focus({ preventScroll: true });
+  }
+
+  /** 左侧悬浮图标轨：图标加小标签，当前页 aria-current=page */
+  function buildGRail() {
+    return h("nav", { class: "g-rail", "aria-label": T("mon.g.pageAria") },
+      h("span", { class: "g-logo" }, gIcon("bolt")),
+      G_NAV.map((it) => h("a", {
+        href: `#${it[0]}`,
+        title: it[2](),
+        "aria-label": it[2](),
+        "data-v": it[0],
+        "aria-current": state.page === it[0] ? "page" : null,
+        on: { click: (ev) => { ev.preventDefault(); gotoPage(it[0]); } },
+      }, gIcon(it[1]), h("span", { text: it[3]() }))),
+    );
+  }
+
+  /** 页头：页面标题 + 绑定状态徽标 + 操作按钮；IDE 主题跟随 VS Code，只有桌面端提供浅 / 深色切换 */
+  function buildGTop() {
+    const mon = state.monitor || {};
+    const statusMap = {
+      bound: { cls: "ok", text: T("mon.stateBound") },
+      unbound: { cls: "primary", text: T("mon.stateUnbound") },
+      stale: { cls: "warn", text: T("mon.stateStale") },
+      paused: { cls: "warn", text: T("mon.statePaused") },
+    };
+    const st = statusMap[mon.bindState] || statusMap.unbound;
+    const inProxy = HOST_TYPE === "desktop" && state.desktopSubView === "proxy";
+    const cur = G_NAV.find((n) => n[0] === state.page) || G_NAV[0];
+    const btn = (iconName, label, onClick) => h("button", { type: "button", class: "g-tbtn", title: label, on: { click: onClick } }, gIcon(iconName), h("span", { text: label }));
+    return h("header", { class: "g-top" },
+      h("h1", { id: "g-title", text: inProxy ? T("mon.desktopProxyTitle") : cur[2]() }),
+      h("span", { class: `badge ${st.cls}`, text: st.text }),
+      h("span", { class: "g-sp" }),
+      inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); requestMeta(true); }),
+      HOST_TYPE === "ide"
+        ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
+        : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
+      HOST_TYPE === "ide" ? btn("list", T("mon.navLogs"), () => post({ type: "openLogs" })) : null,
+      HOST_TYPE === "ide" ? btn("info", T("side2.languageTitle"), () => post({ type: "pickLanguage" })) : null,
+      HOST_TYPE === "desktop" ? btn("theme", T("mon.g.themeToggle"), () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === "dark" ? "light" : "dark"; }) : null,
+    );
+  }
+
+  /** 原有的会话监控板块（会话选择、核心指标、公告、趋势、近期请求）；尚未登记新页面的入口暂时回落到这里，保证不丢功能 */
+  function buildGLegacy() {
+    return h("div", { class: "g-legacy" },
+      buildSessionCard(),
+      buildStatStrip(),
+      buildAnnouncementCard(),
+      buildTrendCard(),
+      buildRequestsCard(),
+    );
+  }
+
+  /** 当前页内容：桌面代理子视图优先；其次取 monitor-pages.js 登记的页面；否则回落到旧板块 */
+  function buildGPage() {
+    if (HOST_TYPE === "desktop" && state.desktopSubView === "proxy") return buildDesktopProxyView();
+    const builder = Pages && Pages.builders[state.page];
+    if (!builder) return buildGLegacy();
+    // 概览页顶部保留公开公告卡（庆祝动效挂载在 #ann-card 上）；与会话相关的页面顶部放会话选择条，否则没法关联会话
+    const head = [];
+    if (state.page === "ov") head.push(buildAnnouncementCard());
+    if (["rq", "mo", "tk", "sa"].includes(state.page)) head.push(buildSessionCard());
+    return [head.length ? h("div", { class: "g-head" }, head) : null, builder()];
+  }
+
+  function buildGLayout() {
+    return h("div", { class: "g-layout" },
+      buildGRail(),
+      h("div", { class: "g-shell" },
+        buildGTop(),
+        h("main", { class: "g-main", id: "g-page" }, buildGPage()),
+      ),
+    );
+  }
+
   function render() {
     document.documentElement.lang = (I18n && I18n.HTML_LANG[LANG]) || "en";
+    // 重绘前记下当前焦点控件（带 data-f 标记的），重绘后还原：后台轮询、设置回推都会整页重绘，不还原会丢掉键盘焦点和输入框光标
+    const ae = document.activeElement;
+    const focusKey = ae && ae.getAttribute ? ae.getAttribute("data-f") : null;
+    const caret = focusKey && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
     app.textContent = "";
 
-    const mainBody = state.desktopSubView === "proxy" && HOST_TYPE === "desktop"
-      ? [buildDesktopProxyView()]
-      : [
-          buildSessionCard(),
-          buildStatStrip(),
-          buildAnnouncementCard(),
-          buildTrendCard(),
-          buildRequestsCard(),
-        ];
-
     app.append(
-      h("div", { class: "mon-shell" },
-        buildRail(),
-        h("div", { class: "mon-main" },
-          buildTopbar(),
-          h("main", { class: "mon-content" }, mainBody),
-        ),
-      ),
-      buildAnnouncementModal(),
+      buildGLayout(),
+      // 弹窗没打开时返回 null：不能直接传给 append，否则页面底部会多出一个文本节点“null”
+      ...[buildAnnouncementModal()].filter(Boolean),
       h("div", {
         class: `toast ${state.toastKind}`,
         id: "mon-toast",
@@ -1028,6 +1173,15 @@
         text: state.toastText,
       }),
     );
+    if (focusKey) {
+      const el = document.querySelector(`[data-f="${focusKey}"]`);
+      if (el && el !== document.activeElement && typeof el.focus === "function") {
+        el.focus({ preventScroll: true });
+        if (caret && typeof el.setSelectionRange === "function") {
+          try { el.setSelectionRange(caret[0], caret[1]); } catch { /* 个别输入类型不支持，忽略 */ }
+        }
+      }
+    }
   }
 
   // Esc 关闭公告详情弹窗并返回原焦点
@@ -1057,7 +1211,7 @@
         if (msg.lang) LANG = msg.lang;
         T = I18n ? I18n.createT(LANG) : T;
         state.initialized = true;
-        if (msg.monitor) state.monitor = msg.monitor;
+        receiveMonitor(msg.monitor, msg.detailKey);
         if (msg.announcement !== undefined) state.announcement = msg.announcement;
         if (msg.proxyHealth !== undefined) state.proxyHealth = msg.proxyHealth;
         render();
@@ -1065,9 +1219,35 @@
         break;
       case "monitorUpdate":
         state.initialized = true;
-        if (msg.monitor) state.monitor = msg.monitor;
+        receiveMonitor(msg.monitor, msg.detailKey);
         scheduleBackgroundRender();
         break;
+      case "hostMetaUpdate": {
+        // 旧会话或旧宿主的异步回包不能出现在新会话页上。
+        const b = state.monitor?.bound;
+        if ((msg.hostSource || "") !== (b?.hostSource || "") || (msg.sessionId || "") !== (b?.sessionId || "") || (msg.childId || "") !== state.selectedChildId) break;
+        state.hostMeta = msg.hostMeta || null;
+        if (state.selectedChildId && !state.hostMeta?.subagentCalls?.rows.some((r) => r.id === state.selectedChildId)) state.selectedChildId = "";
+        scheduleBackgroundRender();
+        break;
+      }
+      case "activityUpdate": {
+        const b = state.monitor?.bound;
+        if (!b || state.monitor.bindState !== "bound" || msg.hostSource !== b.hostSource || msg.sessionId !== b.sessionId) break;
+        const a = msg.activity;
+        state.activity = a?.hostSource === b.hostSource && a?.sessionId === b.sessionId ? a : null;
+        scheduleBackgroundRender();
+        break;
+      }
+      case "selfCheckUpdate":
+        if (state.selfCheck?.checkId !== msg.check?.checkId) state.checkDelivery = null;
+        state.selfCheck = msg.check || null;
+        state.canStartChat = msg.canStartChat === true;
+        state.checkBusy = msg.busy === true;
+        state.checkError = msg.error === true;
+        render();
+        break;
+      case "selfCheckDelivery": state.checkDelivery = msg.ok === true; render(); break;
       case "announcementUpdate":
         state.announcement = msg.announcement || null;
         if (msg.celebration) {
@@ -1082,14 +1262,11 @@
         break;
       case "desktopProxyInfo":
         state.desktopProxyInfo = msg.info || null;
-        // 首次进入代理与日志视图时拉取联动状态（auto=true：仅在用户已开启自动补齐偏好时才会补齐）
-        if (!state.desktopLink) post({ type: "getLinkStatus", auto: true });
+        if (!state.desktopLink) post({ type: "getLinkStatus" });
         render();
         break;
       case "desktopLink":
         state.desktopLink = msg.link || null;
-        state.desktopLinkPref = msg.linkPref || state.desktopLinkPref || null;
-        state.desktopLinkAction = msg.linkAction || null;
         render();
         break;
       case "lang":
@@ -1098,6 +1275,21 @@
           T = I18n ? I18n.createT(LANG) : T;
           render();
         }
+        break;
+      case "saveResult":
+        // 本端写入失败就重新读取，撤销乐观更新。
+        if (msg.ok) {
+          showToast("info", T("mon.g.saved"));
+        } else {
+          showToast("error", T("mon.g.saveFailed"));
+          // 页面上的乐观改动没写进去：重新取一次，让界面回到真实状态
+          post({ type: "getUsage" });
+        }
+        break;
+      case "usageUpdate":
+        // G 方案概览 / 价格 / 设置页的只读用量数据（按天、区间、价目）；读库失败时 usage.available=false，页面显示「暂时读不到」，不填假数据
+        state.usage = msg.usage || null;
+        scheduleBackgroundRender();
         break;
       case "toast":
         showToast(msg.kind, msg.text);
@@ -1110,4 +1302,6 @@
   // 首帧骨架立即以 data-lang 渲染（等待宿主 init，绝不混入示例数据）
   render();
   post({ type: "ready" });
+  // 紧跟 ready 再要一次用量：消息按顺序处理，宿主先完成 init，再推送 usageUpdate
+  post({ type: "getUsage" });
 })();
