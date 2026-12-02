@@ -19,6 +19,7 @@ const path = require("path");
 const crypto = require("crypto");
 const Llm = require("./optimizer-llm");
 const Project = require("./optimizer-project");
+const Usage = require("./optimizer-usage");
 
 const { optError } = Llm;
 
@@ -44,7 +45,8 @@ const ENUMS = Object.freeze({
   thinking: ["auto", "on", "off"],
   proxyMode: ["follow", "custom", "direct"],
   defaultMode: ["normal", "deep"],
-  animation: ["auto", "ring", "steps", "fill"],
+  // 进度动画：auto（普通 = 环形，深层 = 步进）、random（每次随机一套），其余为具体风格（数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志）
+  animation: ["auto", "random", "ring", "steps", "fill", "matrix", "cyber", "hud", "stars", "term"],
 });
 const MAX_INPUT_CHARS = 32000;
 
@@ -448,12 +450,17 @@ async function runOptimize(p) {
  *   listHubs?: typeof Llm.listHubs,
  *   listFiles?: typeof Project.listProjectFiles,
  *   log?: (level: string, text: string) => void,
+ *   source?: "ide" | "client",
+ *   now?: () => number,
  * }} deps
  */
 function createOptimizerService(deps = {}) {
   const home = deps.home || os.homedir();
   const file = configPath(home);
   const log = deps.log || (() => {});
+  // 用量账本：来源由宿主创建服务时决定（IDE 扩展 = ide，桌面插件 = client），不采信页面
+  const book = Usage.createUsageBook({ home, log, now: deps.now });
+  const source = deps.source === "client" ? "client" : "ide";
   const hubs = () => (deps.listHubs || Llm.listHubs)({ home });
   const load = () => readConfig(file);
   /** 内部写回（试探结果、首次默认模型），不经页面白名单 @param {(cfg: any) => void} fn */
@@ -557,12 +564,55 @@ function createOptimizerService(deps = {}) {
       emit({ type: "project", root: proj.root, source: proj.source });
       const mode = req.mode === "deep" ? "deep" : "normal";
       log("info", `提示词优化开始：${mode === "deep" ? "深层" : "普通"}，项目 ${proj.root}（来源 ${proj.source}），模型来源 ${cfg.source}`);
-      const r = await runOptimize({
-        mode, input, root: proj.root, maxRounds: cfg.deepMaxRounds, signal, emit, listFiles: deps.listFiles,
-        provider: provider(cfg, { hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal }),
-      });
-      log("info", `提示词优化完成：用时 ${r.elapsedMs} ms，检索 ${r.rounds} 轮、命中 ${r.hits} 处`);
-      return r;
+      const pv = provider(cfg, { hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal });
+      // 记账：运行 ID 随 done / error 事件交给页面（新对话发送后据此归属会话）；模型名取连接成功后的标签
+      const runId = book.newRunId();
+      const t0 = Date.now();
+      let model = cfg.source === "custom" ? cfg.custom.model : "";
+      /** @param {"ok" | "error" | "cancelled"} result @param {string} [code] */
+      const record = (result, code) => {
+        // 一次模型调用都没发生（如连接阶段就失败）不记：没有消耗
+        if (!pv.meter || pv.meter.calls === 0) return;
+        book.record({ id: runId, sessionId: String(req.sessionId || ""), source, mode, provider: cfg.source, model, meter: pv.meter, ms: Date.now() - t0, result, code });
+      };
+      /** @param {any} ev */
+      const tap = (ev) => {
+        if (ev.type === "info" && ev.step === "connect" && ev.model) model = String(ev.model);
+        emit(ev.type === "done" ? { ...ev, runId } : ev);
+      };
+      let r;
+      try {
+        r = await runOptimize({ mode, input, root: proj.root, maxRounds: cfg.deepMaxRounds, signal, emit: tap, listFiles: deps.listFiles, provider: pv });
+      } catch (e) {
+        const err = /** @type {any} */ (e);
+        const code = signal && signal.aborted ? "cancelled" : String(err.code || "internal");
+        record(code === "cancelled" ? "cancelled" : "error", code);
+        if (pv.meter && pv.meter.calls > 0 && err && typeof err === "object") err.runId = runId;
+        throw e;
+      }
+      record("ok");
+      log("info", `提示词优化完成：用时 ${r.elapsedMs} ms，检索 ${r.rounds} 轮、命中 ${r.hits} 处，模型调用 ${pv.meter ? pv.meter.calls : 0} 次`);
+      return { ...r, runId };
+    },
+    /** 用量汇总（会话概览）：本会话 + 今天 @param {{ sessionId?: string, prices?: any }} q */
+    usageSummary: (q) => book.summary(q),
+    /**
+     * 新对话发送后把之前的运行归到该会话。页面只能看到“出现了一个会话 ID”，可能是新建的，也可能是用户切到了旧会话，
+     * 所以向语言服务器核对会话创建时间：必须在这次运行开始之后、结束后 30 分钟以内创建，核对不了就不归属。
+     * @param {string[]} ids @param {string} sessionId @param {{ hubPort?: number }} [o]
+     */
+    async linkUsage(ids, sessionId, o = {}) {
+      if (!Usage.SESSION_ID_RE.test(String(sessionId || "")) || !Array.isArray(ids) || !ids.length) return 0;
+      const hub = Llm.pickHub(hubs(), o.hubPort);
+      if (!hub) return 0;
+      let created = NaN;
+      try {
+        const j = await Llm.lsCall(hub, "GetConversationMetadata", { conversationId: sessionId }, { timeoutMs: 5000 });
+        created = Date.parse(String((j && j.metadata && j.metadata.createdAt) || ""));
+      } catch { return 0; }
+      if (!Number.isFinite(created)) return 0;
+      // 运行记录的 at 是结束时间，开始时间 = at - ms；留 2 秒时钟误差
+      return book.link(ids, sessionId, (r) => r.at - r.ms <= created + 2000 && created - r.at <= 30 * 60 * 1000);
     },
   };
 }

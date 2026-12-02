@@ -205,6 +205,8 @@ function createDesktopSummary(opts = {}) {
   // 提示词优化服务：“跟随代理配置”取客户端目录 config.json 的代理（只读）；客户端没有工作区兜底，项目路径只认语言服务器与会话库
   const optimizer = opts.optimizer || PromptOptimizerCore.createOptimizerService({
     home, request: opts.fetcher, probeProxy, getFollowProxy: () => (opts.getProxy ? opts.getProxy() : null),
+    // 用量账本的来源：桌面插件宿主发起的优化记为 client
+    source: "client",
   });
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";

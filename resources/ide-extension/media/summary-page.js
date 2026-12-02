@@ -32,7 +32,8 @@
   // 版本 17：「进度与子智能体」侧卡按 DEMO 重做（步骤类型时间线、本轮用时、子智能体卡片与不确定进度条、打开会话概览），会话概览新增「子智能体记录」。
   // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
-  const VERSION = "19"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
+  const VERSION = "20"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -96,6 +97,8 @@
     chevDown: "M480-344 240-584l56-56 184 184 184-184 56 56-240 240Z",
     check: "M382-240 154-468l57-57 171 171 367-367 57 57-424 424Z",
     graph: "M120-120v-76l60-60v136h-60Zm165 0v-236l60-60v296h-60Zm165 0v-296l60 61v235h-60Zm165 0v-235l60-60v295h-60Zm165 0v-396l60-60v456h-60ZM120-356v-85l280-278 160 160 280-281v85L560-474 400-634 120-356Z",
+    // 语义优化：与输入框旁优化图标同一个自绘星芒（大四角星 + 两颗小星）
+    spark: "M380-720Q410-490 640-460Q410-430 380-200Q350-430 120-460Q350-490 380-720ZM730-870Q743-773 840-760Q743-747 730-650Q717-747 620-760Q717-773 730-870ZM760-350Q771-271 850-260Q771-249 760-170Q749-249 670-260Q749-271 760-350Z",
   };
   // 费用用宿主同款 ReceiptLong 图标（折算账单）
   ICONS.cost = "M240-100q-41.92,0-70.96-29.04T140-200V-300H260V-852.31l55.38,47.69l56.15-47.69l56.15,47.69l56.15-47.69L540-804.61l56.15-47.69l56.15,47.69l56.15-47.69l56.15,47.69L820-852.31V-200q0,41.92-29.04,70.96T720-100H240Zm480-60q17,0 28.5-11.5T760-200V-760H320v460H680v100q0,17 11.5,28.5T720-160ZM367.69-610v-60H594.61v60H367.69Zm0,120v-60H594.61v60H367.69Zm310-114.61q-14.69,0-25.04-10.35T642.31-640t10.35-25.04t25.04-10.35t25.04,10.35T713.08-640t-10.35,25.04t-25.04,10.35Zm0,120q-14.69,0-25.04-10.35T642.31-520t10.35-25.04t25.04-10.35t25.04,10.35T713.08-520t-10.35,25.04t-25.04,10.35ZM240-160H620v-80H200v40q0,17 11.5,28.5T240-160Zm-40,0q0,0 0-11.5t0-28.5v-40v80Z";
@@ -246,9 +249,9 @@
 --agp-bg:var(--color-background,#1e2227);--agp-tile:var(--color-card,#24282e);--agp-hover:var(--color-secondary,#2d3238);
 --agp-line:color-mix(in srgb,var(--agp-fg) 14%,transparent);--agp-track:color-mix(in srgb,var(--agp-fg) 16%,transparent);
 --agp-accent:var(--color-link,#61afef);--agp-warn:var(--color-warning,#cca700);--agp-crit:var(--color-error,#f48771);
---agp-s-in:#3987e5;--agp-s-cache:#199e70;--agp-s-out:#d95926;--agp-q:#3987e5;--agp-shadow:0 12px 32px rgba(0,0,0,.5);
+--agp-s-in:#3987e5;--agp-s-cache:#199e70;--agp-s-out:#d95926;--agp-src-ide:#8b7cf6;--agp-src-client:#e0a526;--agp-q:#3987e5;--agp-shadow:0 12px 32px rgba(0,0,0,.5);
 font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-box}
-.agp-scope.agp-light{--agp-s-in:#2a78d6;--agp-s-cache:#1baf7a;--agp-s-out:#eb6834;--agp-q:#2a78d6;--agp-shadow:0 12px 32px rgba(60,64,67,.2)}
+.agp-scope.agp-light{--agp-s-in:#2a78d6;--agp-s-cache:#1baf7a;--agp-s-out:#eb6834;--agp-src-ide:#6d5ce0;--agp-src-client:#c28a10;--agp-q:#2a78d6;--agp-shadow:0 12px 32px rgba(60,64,67,.2)}
 .agp-scope *,.agp-scope *::before,.agp-scope *::after{box-sizing:border-box}
 .agp-scope button{font:inherit}
 .agp-scope button:focus-visible,.agp-scope input:focus-visible{outline:2px solid var(--agp-accent);outline-offset:1px}
@@ -1359,6 +1362,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   async function loadActivity() {
     // 每次刷新活动数据时顺带刷新 Token 统计（内部自带去抖，只在桌面端会话概览打开时才请求）
     void loadBreakdown();
+    // 语义优化的消耗（本机用量账本，内部去抖）
+    void loadOptUsage();
     const o = state.open;
     if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
     const id = o.pane.id;
@@ -1482,6 +1487,69 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       stepTypesView(b.stepTypes));
   }
 
+  /**
+   * 语义优化（提示词优化）的消耗：/v1/optimizer/usage 读本机用量账本（IDE 与客户端共用，只有数值与元数据）。
+   * 会话概览打开时取「本会话 + 今天」；新对话没有会话 ID，只取今天。旧版数据桥没有该接口（404）时保持 null，区块不显示。
+   */
+  let optSeq = 0;
+  async function loadOptUsage() {
+    const o = state.open;
+    if (!o || !(o.kind === "title" || mergedOf(o)) || o.editing || document.visibilityState !== "visible") return;
+    const id = paneIsNew(o.pane) ? "" : (o.pane.id || "");
+    // 去抖：同一会话 8 秒内只请求一次
+    if (o.optKey === (id || "-") && Date.now() - o.optAt < 8000) return;
+    o.optKey = id || "-"; o.optAt = Date.now();
+    const seq = ++optSeq;
+    const json = await bridgeFetch("/v1/optimizer/usage?id=" + encodeURIComponent(id), undefined, true);
+    if (seq !== optSeq || state.open !== o || (paneIsNew(o.pane) ? "" : (o.pane.id || "")) !== id || state.destroyed) return;
+    o.optUsage = json && json.ok && json.usage ? json.usage : null;
+    renderPop();
+  }
+  /** 面板指纹里的语义优化部分：次数、Token、费用与最近一条的时间 @param {any} o */
+  function optFingerprint(o) {
+    const u = o && o.optUsage;
+    if (!u) return null;
+    const pick = (/** @type {any} */ a) => (a ? [a.runs, a.total, a.cost, a.recent && a.recent[0] ? a.recent[0].at : 0] : null);
+    return [pick(u.session), pick(u.today)];
+  }
+  /**
+   * 「语义优化」区块：本会话（scope = session）或今天（新对话的今日视图）有记录时才显示。
+   * 自定义接口的 Token 取自接口返回的用量；内置模型接口不返回用量，按字数估算，带 ≈；不计入会话 Token。
+   * @param {any} o @param {"session" | "today"} scope
+   */
+  function optUsageView(o, scope) {
+    const u = o && o.optUsage;
+    const a = u && (scope === "today" ? u.today : u.session);
+    if (!a || !a.runs) return null;
+    const ap = a.estimated ? "≈" : "";
+    const src = (/** @type {string} */ k) => (a.bySource && a.bySource[k]) || { runs: 0, total: 0 };
+    const ide = src("ide");
+    const cli = src("client");
+    const fails = (a.failed || 0) + (a.cancelled || 0);
+    const tiles = h("div", { class: "agp-tiles" },
+      tile({ ic: "spark", label: L("optRuns"), value: String(a.runs), sub: L("optModes", { n: a.normal, d: a.deep }) + (fails ? ` · ${L("optFails", { n: fails })}` : "") }),
+      tile({ ic: "data", label: L("optTokens"), value: ap + tok(a.total), sub: L("optCalls", { n: a.calls }) + (a.thinking > 0 ? ` · ${L("thinkingOf", { v: tok(a.thinking) })}` : "") }),
+      tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: isNum(a.cost) ? ap + Core.formatUsd(a.cost) : "—", sub: isNum(a.cost) ? L(a.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true }),
+      tile({ ic: "timer", cls: "agp-k-mut", label: L("optTime"), value: Core.formatSeconds(a.ms), unit: "s", sub: L("avg", { v: `${Core.formatSeconds(a.ms / a.runs)} s` }), sm: true }));
+    // 来源分布：IDE / 客户端各自的次数与 Token
+    const bySource = [
+      flexStack([{ v: ide.total, c: "--agp-src-ide" }, { v: cli.total, c: "--agp-src-client" }], L("optBySource")),
+      h("div", { class: "agp-legend" },
+        lg("--agp-src-ide", "IDE", L("optSrcVal", { n: ide.runs, t: ap + tok(ide.total) })),
+        lg("--agp-src-client", L("optClient"), L("optSrcVal", { n: cli.runs, t: ap + tok(cli.total) }))),
+    ];
+    const recent = Array.isArray(a.recent) && a.recent.length
+      ? h("ul", { class: "agp-event-list" }, a.recent.map((r) => h("li", { text: [
+        Core.formatClock(r.at), L(r.mode === "deep" ? "optDeep" : "optNormal"), r.src === "client" ? L("optClient") : "IDE", r.model || "—",
+        (r.est ? "≈" : "") + tok(r.total), `${Core.formatSeconds(r.ms)} s`, L(r.result === "ok" ? "eventOk" : r.result === "cancelled" ? "optCancelled" : "eventFailed"),
+      ].join(" · ") })))
+      : null;
+    return h("div", { class: "agp-sec" }, secH("spark", L(scope === "today" ? "optTitleToday" : "optTitle"), L("optNotCounted")),
+      tiles, composition(a, L("optTitle")), h("div", { class: "agp-mcp-t", text: L("optBySource") }), bySource,
+      recent ? h("div", { class: "agp-mcp-t", text: L("optRecent") }) : null, recent,
+      a.estimated ? h("p", { class: "agp-note", text: L("optEstNote") }) : null);
+  }
+
   /** 步骤内 MCP 调用详情：仅桌面端显示；开关关闭时只给一行提示（不发请求），展开某条才显示参数与返回值。全部用 textContent 构造，不拼 HTML */
   function mcpDetailView(o) {
     if (!state.client || !o) return null;
@@ -1541,7 +1609,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: td && td.sampledAt ? Core.formatClock(td.sampledAt) : "—" }) }),
       state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
-    return { body: h("div", { class: "agp-pop-b" }, hero, h("p", { class: "agp-note", text: L("todayHint") }), comp, models), foot };
+    // 新对话：今天全部的语义优化合计（有记录才显示）
+    return { body: h("div", { class: "agp-pop-b" }, hero, h("p", { class: "agp-note", text: L("todayHint") }), comp, models, optUsageView(state.open, "today")), foot };
   }
 
   function topBody(pane) {
@@ -1610,7 +1679,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 桌面端：Token 统计放在概览卡片之后（IDE 端返回 null，不渲染）
     const tkStats = tokenStatsView(state.open);
     // 桌面端：子智能体记录（最近在前，可展开看各自的步骤与用量）放在概览卡片之后
-    return { body: h("div", { class: "agp-pop-b" }, hero, subRecordsView(pane), tkStats, activity, comp, turns, ctx, live), foot };
+    // 语义优化（本会话有记录时才显示）放在概览卡片之后
+    return { body: h("div", { class: "agp-pop-b" }, hero, optUsageView(state.open, "session"), subRecordsView(pane), tkStats, activity, comp, turns, ctx, live), foot };
   }
 
   // ============================================================
@@ -1794,7 +1864,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       state.lang, isLight(), state.note, state.bridgeDown, state.quotaAt, state.quotaError, paneModelLabel(o.pane), Boolean(o.pane.activityExpanded), o.pane.activityExpanded ? activityView(o) : null, o.mcpOpen ?? null, /* 指纹只用内容、不含采样时间：采样时间每次轮询都会变，放进来会让弹层每 10 秒整体重建，悬停提示与滚动位置会丢 */ o.mcpCalls ? o.mcpCalls.rows.map((x) => [x.index, x.errored === true, x.result ? x.result.length : -1, x.args ? x.args.length : 0]) : null, state.config.clientMcpDetail, o.breakdown ? [o.breakdown.total, o.breakdown.reqs, o.breakdown.hitRate, o.breakdown.compactions, o.breakdown.skillReads, o.breakdown.rulesTokens, o.breakdown.categories ? Object.values(o.breakdown.categories) : null, Array.isArray(o.breakdown.stepTypes) ? o.breakdown.stepTypes.map((x) => [x.type, x.count]) : null] : String(o.breakdown), /* 概览里「其中子智能体」卡片依赖各子会话的 Token */ (o.kids || []).map((k) => { const c = state.sessions.get(k); return c && c.data && c.data.totals ? c.data.totals.total : null; }),
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage"),
       /* 子智能体记录：行状态、各自用量、展开项的步骤 */ state.client ? railKidRows(o.pane.id).map((x) => { const c = state.sessions.get(x.id); return [x.id, subState(x), x.stepCount, c && c.data && c.data.totals ? c.data.totals.total : null]; }) : null,
-      o.subOpen || "", o.subOpen && state.rail.progress.get(o.subOpen) ? (() => { const sp = state.rail.progress.get(o.subOpen); return sp.data && Array.isArray(sp.data.rows) ? sp.data.rows.map((x) => [x.index, x.type, x.completedMs]) : String(sp.data); })() : null]);
+      o.subOpen || "", o.subOpen && state.rail.progress.get(o.subOpen) ? (() => { const sp = state.rail.progress.get(o.subOpen); return sp.data && Array.isArray(sp.data.rows) ? sp.data.rows.map((x) => [x.index, x.type, x.completedMs]) : String(sp.data); })() : null,
+      /* 语义优化区块 */ optFingerprint(o)]);
   }
 
   function renderPop() {
@@ -2835,7 +2906,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       if (id !== pane.id) {
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
-        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; void loadActivity(); }
+        if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; /* 语义优化区块也按新会话重取 */ state.open.optUsage = undefined; state.open.optKey = ""; void loadActivity(); }
         pane.needFit = true;
         if (id) {
           loadSession(id).then(renderAll);

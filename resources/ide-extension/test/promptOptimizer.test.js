@@ -198,9 +198,11 @@ async function startFakeLs(opts = {}) {
     if (m === "GetCascadeModelConfigData") return { status: 200, json: LS_MODELS };
     if (m === "GetModelResponse") return { status: 200, delayMs: opts.delayMs || 0, json: { response: opts.reply ? opts.reply(json) : `echo:${json.model}:${json.prompt.length}` } };
     if (m === "GetConversationMetadata") {
-      return opts.workspace && json.conversationId === "sess-123456"
-        ? { status: 200, json: { metadata: { workspaces: [{ workspaceFolderAbsoluteUri: opts.workspace }] } } }
-        : { status: 200, json: { metadata: {} } };
+      const metadata = {};
+      if (opts.workspace && json.conversationId === "sess-123456") metadata.workspaces = [{ workspaceFolderAbsoluteUri: opts.workspace }];
+      // 会话创建时间（新对话用量归属的核对依据）
+      if (opts.created && opts.created[json.conversationId]) metadata.createdAt = opts.created[json.conversationId];
+      return { status: 200, json: { metadata } };
     }
     return { status: 501, json: { code: "unimplemented", message: "unimplemented" } };
   });
@@ -542,9 +544,9 @@ function rawRequest(port, { method = "GET", path: p, headers = {}, body, onLine,
   });
 }
 
-async function startOptimizerBridge(service) {
+async function startOptimizerBridge(service, getConfig = () => ({ enabled: false })) {
   const dir = tmpDir("agp-opt-bridge-");
-  const bridge = new SummaryBridge({ host: "ide", registryDir: dir, scripts: [], getConfig: () => ({ enabled: false }), updateConfig: async () => {}, onAction: () => ({ handled: true }), log: () => {}, optimizer: service });
+  const bridge = new SummaryBridge({ host: "ide", registryDir: dir, scripts: [], getConfig, updateConfig: async () => {}, onAction: () => ({ handled: true }), log: () => {}, optimizer: service });
   const port = await bridge.start();
   const host = `127.0.0.1:${port}`;
   const ok = { host, origin: "http://127.0.0.1:14826", "x-agp-token": bridge.token, "content-type": "application/json" };
@@ -654,4 +656,191 @@ test("resolveProjectRoot：新对话没有会话元数据时用页面选中的�
   assert.deepEqual(r, { root: path.normalize(root), source: "page" });
   const r2 = await Project.resolveProjectRoot({ sessionId: "", pageRoots: ["file:///Z:/no/such/dir", "not-a-uri"], fallbackRoots: [] });
   assert.equal(r2, null);
+});
+
+// ============================================================
+// 用量：协议解析 / 估算 / 计量器 / 账本 / 服务记账与归属 / 数据桥接口
+// ============================================================
+
+const Usage = require("../../shared/optimizer-usage.js");
+
+test("用量解析：三种协议的 usage（输入不含缓存命中、思考计入输出）；没有 usage 为 null；字数估算", () => {
+  assert.deepEqual(Llm.ADAPTERS.chat.usage({ usage: { prompt_tokens: 1269, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1024 }, completion_tokens_details: { reasoning_tokens: 3 } } }),
+    { input: 245, output: 10, thinking: 3, cache: 1024 });
+  // DeepSeek 写法：prompt_cache_hit_tokens
+  assert.deepEqual(Llm.ADAPTERS.chat.usage({ usage: { prompt_tokens: 300, completion_tokens: 5, prompt_cache_hit_tokens: 200 } }), { input: 100, output: 5, thinking: 0, cache: 200 });
+  // Anthropic：input_tokens 不含缓存；缓存写入按输入计，缓存读取单列
+  assert.deepEqual(Llm.ADAPTERS.anthropic.usage({ usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 300, output_tokens: 50 } }), { input: 120, output: 50, thinking: 0, cache: 300 });
+  assert.deepEqual(Llm.ADAPTERS.responses.usage({ usage: { input_tokens: 500, input_tokens_details: { cached_tokens: 100 }, output_tokens: 40, output_tokens_details: { reasoning_tokens: 10 } } }), { input: 400, output: 40, thinking: 10, cache: 100 });
+  assert.equal(Llm.ADAPTERS.chat.usage({ choices: [] }), null);
+  assert.equal(Llm.ADAPTERS.responses.usage({ usage: { input_tokens: 0, output_tokens: 0 } }), null);
+  // 中日韩约 1 字 1 token，其余约 4 字符 1 token
+  assert.equal(Llm.estimateTokens("中文ab"), 3);
+  assert.equal(Llm.estimateTokens("abcdefgh"), 2);
+  assert.equal(Llm.estimateTokens(""), 0);
+});
+
+test("计量器：自定义接口按真实用量累计（含首次试探）；缺 usage 时估算并标记；思考取所有成功试探的“或”", async () => {
+  const gw = await startServer((req) => {
+    const url = req.url || "";
+    if (!url.startsWith("/v1/")) return { status: 404, json: {} };
+    if (url === "/v1/chat/completions") return { status: 200, delayMs: 5, json: { choices: [{ message: { content: "c" } }], usage: { prompt_tokens: 100, completion_tokens: 20 } } };
+    // 较慢但带推理输出：最快的是 chat（不思考），模型仍应被认作思考模型
+    if (url === "/v1/responses") return { status: 200, delayMs: 60, json: { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "r" }] }], usage: { input_tokens: 50, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } } } };
+    // 不返回 usage：按字数估算
+    if (url === "/v1/messages") return { status: 200, delayMs: 60, json: { content: [{ type: "text", text: "abcd" }] } };
+    return null;
+  });
+  try {
+    const custom = { url: `http://127.0.0.1:${gw.port}`, apiKey: "k", protocol: "auto", model: "m", thinking: "auto", timeoutSec: 30, resolved: null };
+    const probe = await Llm.probeCustom(custom, deps());
+    assert.equal(probe.best.protocol, "chat");
+    assert.equal(probe.best.thinking, true);
+    const pv = Llm.createProvider({ source: "custom", custom }, { request });
+    const info = await pv.connect();
+    assert.equal(info.thinking, true);
+    // 首次连接的 3 次成功试探计入：chat 100/20 + responses 50/30（思考 25）+ messages 估算
+    assert.equal(pv.meter.calls, 3);
+    assert.equal(pv.meter.estimated, true);
+    assert.ok(pv.meter.input >= 150);
+    assert.equal(pv.meter.thinking, 25);
+    const before = pv.meter.input;
+    await pv.generate("S", "P");
+    assert.equal(pv.meter.calls, 4);
+    assert.equal(pv.meter.input, before + 100);
+  } finally { await gw.close(); }
+});
+
+test("内置提供者计量：接口不返回用量，每次调用按字数估算并标记 ≈", async () => {
+  const ls = await startFakeLs({ reply: () => "结果文本" });
+  try {
+    const pv = Llm.createProvider({ source: "builtin", builtin: { modelId: "gemini-4-neon-high" } }, { home: ls.home });
+    await pv.connect();
+    assert.equal(pv.meter.calls, 0); // 连接只读模型清单，不调用模型
+    await pv.generate("系统", "用户输入");
+    assert.equal(pv.meter.calls, 1);
+    assert.equal(pv.meter.estimated, true);
+    assert.equal(pv.meter.input, Llm.estimateTokens("系统\n\n用户输入"));
+    assert.equal(pv.meter.output, Llm.estimateTokens("结果文本"));
+  } finally { await ls.close(); }
+});
+
+test("用量账本：记录与聚合（来源分布 / 今日 / 估算 / 费用）、只给空白记录归属、超限截断", () => {
+  const home = tmpDir("agp-opt-usage-");
+  let clock = new Date(2026, 11, 3, 15, 0, 0).getTime();
+  const book = Usage.createUsageBook({ home, now: () => clock });
+  const a = book.newRunId();
+  const b = book.newRunId();
+  const old = book.newRunId();
+  assert.match(a, Usage.RUN_ID_RE);
+  book.record({ id: old, sessionId: "sess-aaaaaa", source: "ide", mode: "normal", provider: "builtin", model: "Gemini 4 Neon (High)", meter: { calls: 1, input: 10, output: 10, thinking: 0, cache: 0, estimated: true }, ms: 100, result: "ok" });
+  clock += 2 * 86400000; // 两天后：上一条不算今天
+  book.record({ id: a, sessionId: "sess-aaaaaa", source: "ide", mode: "deep", provider: "builtin", model: "Gemini 4 Neon (High)", meter: { calls: 2, input: 1000, output: 200, thinking: 0, cache: 0, estimated: true }, ms: 3000, result: "ok" });
+  book.record({ id: b, sessionId: "", source: "client", mode: "normal", provider: "custom", model: "deepseek-x", meter: { calls: 3, input: 500, output: 100, thinking: 20, cache: 50, estimated: false }, ms: 5000, result: "error", code: "http" });
+  const s = book.summary({ sessionId: "sess-aaaaaa", prices: { "gemini-4-neon": { input: 3, cacheRead: 0.15, output: 15 } } });
+  assert.equal(s.session.runs, 2);
+  assert.equal(s.session.deep, 1);
+  assert.equal(s.session.total, 1220);
+  assert.equal(s.session.estimated, true);
+  assert.equal(s.session.bySource.ide.runs, 2);
+  assert.equal(s.session.bySource.client.runs, 0);
+  assert.equal(s.session.cost, Math.round(((1010 * 3 + 210 * 15) / 1e6) * 10000) / 10000);
+  assert.equal(s.session.recent[0].mode, "deep"); // 最近在前
+  assert.equal(s.today.runs, 2);
+  assert.equal(s.today.failed, 1);
+  assert.equal(s.today.bySource.client.total, 650);
+  assert.equal(s.today.costPartial, true); // deepseek-x 没有价目
+  // 归属：只补会话 ID 为空的记录；条件不满足或参数非法不归属
+  assert.equal(book.link([b], "sess-bbbbbb", () => false), 0);
+  assert.equal(book.link([b], "bad id!"), 0);
+  assert.equal(book.link([a], "sess-bbbbbb"), 0);
+  assert.equal(book.link([b], "sess-bbbbbb"), 1);
+  assert.equal(book.link([b], "sess-cccccc"), 0);
+  assert.equal(book.summary({ sessionId: "sess-bbbbbb" }).session.runs, 1);
+  assert.equal(book.summary({ sessionId: "sess-zzzzzz" }).session, null);
+  assert.equal(book.summary({}).session, null);
+  // 超过 1 MB：只保留最近 2000 行
+  fs.appendFileSync(book.file, `${"x".repeat(500)}\n`.repeat(2500));
+  book.record({ id: book.newRunId(), sessionId: "sess-dddddd", source: "client", mode: "normal", provider: "custom", model: "m", meter: { calls: 1, input: 1, output: 1, thinking: 0, cache: 0, estimated: false }, ms: 1, result: "ok" });
+  const lines = fs.readFileSync(book.file, "utf8").split("\n").filter(Boolean);
+  assert.equal(lines.length, 2000);
+  assert.equal(book.summary({ sessionId: "sess-dddddd" }).session.runs, 1);
+});
+
+test("服务记账：来源由宿主决定、done 带运行 ID；连接即失败不记；新对话归属要求会话创建时间晚于运行开始", async () => {
+  const root = makeProject();
+  const rootUri = new URL(`file:///${root.replace(/\\/g, "/")}`).href;
+  const ls = await startFakeLs({ reply: () => "## 目标\n记账", created: { "sess-newconv1": new Date(Date.now() + 60000).toISOString(), "sess-oldconv1": "2020-01-01T00:00:00Z" } });
+  try {
+    const svc = Core.createOptimizerService({ home: ls.home, source: "client", listFiles: (r2) => Project.listProjectFiles(r2, { useGit: false }) });
+    svc.saveConfig({ builtin: { modelId: "gemini-4-neon-high" } });
+    const events = [];
+    const r = await svc.run({ mode: "normal", input: "新对话里优化", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, (e) => events.push(e));
+    assert.match(r.runId, Usage.RUN_ID_RE);
+    assert.equal(events.at(-1).type, "done");
+    assert.equal(events.at(-1).runId, r.runId);
+    const today = svc.usageSummary({}).today;
+    assert.equal(today.runs, 1);
+    assert.equal(today.bySource.client.runs, 1);
+    assert.equal(today.estimated, true);
+    assert.equal(today.recent[0].model, "Gemini 4 Neon (High)");
+    // 账本里没有输入与结果正文
+    assert.ok(!fs.readFileSync(Usage.usageFile(ls.home), "utf8").includes("新对话里优化"));
+    // 旧会话（创建早于运行）不归属；查不到创建时间不归属；新建的会话归属成功
+    assert.equal(await svc.linkUsage([r.runId], "sess-oldconv1", { hubPort: ls.port }), 0);
+    assert.equal(await svc.linkUsage([r.runId], "sess-unknown1", { hubPort: ls.port }), 0);
+    assert.equal(await svc.linkUsage([r.runId], "sess-newconv1", { hubPort: ls.port }), 1);
+    assert.equal(svc.usageSummary({ sessionId: "sess-newconv1" }).session.runs, 1);
+    // 连接阶段就失败（模型不存在）：没有模型调用，不记
+    svc.saveConfig({ builtin: { modelId: "gone-model" } });
+    await assert.rejects(svc.run({ mode: "normal", input: "x", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, () => {}), (e) => e.code === "modelMissing" && !e.runId);
+    assert.equal(svc.usageSummary({}).today.runs, 1);
+  } finally { await ls.close(); }
+});
+
+test("数据桥：GET /v1/optimizer/usage 带上摘要价目；POST /v1/optimizer/link 透传页面端口；失败事件带运行 ID（格式不对不带）", async () => {
+  const seen = {};
+  const service = {
+    getConfig: () => ({}), saveConfig: () => ({}), listModels: async () => ({}), probe: async () => ({}), test: async () => ({}), testProxy: async () => ({}),
+    usageSummary: (q) => { seen.usage = q; return { session: null, today: { runs: 3 } }; },
+    linkUsage: async (ids, sid, o) => { seen.link = { ids, sid, o }; return ids.length; },
+    run: async (req) => { throw Object.assign(new Error("http"), { code: "http", runId: req.input === "good" ? "0123456789abcdef" : "NOT-HEX" }); },
+  };
+  const prices = { "gemini-4-neon": { input: 3, cacheRead: 0.15, output: 15 } };
+  const { bridge, port, host, ok } = await startOptimizerBridge(service, () => ({ enabled: false, prices }));
+  try {
+    const u = await rawRequest(port, { path: "/v1/optimizer/usage?id=sess-123456", headers: { host, "x-agp-token": bridge.token } });
+    assert.equal(u.status, 200);
+    assert.equal(u.json.usage.today.runs, 3);
+    assert.deepEqual(seen.usage, { sessionId: "sess-123456", prices });
+    assert.equal((await rawRequest(port, { path: "/v1/optimizer/usage", headers: { host } })).status, 401);
+    const l = await rawRequest(port, { method: "POST", path: "/v1/optimizer/link", headers: ok, body: { ids: ["0123456789abcdef", 5], sessionId: "sess-123456", hubPort: 4321 } });
+    assert.equal(l.json.linked, 1);
+    assert.deepEqual(seen.link, { ids: ["0123456789abcdef"], sid: "sess-123456", o: { hubPort: 4321 } });
+    const lines = [];
+    await rawRequest(port, { method: "POST", path: "/v1/optimizer/run", headers: ok, body: { input: "good" }, onLine: (x) => lines.push(x) });
+    assert.equal(lines.at(-1).runId, "0123456789abcdef");
+    const lines2 = [];
+    await rawRequest(port, { method: "POST", path: "/v1/optimizer/run", headers: ok, body: { input: "bad" }, onLine: (x) => lines2.push(x) });
+    assert.equal(lines2.at(-1).runId, undefined);
+  } finally { bridge.dispose(); }
+});
+
+test("页面与配置一致：动画风格清单与配置枚举相同；会话概览的语义优化词条三语齐全", () => {
+  const page = fs.readFileSync(path.join(__dirname, "..", "media", "prompt-optimizer-page.js"), "utf8");
+  const m = /const ANIM_LIST = Object\.freeze\(\[([^\]]+)\]\)/.exec(page);
+  assert.ok(m);
+  const list = m[1].split(",").map((x) => x.trim().replace(/"/g, ""));
+  assert.deepEqual(list, Core.ENUMS.animation.filter((x) => x !== "auto" && x !== "random"));
+  // 每套风格都在注册表里，设置下拉框里也都有
+  for (const a of list) {
+    assert.ok(new RegExp(`\\n    ${a}: \\{`).test(page), `ANIMS.${a}`);
+    assert.ok(page.includes(`["${a}", T(`), `animOpts.${a}`);
+  }
+  const SummaryCore = require("../../shared/summary-core.js");
+  for (const k of ["optTitle", "optTitleToday", "optNotCounted", "optRuns", "optModes", "optFails", "optTokens", "optCalls", "optTime", "optBySource", "optClient", "optSrcVal", "optRecent", "optDeep", "optNormal", "optCancelled", "optEstNote"]) {
+    for (const lang of ["zh", "en", "ru"]) assert.notEqual(SummaryCore.t(lang, k), k, `${lang}.${k}`);
+  }
+  const summary = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  assert.ok(summary.includes('"/v1/optimizer/usage?id="'));
 });

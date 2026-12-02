@@ -245,6 +245,30 @@ function stripThink(r) {
   return m ? { text: r.text.slice(m[0].length), thinking: true } : r;
 }
 
+/**
+ * 用量口径与会话摘要一致：input 不含缓存命中，cache 单列；output 含思考，thinking 是其中的思考部分。
+ * @typedef {{ input: number, output: number, thinking: number, cache: number }} Usage
+ */
+/** @param {any} v */
+const tokNum = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+/** 构造用量：输入扣掉缓存命中（不出现负数）；全为 0 视为接口没给用量 @returns {Usage | null} */
+function makeUsage(/** @type {any} */ total, /** @type {any} */ cache, /** @type {any} */ output, /** @type {any} */ thinking) {
+  const c = tokNum(cache);
+  const u = { input: Math.max(0, tokNum(total) - c), output: tokNum(output), thinking: tokNum(thinking), cache: c };
+  return u.input + u.output + u.cache > 0 ? u : null;
+}
+
+/**
+ * 按字数估算 Token（内置模型接口不返回用量；自定义接口没给 usage 时兜底）：中日韩字符约 1 字 1 token，其余约 4 字符 1 token。
+ * @param {string} text
+ */
+function estimateTokens(text) {
+  const s = String(text || "");
+  // 假名、中日韩统一表意文字（含扩展 A）、韩文音节、兼容表意文字
+  const cjk = (s.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g) || []).length;
+  return Math.ceil(cjk + (s.length - cjk) / 4);
+}
+
 /** @typedef {{ model: string, system: string, prompt: string, maxTokens?: number }} GenPayload */
 const ADAPTERS = {
   chat: {
@@ -264,6 +288,12 @@ const ADAPTERS = {
       const details = j && j.usage && j.usage.completion_tokens_details;
       return { text: contentText(m && m.content), thinking: Boolean(m && (m.reasoning_content || m.reasoning)) || Number(details && details.reasoning_tokens) > 0 };
     },
+    /** 用量：prompt_tokens 含缓存命中（OpenAI 的 prompt_tokens_details.cached_tokens，DeepSeek 的 prompt_cache_hit_tokens） @param {any} j */
+    usage: (j) => {
+      const u = (j && j.usage) || {};
+      const cache = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) ?? u.prompt_cache_hit_tokens ?? u.cached_tokens;
+      return makeUsage(u.prompt_tokens, cache, u.completion_tokens, u.completion_tokens_details && u.completion_tokens_details.reasoning_tokens);
+    },
   },
   anthropic: {
     path: "/messages",
@@ -278,6 +308,12 @@ const ADAPTERS = {
         text: blocks.filter((b) => b && b.type === "text").map((b) => String(b.text || "")).join(""),
         thinking: blocks.some((b) => b && /thinking/.test(String(b.type))),
       };
+    },
+    /** 用量：input_tokens 不含缓存；缓存写入按输入计，缓存读取单列；Anthropic 不单独给思考 token @param {any} j */
+    usage: (j) => {
+      const u = (j && j.usage) || {};
+      const read = tokNum(u.cache_read_input_tokens);
+      return makeUsage(tokNum(u.input_tokens) + tokNum(u.cache_creation_input_tokens) + read, read, u.output_tokens, 0);
     },
   },
   responses: {
@@ -298,6 +334,11 @@ const ADAPTERS = {
       }
       const details = j && j.usage && j.usage.output_tokens_details;
       return { text, thinking: out.some((o) => o && o.type === "reasoning") || Number(details && details.reasoning_tokens) > 0 };
+    },
+    /** 用量：input_tokens 含缓存命中（input_tokens_details.cached_tokens） @param {any} j */
+    usage: (j) => {
+      const u = (j && j.usage) || {};
+      return makeUsage(u.input_tokens, u.input_tokens_details && u.input_tokens_details.cached_tokens, u.output_tokens, u.output_tokens_details && u.output_tokens_details.reasoning_tokens);
     },
   },
 };
@@ -362,7 +403,8 @@ async function customGenerate(target, cfg, payload, deps, opts) {
   if (res.status >= 400 || !j) throw httpError(res.status, j, raw);
   const r = stripThink(a.parse(j));
   if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
-  return r;
+  // 附上接口返回的用量（没给时为 null，由调用方按字数估算）
+  return { ...r, usage: a.usage(j) };
 }
 
 /** 配置指纹：URL / 协议 / 模型 / Key 任一变化都使缓存的试探结果失效（只存哈希，不存明文） @param {CustomConfig} cfg */
@@ -385,15 +427,39 @@ async function probeCustom(cfg, deps, opts = {}) {
     const t0 = Date.now();
     try {
       const r = await customGenerate(t, cfg, { model: cfg.model, system: "", prompt: TEST_PROMPT, maxTokens: t.protocol === "anthropic" ? 256 : 0 }, deps, { timeoutMs, signal: opts.signal });
-      return { ...t, ok: true, latencyMs: Date.now() - t0, thinking: r.thinking, code: "", detail: "" };
+      // 试探也会消耗 Token：带上用量，运行中的首次试探计入本次优化的消耗
+      return { ...t, ok: true, latencyMs: Date.now() - t0, thinking: r.thinking, code: "", detail: "", usage: r.usage || estimateUsage(TEST_PROMPT, r.text), est: !r.usage };
     } catch (e) {
       const err = /** @type {any} */ (e);
-      return { ...t, ok: false, latencyMs: Date.now() - t0, thinking: false, code: String(err.code || "network"), detail: String(err.detail || "") };
+      return { ...t, ok: false, latencyMs: Date.now() - t0, thinking: false, code: String(err.code || "network"), detail: String(err.detail || ""), usage: null, est: false };
     }
   }));
   if (opts.signal && opts.signal.aborted) throw optError("cancelled");
-  const best = results.filter((x) => x.ok).sort((a, b) => a.latencyMs - b.latencyMs)[0] || null;
+  const fastest = results.filter((x) => x.ok).sort((a, b) => a.latencyMs - b.latencyMs)[0] || null;
+  // 是否思考模型是模型本身的属性：混合推理模型有的请求会思考、有的不会（2026-12-03 第三方 DeepSeek 实测），任一成功请求判定为思考即算
+  const best = fastest ? { ...fastest, thinking: results.some((x) => x.ok && x.thinking) } : null;
   return { results, best };
+}
+
+/** 按字数估算一次调用的用量 @param {string} prompt @param {string} reply @returns {Usage} */
+function estimateUsage(prompt, reply) {
+  return { input: estimateTokens(prompt), output: estimateTokens(reply), thinking: 0, cache: 0 };
+}
+
+/**
+ * 计量器：累计一个提供者的全部模型调用；只要有一次是估算的，整体就标记为估算。
+ * @returns {{ calls: number, input: number, output: number, thinking: number, cache: number, estimated: boolean, add: (u: Usage | null, est: boolean) => void }}
+ */
+function createMeter() {
+  return {
+    calls: 0, input: 0, output: 0, thinking: 0, cache: 0, estimated: false,
+    add(u, est) {
+      this.calls += 1;
+      if (!u) return;
+      this.input += u.input; this.output += u.output; this.thinking += u.thinking; this.cache += u.cache;
+      if (est) this.estimated = true;
+    },
+  };
 }
 
 /**
@@ -450,8 +516,11 @@ function createProvider(cfg, ctx) {
     /** @type {{ protocol: string, root: string } | null} */
     let target = null;
     let thinking = false;
+    // 计量本次运行的全部模型调用（含首次连接时的自适应试探）
+    const meter = createMeter();
     return {
       kind: "custom",
+      meter,
       async connect() {
         if (!c.url || !c.model) throw optError("notConfigured");
         if (!deps.request) throw optError("notConfigured", "request");
@@ -463,6 +532,7 @@ function createProvider(cfg, ctx) {
           thinking = cached.thinking === true;
         } else {
           const p = await probeCustom(c, deps, { signal });
+          for (const r of p.results) if (r.ok) meter.add(r.usage, r.est);
           if (!p.best) {
             const first = p.results.find((r) => r.code === "auth") || p.results.find((r) => r.code === "notFound") || p.results[0];
             throw optError(first ? first.code : "network", first ? first.detail : "");
@@ -490,6 +560,8 @@ function createProvider(cfg, ctx) {
       async generate(system, prompt) {
         if (!target) throw optError("notConnected");
         const r = await customGenerate(target, c, { model: c.model, system, prompt }, deps, { timeoutMs: Math.max(10, Number(c.timeoutSec) || 120) * 1000, signal });
+        // 接口没给 usage 时按字数估算
+        meter.add(r.usage || estimateUsage(`${system}\n\n${prompt}`, r.text), !r.usage);
         return r.text;
       },
     };
@@ -500,8 +572,11 @@ function createProvider(cfg, ctx) {
   let hub = null;
   /** @type {any} */
   let level = null;
+  // 内置接口只返回正文，用量一律按字数估算
+  const meter = createMeter();
   return {
     kind: "builtin",
+    meter,
     async connect() {
       hub = pickHub((ctx.listHubs || listHubs)({ home: ctx.home }), ctx.hubPort);
       if (!hub) throw optError("noHub");
@@ -519,8 +594,10 @@ function createProvider(cfg, ctx) {
     /** @param {string} system @param {string} prompt */
     async generate(system, prompt) {
       if (!hub || !level) throw optError("notConnected");
-      const j = await lsCall(hub, "GetModelResponse", { prompt: system ? `${system}\n\n${prompt}` : prompt, model: level.model }, { timeoutMs: BUILTIN_TIMEOUT_MS, signal });
+      const full = system ? `${system}\n\n${prompt}` : prompt;
+      const j = await lsCall(hub, "GetModelResponse", { prompt: full, model: level.model }, { timeoutMs: BUILTIN_TIMEOUT_MS, signal });
       const text = j && typeof j.response === "string" ? j.response : "";
+      meter.add(estimateUsage(full, text), true);
       if (!text.trim()) throw optError("emptyResult");
       return text;
     },
@@ -551,6 +628,8 @@ module.exports = {
   customFingerprint,
   probeCustom,
   listCustomModels,
+  estimateTokens,
+  createMeter,
   isLoopbackUrl,
   createProvider,
 };

@@ -27,12 +27,14 @@ let runningCount = 0;
  *   test: (o: any) => Promise<any>,
  *   testProxy: (o: any) => Promise<any>,
  *   run: (req: any, emit: (ev: any) => void, signal?: AbortSignal) => Promise<any>,
+ *   usageSummary: (q: { sessionId?: string, prices?: any }) => any,
+ *   linkUsage: (ids: string[], sessionId: string, o?: { hubPort?: number }) => Promise<number>,
  * }} OptimizerService
  * @typedef {{
  *   send: (res: import("http").ServerResponse, req: import("http").IncomingMessage, status: number, body: any) => void,
  *   readJson: (req: import("http").IncomingMessage, max?: number) => Promise<any>,
  *   corsHeaders: (req: import("http").IncomingMessage) => Record<string, string>,
- *   deps: { log: (level: "debug" | "info" | "warn" | "error", text: string) => void },
+ *   deps: { log: (level: "debug" | "info" | "warn" | "error", text: string) => void, getConfig?: () => any },
  * }} BridgeLike
  */
 
@@ -60,6 +62,17 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
   const p = url.pathname;
   const origin = String(req.headers.origin || "");
   if (req.method === "GET" && p === "/v1/optimizer/config") return bridge.send(res, req, 200, { ok: true, config: service.getConfig() });
+  // 用量汇总（只读，供会话概览）：本会话 + 今天；费用沿用会话摘要的价目（用户价目 > 同步价目 > 内置默认）
+  if (req.method === "GET" && p === "/v1/optimizer/usage") {
+    const id = String(url.searchParams.get("id") || "");
+    let prices = null;
+    try { prices = bridge.deps.getConfig ? bridge.deps.getConfig().prices || null : null; } catch { prices = null; }
+    try {
+      return bridge.send(res, req, 200, { ok: true, usage: service.usageSummary({ sessionId: id, prices }) });
+    } catch (e) {
+      return bridge.send(res, req, 422, errorBody(e));
+    }
+  }
   if (req.method !== "POST" || !origin) return bridge.send(res, req, 403, { error: "origin" });
   if (!String(req.headers["content-type"] || "").startsWith("application/json")) return bridge.send(res, req, 415, { error: "type" });
   /** @type {any} */
@@ -85,6 +98,8 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       case "/v1/optimizer/probe": out = await service.probe({ signal: ac.signal }); break;
       case "/v1/optimizer/test": out = await service.test({ hubPort, composerModelLabel, signal: ac.signal }); break;
       case "/v1/optimizer/proxy-test": out = await service.testProxy({ url: typeof body.url === "string" ? body.url.slice(0, 300) : "" }); break;
+      // 新对话先优化后发送：页面拿到会话 ID 后把之前的运行归到该会话（只补会话 ID 为空的记录）
+      case "/v1/optimizer/link": out = { linked: await service.linkUsage(Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 20) : [], typeof body.sessionId === "string" ? body.sessionId : "", { hubPort }) }; break;
       default: return bridge.send(res, req, 404, { error: "not found" });
     }
     return bridge.send(res, req, 200, { ok: true, ...out });
@@ -122,7 +137,9 @@ async function runStream(bridge, req, res, service, body) {
   } catch (e) {
     const err = errorBody(e).error;
     if (err.code !== "cancelled") bridge.deps.log("warn", `提示词优化失败：${err.code}${err.detail ? `（${err.detail}）` : ""}`);
-    write({ type: "error", ...err });
+    // 失败 / 取消也可能已消耗 Token：带上运行 ID，新对话里页面同样可以把它归到会话
+    const runId = e && typeof (/** @type {any} */ (e).runId) === "string" && /^[0-9a-f]{16}$/.test(/** @type {any} */ (e).runId) ? /** @type {any} */ (e).runId : undefined;
+    write({ type: "error", ...err, ...(runId ? { runId } : {}) });
   } finally {
     runningCount--;
     if (!res.writableEnded) res.end();

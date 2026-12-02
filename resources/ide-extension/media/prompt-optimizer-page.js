@@ -7,15 +7,18 @@
  * 职责：
  * - 在输入框工具栏的模型按钮旁放一个优化图标：单击按默认模式优化，箭头 / 右键弹出菜单（普通 / 深层 / 设置）；
  * - 设置弹层：模型来源（内置 / 自定义）、模型与思考等级、接口地址 / Key / 协议 / 自适应探测 / 拉取与测试模型、代理与代理测试、默认模式、轮数、动画；
- * - 优化过程：输入框上方的步骤浮条 + 与步骤绑定的进度动画（环形描边 / 分段步进 / 水位填充；完成部分定格，只有当前段在推进）；
- * - 完成后用编辑器自身的输入事件替换内容（进入 Lexical 撤销栈），5 秒内可点红色“撤销”或按 Ctrl+Z 还原。
+ * - 优化过程：输入框上方的步骤浮条 + 与步骤绑定的进度动画（环形描边 / 分段步进 / 水位填充 / 数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志；
+ *   都由同一个进度值驱动：完成部分定格，只有当前段在推进，步骤切换时触发各自的过渡效果）；设置里可随机或预览；
+ * - 完成后用编辑器自身的输入事件替换内容（进入 Lexical 撤销栈），5 秒内可点红色“撤销”或按 Ctrl+Z 还原；
+ * - 新对话先优化后发送：记住宿主返回的运行 ID，等出现会话 ID 后请宿主把这次消耗归到该会话（宿主核对会话创建时间）。
  * 约束：只用 DOM API 构建界面（不使用 innerHTML）；API Key 与语言服务器令牌只在宿主进程，页面只拿到打码后的配置。
  */
 (function () {
   "use strict";
 
   // 版本 1：首个版本
-  const VERSION = "1";
+  // 版本 2：新增 5 套进度动画（数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志）、随机与预览；新对话的优化用量归属会话
+  const VERSION = "2";
   const prev = window.__agpOptimizer;
   const bridgesIn = Array.isArray(window.__AGP_OPT_BRIDGES) ? window.__AGP_OPT_BRIDGES : [];
   const hostIn = window.__AGP_OPT_HOST && typeof window.__AGP_OPT_HOST === "object" ? window.__AGP_OPT_HOST : null;
@@ -39,6 +42,10 @@
   /** 各步骤的预估耗时：当前段的光点按它缓慢逼近本段终点（永不越过），真实事件到达时才进入下一段 */
   const EST_MS = Object.freeze({ project: 400, connect: 900, tree: 900, keywords: 6000, search: 6000, thinking: 14000, optimize: 700 });
   const CIRCLED = "①②③④⑤⑥⑦⑧⑨";
+  /** 具体的动画风格（“随机”从中抽一套）；auto 不在其中：普通 = 环形，深层 = 步进 */
+  const ANIM_LIST = Object.freeze(["ring", "steps", "fill", "matrix", "cyber", "hud", "stars", "term"]);
+  /** 新对话的运行等待归属会话的有效期 */
+  const LINK_TTL_MS = 30 * 60 * 1000;
   const SVGNS = "http://www.w3.org/2000/svg";
   /** 自绘星芒图标（大四角星 + 两颗小星），viewBox 0 -960 960 960 */
   const ICON_SPARK = "M380-720Q410-490 640-460Q410-430 380-200Q350-430 120-460Q350-490 380-720ZM730-870Q743-773 840-760Q743-747 730-650Q717-747 620-760Q717-773 730-870ZM760-350Q771-271 850-260Q771-249 760-170Q749-249 670-260Q749-271 760-350Z";
@@ -73,7 +80,9 @@
       timeout: "超时（秒）", proxy: "代理", pxFollow: "跟随代理配置（config.json）", pxCustom: "自定义代理", pxDirect: "直连", pxPh: "socks5://127.0.0.1:7890",
       pxTest: "测试代理", pxOk: "代理可用 · {ms} ms", optSection: "优化", defMode: "默认模式", rounds: "深层最大轮数", anim: "进度动画",
       aAuto: "自动（普通 = 环形，深层 = 步进）", aRing: "环形进度描边", aSteps: "分段步进条", aFill: "水位填充",
-      privacy: "优化时会把输入内容与项目目录结构（深层模式还包括检索到的代码片段）发送给所选模型；内置模型会消耗 Antigravity 额度。",
+      aRandom: "随机（每次换一套）", aMatrix: "数字雨", aCyber: "霓虹故障", aHud: "全息扫描", aStars: "星图连线", aTerm: "终端日志",
+      preview: "预览", previewTag: "预览 · 不调用模型", previewModel: "演示模型",
+      privacy: "优化时会把输入内容与项目目录结构（深层模式还包括检索到的代码片段）发送给所选模型；内置模型会消耗 Antigravity 额度。每次优化的 Token 消耗会记在本机，并显示在会话概览里。",
       saved: "已保存", close: "关闭", loading: "加载中…", noModels: "没有可用的模型",
       "err.noInput": "输入框为空", "err.noProject": "当前对话不在任何项目中，无法优化（请在项目里打开对话）",
       "err.noHub": "找不到本机 Antigravity 语言服务器，请确认客户端或 IDE 正在运行", "err.notConfigured": "模型未配置完整，请在优化设置中填写",
@@ -105,7 +114,9 @@
       timeout: "Timeout (s)", proxy: "Proxy", pxFollow: "Follow proxy config (config.json)", pxCustom: "Custom proxy", pxDirect: "Direct", pxPh: "socks5://127.0.0.1:7890",
       pxTest: "Test proxy", pxOk: "Proxy OK · {ms} ms", optSection: "Optimization", defMode: "Default mode", rounds: "Max deep rounds", anim: "Progress animation",
       aAuto: "Auto (quick = ring, deep = steps)", aRing: "Progress ring", aSteps: "Step bar", aFill: "Fill level",
-      privacy: "Optimizing sends the input text and the project tree (plus matched code snippets in deep mode) to the selected model; built-in models use your Antigravity quota.",
+      aRandom: "Random (a different one each time)", aMatrix: "Digital rain", aCyber: "Neon glitch", aHud: "Hologram scan", aStars: "Constellation", aTerm: "Terminal log",
+      preview: "Preview", previewTag: "Preview · no model call", previewModel: "Demo model",
+      privacy: "Optimizing sends the input text and the project tree (plus matched code snippets in deep mode) to the selected model; built-in models use your Antigravity quota. Token usage of each run is recorded locally and shown in the session overview.",
       saved: "Saved", close: "Close", loading: "Loading…", noModels: "No models available",
       "err.noInput": "The input box is empty", "err.noProject": "This conversation is not in a project, so it cannot be optimized",
       "err.noHub": "Cannot find the local Antigravity language server; make sure the app or IDE is running", "err.notConfigured": "The model is not fully configured; open the optimizer settings",
@@ -137,7 +148,9 @@
       timeout: "Тайм-аут (с)", proxy: "Прокси", pxFollow: "Как в настройках прокси (config.json)", pxCustom: "Свой прокси", pxDirect: "Напрямую", pxPh: "socks5://127.0.0.1:7890",
       pxTest: "Проверить прокси", pxOk: "Прокси работает · {ms} мс", optSection: "Оптимизация", defMode: "Режим по умолчанию", rounds: "Макс. раундов (глубокий)", anim: "Анимация прогресса",
       aAuto: "Авто (быстрый = кольцо, глубокий = шаги)", aRing: "Кольцо прогресса", aSteps: "Шкала шагов", aFill: "Заливка",
-      privacy: "При оптимизации текст запроса и структура проекта (в глубоком режиме — и найденные фрагменты кода) отправляются выбранной модели; встроенные модели расходуют квоту Antigravity.",
+      aRandom: "Случайная (каждый раз другая)", aMatrix: "Цифровой дождь", aCyber: "Неоновый глитч", aHud: "Голографический скан", aStars: "Созвездие", aTerm: "Журнал терминала",
+      preview: "Просмотр", previewTag: "Просмотр · без вызова модели", previewModel: "Демо-модель",
+      privacy: "При оптимизации текст запроса и структура проекта (в глубоком режиме — и найденные фрагменты кода) отправляются выбранной модели; встроенные модели расходуют квоту Antigravity. Расход токенов каждого запуска сохраняется локально и показывается в обзоре сессии.",
       saved: "Сохранено", close: "Закрыть", loading: "Загрузка…", noModels: "Нет доступных моделей",
       "err.noInput": "Поле ввода пустое", "err.noProject": "Этот диалог не относится к проекту, оптимизация невозможна",
       "err.noHub": "Не найден локальный языковой сервер Antigravity; убедитесь, что приложение или IDE запущены", "err.notConfigured": "Модель настроена не полностью; откройте настройки",
@@ -186,6 +199,8 @@
     noteTimer: 0,
     raf: 0,
     destroyed: false,
+    /** @type {{ runId: string, footer: Element, known: Set<string>, at: number }[]} 新对话里完成、等待归属会话的运行 */
+    pendingLinks: [],
     client: hostIn ? hostIn.kind === "client" : location.protocol === "https:",
   };
   const reducedMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -299,7 +314,7 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
 .agp-opt-topline .agp-opt-trackfill{top:0}
 .agp-opt-cap.agp-opt-has-strip{flex-direction:column;align-items:stretch;gap:2px}
 .agp-opt-caprow{display:flex;align-items:center;gap:8px}
-.agp-opt-strip{position:relative;height:32px;min-width:380px;margin:4px 14px 0}
+.agp-opt-strip{position:relative;height:32px;min-width:min(380px,calc(100vw - 60px));margin:4px 14px 0}
 .agp-opt-track{position:absolute;left:0;right:0;top:7px;height:2px;border-radius:1px;background:var(--o-track)}
 .agp-opt-trackfill{position:absolute;left:0;top:7px;height:2px;border-radius:1px;width:calc(var(--agp-p) * 100%);background:linear-gradient(90deg,var(--o-accent),var(--o-accent2))}
 .agp-opt-node{position:absolute;top:0;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:1px}
@@ -317,16 +332,77 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
 .agp-opt-cap{position:fixed;z-index:2147483000;display:flex;align-items:center;gap:8px;max-width:min(640px,90vw);padding:5px 10px;border-radius:8px;background:var(--o-bg);border:1px solid var(--o-line);box-shadow:var(--o-shadow);white-space:nowrap;pointer-events:auto}
 .agp-opt-cap .agp-opt-num{color:var(--o-accent);font-weight:600}
 .agp-opt-cap .agp-opt-meta{color:var(--o-fg3);overflow:hidden;text-overflow:ellipsis}
+.agp-opt-cap .agp-opt-txt,.agp-opt-cap .agp-opt-meta{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-cap .agp-opt-meta{flex-shrink:100}
 .agp-opt-cap .agp-opt-time{color:var(--o-fg3);font-variant-numeric:tabular-nums}
 .agp-opt-cap .agp-opt-link{appearance:none;border:0;padding:0 2px;background:transparent;color:var(--o-fg2);cursor:pointer;text-decoration:underline}
 .agp-opt-cap .agp-opt-undo{appearance:none;border:0;padding:0 2px;background:transparent;color:var(--o-crit);font-weight:700;cursor:pointer;text-decoration:underline}
 .agp-opt-cap[data-tone="err"]{border-color:color-mix(in srgb,var(--o-crit) 55%,transparent)}
+.agp-opt-cap[data-tone]{white-space:normal}
+.agp-opt-cap[data-tone] .agp-opt-txt{overflow:visible}
 .agp-opt-cap[data-tone="err"] .agp-opt-txt{color:var(--o-crit)}
 .agp-opt-cap .agp-opt-count{position:absolute;left:8px;right:8px;bottom:2px;height:2px;border-radius:1px;background:var(--o-crit);transform-origin:left;transform:scaleX(1)}
 .agp-opt-cap .agp-opt-count.agp-opt-go{transform:scaleX(0);transition:transform ${UNDO_MS}ms linear}
 .agp-opt-spin{width:8px;height:8px;border-radius:50%;background:var(--o-accent);animation:agp-opt-blink 1.1s ease-in-out infinite}
 .agp-opt-ovl.agp-opt-fade{opacity:0;transition:opacity .6s ease}
-@media (prefers-reduced-motion: reduce){.agp-opt-water::after,.agp-opt-node[data-s="on"] .agp-opt-dot,.agp-opt-tick[data-s="on"],.agp-opt-spin{animation:none}.agp-opt-cap .agp-opt-count.agp-opt-go{transition:none}}
+.agp-opt-k-matrix{--k1:#22ff7a;--k2:#d4ffe4}
+.agp-opt-light.agp-opt-k-matrix{--k1:#0b8a3c;--k2:#04451d}
+.agp-opt-k-cyber{--k1:#fcee0a;--k2:#00f0ff;--k3:#ff2a6d}
+.agp-opt-light.agp-opt-k-cyber{--k1:#a88d00;--k2:#00839a;--k3:#d1004b}
+.agp-opt-k-hud{--k1:#4dd8ff;--k2:#c4f3ff}
+.agp-opt-light.agp-opt-k-hud{--k1:#0077b6;--k2:#023e8a}
+.agp-opt-k-stars{--k1:#cfe8ff;--k2:#a78bfa}
+.agp-opt-light.agp-opt-k-stars{--k1:#3b4cca;--k2:#7b2cbf}
+.agp-opt-k-term{--k1:#3fdc7a;--k2:#9fffb0}
+.agp-opt-mono{font-family:var(--font-mono,ui-monospace,"Cascadia Mono",Consolas,monospace)}
+.agp-opt-cv{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none}
+.agp-opt-glow{position:absolute;inset:-1px;border-radius:inherit;box-shadow:0 0 0 1px color-mix(in srgb,var(--k1) 50%,transparent),0 0 14px color-mix(in srgb,var(--k1) 22%,transparent)}
+.agp-opt-pbar{position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:1px;overflow:hidden;background:color-mix(in srgb,var(--k1) 14%,transparent)}
+.agp-opt-pbar>i{position:absolute;left:0;top:0;bottom:0;width:calc(var(--agp-p) * 100%);background:var(--k1);box-shadow:0 0 8px var(--k1)}
+.agp-opt-pct{counter-reset:agpp var(--agp-pi,0);color:var(--k1);font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:.06em}
+.agp-opt-pct::after{content:attr(data-label) " " counter(agpp) "%"}
+.agp-opt-cap.agp-opt-k-matrix,.agp-opt-cap.agp-opt-k-hud{border-color:color-mix(in srgb,var(--k1) 45%,transparent)}
+.agp-opt-cap.agp-opt-k-matrix .agp-opt-num,.agp-opt-cap.agp-opt-k-hud .agp-opt-num,.agp-opt-cap.agp-opt-k-cyber .agp-opt-num{color:var(--k1)}
+.agp-opt-cap.agp-opt-k-matrix .agp-opt-spin,.agp-opt-cap.agp-opt-k-hud .agp-opt-spin,.agp-opt-cap.agp-opt-k-cyber .agp-opt-spin{background:var(--k1)}
+.agp-opt-cy-svg{position:absolute;left:-4px;top:-4px;overflow:visible}
+.agp-opt-cy-svg polygon{fill:none;vector-effect:non-scaling-stroke}
+.agp-opt-cy-base{stroke:var(--k2);stroke-width:1;opacity:.55}
+.agp-opt-cy-hot{stroke:var(--k1);stroke-width:2;stroke-dasharray:var(--agp-len,1000) var(--agp-len,1000);stroke-dashoffset:calc(var(--agp-len,1000) * (1 - var(--agp-p)));filter:drop-shadow(0 0 3px var(--k1))}
+.agp-opt-cy-scan{position:absolute;inset:0;border-radius:inherit;background:repeating-linear-gradient(0deg,color-mix(in srgb,var(--k2) 8%,transparent) 0 1px,transparent 1px 3px)}
+.agp-opt-cy-bar{position:absolute;left:16px;right:16px;top:-4px;height:6px;display:flex;gap:3px}
+.agp-opt-cy-seg{flex:1 1 0;position:relative;overflow:hidden;background:color-mix(in srgb,var(--k1) 18%,transparent);clip-path:polygon(3px 0,100% 0,calc(100% - 3px) 100%,0 100%)}
+.agp-opt-cy-seg>i{position:absolute;left:0;top:0;bottom:0;width:calc(clamp(0,var(--agp-p) * var(--n) - var(--i),1) * 100%);background:repeating-linear-gradient(-45deg,var(--k1) 0 4px,color-mix(in srgb,var(--k1) 45%,#000) 4px 8px);background-size:11.31px 11.31px}
+.agp-opt-cy-seg[data-on="1"]>i{animation:agp-opt-hazard .7s linear infinite}
+@keyframes agp-opt-hazard{to{background-position:11.31px 0}}
+.agp-opt-cap.agp-opt-k-cyber{border-radius:0;border:1px solid color-mix(in srgb,var(--k1) 70%,transparent);border-left:3px solid var(--k1);clip-path:polygon(9px 0,100% 0,100% calc(100% - 9px),calc(100% - 9px) 100%,0 100%,0 9px)}
+.agp-opt-gl .agp-opt-cy-svg,.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl{animation:agp-opt-glitch .34s steps(1,end)}
+.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl .agp-opt-txt{text-shadow:-2px 0 var(--k3),2px 0 var(--k2)}
+@keyframes agp-opt-glitch{0%{transform:translate(-3px,1px) skewX(-8deg);clip-path:inset(10% 0 55% 0)}25%{transform:translate(3px,-1px) skewX(6deg);clip-path:inset(60% 0 8% 0)}50%{transform:translate(-2px,0);clip-path:inset(30% 0 30% 0)}75%{transform:translate(2px,1px)}100%{transform:none}}
+.agp-opt-hd-grid{position:absolute;left:0;right:0;top:0;height:calc(var(--agp-p) * 100%);border-radius:inherit;overflow:hidden;
+background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1px,transparent 1.6px) 0 0/12px 10px,radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1px,transparent 1.6px) 6px 5px/12px 10px,linear-gradient(180deg,transparent,color-mix(in srgb,var(--k1) 12%,transparent));
+-webkit-mask:linear-gradient(180deg,rgba(0,0,0,.25),#000);mask:linear-gradient(180deg,rgba(0,0,0,.25),#000)}
+.agp-opt-hd-line{position:absolute;left:-6px;right:-6px;top:calc(var(--agp-p) * 100%);height:2px;margin-top:-1px;background:linear-gradient(90deg,transparent,var(--k1) 8%,var(--k2) 50%,var(--k1) 92%,transparent);box-shadow:0 0 10px var(--k1)}
+.agp-opt-hd-c{position:absolute;width:calc(14px + var(--agp-p) * (50% - 14px));height:calc(12px + var(--agp-p) * (50% - 12px));border:0 solid var(--k1);filter:drop-shadow(0 0 3px var(--k1))}
+.agp-opt-hd-c.tl{left:-3px;top:-3px;border-left-width:2px;border-top-width:2px;border-top-left-radius:8px}
+.agp-opt-hd-c.tr{right:-3px;top:-3px;border-right-width:2px;border-top-width:2px;border-top-right-radius:8px}
+.agp-opt-hd-c.bl{left:-3px;bottom:-3px;border-left-width:2px;border-bottom-width:2px;border-bottom-left-radius:8px}
+.agp-opt-hd-c.br{right:-3px;bottom:-3px;border-right-width:2px;border-bottom-width:2px;border-bottom-right-radius:8px}
+.agp-opt-hd-ping{position:absolute;inset:-3px;border-radius:inherit;box-shadow:0 0 0 2px var(--k1);opacity:0}
+.agp-opt-gl .agp-opt-hd-ping{animation:agp-opt-ping .5s ease-out}
+@keyframes agp-opt-ping{0%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1.03)}}
+.agp-opt-cap.agp-opt-k-term{display:block;width:min(470px,90vw);padding:6px 10px 7px;border-radius:6px;background:#0b0f0c;border-color:#1f3a28;color:#9fffb0;font-size:11px;line-height:1.6;white-space:pre}
+.agp-opt-tl{display:flex;gap:8px;align-items:baseline;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-tl .agp-opt-grow{flex:1 1 auto}
+.agp-opt-tl>span{flex:0 0 auto}
+.agp-opt-tl>.agp-opt-tdesc{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-tdim{color:#4f7a59}
+.agp-opt-tok{color:#3fdc7a;font-weight:600}
+.agp-opt-tbar{color:#3fdc7a}
+.agp-opt-tcur{display:inline-block;width:7px;height:12px;margin-left:2px;background:#9fffb0;vertical-align:-2px;animation:agp-opt-caret 1s steps(1,end) infinite}
+@keyframes agp-opt-caret{50%{opacity:0}}
+.agp-opt-cap.agp-opt-k-term .agp-opt-link{color:#4f7a59}
+.agp-opt-cap.agp-opt-k-term .agp-opt-pct{color:#9fffb0}
+@media (prefers-reduced-motion: reduce){.agp-opt-water::after,.agp-opt-node[data-s="on"] .agp-opt-dot,.agp-opt-tick[data-s="on"],.agp-opt-spin,.agp-opt-cy-seg[data-on="1"]>i,.agp-opt-gl .agp-opt-cy-svg,.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl,.agp-opt-gl .agp-opt-hd-ping,.agp-opt-tcur{animation:none}.agp-opt-cap .agp-opt-count.agp-opt-go{transition:none}}
 `;
 
   function ensureStyle() {
@@ -639,6 +715,8 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
       placeSlot(pane);
       renderSlot(pane);
     }
+    // 新对话发送后会出现会话 ID：顺带检查等待归属的运行
+    checkLinks();
   }
 
   // ============================================================
@@ -858,7 +936,11 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
     const rounds = h("input", { id: "agp-opt-rounds", class: "agp-opt-in agp-opt-grow", type: "number", min: "1", max: "10", value: String(cfg.deepMaxRounds),
       onchange: (e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 10) void savePatch({ deepMaxRounds: n }, "save"); } });
     add(row(T("rounds"), rounds));
-    add(row(T("anim"), select("agp-opt-anim", cfg.animation, [["auto", T("aAuto")], ["ring", T("aRing")], ["steps", T("aSteps")], ["fill", T("aFill")]], (v) => void savePatch({ animation: v }))));
+    // 动画：自动 / 随机 / 8 套具体风格；“预览”按当前选择在输入框上模拟一遍深层流程（不调用模型、不改输入）
+    const animOpts = [["auto", T("aAuto")], ["random", T("aRandom")], ["ring", T("aRing")], ["steps", T("aSteps")], ["fill", T("aFill")],
+      ["matrix", T("aMatrix")], ["cyber", T("aCyber")], ["hud", T("aHud")], ["stars", T("aStars")], ["term", T("aTerm")]];
+    add(row(T("anim"), select("agp-opt-anim", cfg.animation, animOpts, (v) => void savePatch({ animation: v })),
+      h("button", { class: "agp-opt-act", type: "button", disabled: Boolean(state.run), onclick: () => void previewAnim(s.pane, cfg.animation) }, T("preview"))));
     add(res("save"));
     add(h("div", { class: "agp-opt-note", text: T("privacy") }));
     if (focusedId) {
@@ -883,24 +965,19 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
     const original = readEditorText(ed.editor);
     if (!original.trim()) { showNote(pane, "err", T("emptyInput")); return; }
     const cfg = state.config || (await loadConfig());
-    const anim = cfg && cfg.animation && cfg.animation !== "auto" ? cfg.animation : mode === "deep" ? "steps" : "ring";
-    const run = {
-      pane, mode, ed, original, anim,
-      ac: new AbortController(),
-      steps: STEPS[mode],
-      step: "project", round: 0, total: 0, hits: 0, files: 0, model: "", thinking: true,
-      segA: 0, segB: 0, segAt: performance.now(), segEst: EST_MS.project, shown: 0,
-      startedAt: performance.now(),
-      /** @type {HTMLElement | null} */ ovl: null, /** @type {HTMLElement | null} */ cap: null,
-    };
+    const run = newRun(pane, mode, ed, original, pickAnim(cfg && cfg.animation, mode));
     state.run = run;
     lockEditor(run, true);
     mountOverlay(run);
     setStep(run, "project");
     renderSlot(pane);
+    // 新对话（还没有会话 ID）：记下此刻页面上已有的会话 ID，之后出现的新 ID 才可能是这次发送创建的
+    const sidAtStart = sessionIdOf(pane.footer);
+    const known = new Set(Array.from(state.panes.keys()).map(sessionIdOf).filter(Boolean));
+    const remember = (/** @type {any} */ runId) => { if (!sidAtStart && typeof runId === "string" && runId) state.pendingLinks.push({ runId, footer: pane.footer, known, at: Date.now() }); };
     try {
       const res = await bridgeFetch("/v1/optimizer/run", {
-        mode, input: original, sessionId: sessionIdOf(pane.footer), hubPort: hubPort(), composerModelLabel: modelLabelOf(pane.footer),
+        mode, input: original, sessionId: sidAtStart, hubPort: hubPort(), composerModelLabel: modelLabelOf(pane.footer),
         pageRoots: composerRootsOf(pane.footer),
       }, run.ac.signal);
       if (!res.ok || !res.body) {
@@ -913,8 +990,8 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
         if (state.run !== run) return;
         if (ev.type === "step") setStep(run, ev.step, ev);
         else if (ev.type === "info") applyInfo(run, ev);
-        else if (ev.type === "done") { finished = true; await finishRun(run, String(ev.result || "")); break; }
-        else if (ev.type === "error") throw Object.assign(new Error(ev.code), { code: ev.code, detail: ev.detail });
+        else if (ev.type === "done") { finished = true; remember(ev.runId); await finishRun(run, String(ev.result || "")); break; }
+        else if (ev.type === "error") { remember(ev.runId); throw Object.assign(new Error(ev.code), { code: ev.code, detail: ev.detail }); }
       }
       if (!finished && state.run === run) throw Object.assign(new Error("internal"), { code: "internal" });
     } catch (e) {
@@ -924,6 +1001,104 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
       teardownRun(run);
       showNote(pane, aborted ? "info" : "err", aborted ? T("cancelled") : T("failed", { msg: `${errText(err.code)}${err.detail ? `（${String(err.detail).slice(0, 120)}）` : ""}` }), !aborted);
     }
+  }
+
+  /** 运行状态（真实优化与预览共用） @param {any} pane @param {"normal" | "deep"} mode @param {any} ed @param {string} original @param {string} anim */
+  function newRun(pane, mode, ed, original, anim) {
+    return {
+      pane, mode, ed, original, anim,
+      ac: new AbortController(),
+      steps: STEPS[mode],
+      step: "project", round: 0, total: 0, hits: 0, files: 0, model: "", thinking: true,
+      segA: 0, segB: 0, segAt: performance.now(), segEst: EST_MS.project, shown: 0,
+      startedAt: performance.now(), stepAt: performance.now(),
+      /** @type {{ name: string, meta: string, ms: number }[]} 已完成步骤（终端日志逐行显示） */
+      log: [],
+      /** 各动画风格的私有状态（画布、粒子、引用的节点等） @type {any} */
+      fx: {},
+      preview: false,
+      /** @type {HTMLElement | null} */ ovl: null, /** @type {HTMLElement | null} */ cap: null,
+    };
+  }
+
+  /** 设置值 → 本次使用的动画：随机从全部风格里抽一套，自动按模式选 @param {string | undefined} setting @param {string} mode */
+  function pickAnim(setting, mode) {
+    if (setting === "random") return ANIM_LIST[Math.floor(Math.random() * ANIM_LIST.length)];
+    if (setting && ANIM_LIST.includes(setting)) return setting;
+    return mode === "deep" ? "steps" : "ring";
+  }
+
+  /**
+   * 预览动画：按深层流程（3 轮检索）用固定节奏模拟一遍，不发请求、不锁定也不改动输入框；Esc 或再点图标可提前结束。
+   * @param {any} pane @param {string} setting
+   */
+  async function previewAnim(pane, setting) {
+    if (state.run) return;
+    closeMenu();
+    closeSettings();
+    endUndo();
+    hideNote();
+    const ed = editorOf(pane.footer);
+    if (!ed) return;
+    const run = newRun(pane, "deep", ed, "", pickAnim(setting, "deep"));
+    run.preview = true;
+    state.run = run;
+    mountOverlay(run);
+    setStep(run, "project");
+    renderSlot(pane);
+    const wait = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
+    const live = () => state.run === run && !run.ac.signal.aborted;
+    /** @type {[string, number, any][]} */
+    const seq = [
+      ["connect", 800, { step: "connect", model: T("previewModel"), thinking: true }],
+      ["tree", 800, { step: "tree", files: 128 }],
+      ["keywords", 1400, null],
+      ["search", 1000, { step: "search", round: 1, totalHits: 9 }],
+      ["search", 1000, { step: "search", round: 2, totalHits: 17 }],
+      ["search", 1000, { step: "search", round: 3, totalHits: 23 }],
+      ["thinking", 2600, null],
+      ["optimize", 600, null],
+    ];
+    await wait(400);
+    let round = 0;
+    for (const [step, ms, info] of seq) {
+      if (!live()) break;
+      if (step === "search") round += 1;
+      setStep(run, step, step === "search" ? { round, total: 3 } : step === "thinking" ? { thinking: true } : undefined);
+      if (info) applyInfo(run, info);
+      await wait(ms);
+    }
+    if (state.run !== run) return;
+    // Esc / 再点图标：直接收起
+    if (run.ac.signal.aborted) { teardownRun(run); return; }
+    // 定格在 100% 后淡出
+    run.shown = 1;
+    run.segA = 1;
+    run.segB = 1;
+    renderRun(run);
+    if (run.ovl) run.ovl.classList.add("agp-opt-fade");
+    await wait(650);
+    if (state.run === run) teardownRun(run);
+  }
+
+  /**
+   * 新对话的运行归属会话：原输入框出现了会话 ID 就用它；原输入框已被宿主换掉时，取页面上新出现的会话 ID。
+   * 页面只负责“猜”，宿主会向语言服务器核对该会话的创建时间（必须在这次运行之后），旧会话不会被误记。
+   */
+  function checkLinks() {
+    if (!state.pendingLinks.length) return;
+    const now = Date.now();
+    const keep = [];
+    for (const p of state.pendingLinks) {
+      if (now - p.at > LINK_TTL_MS) continue;
+      const candidates = p.footer.isConnected
+        ? [sessionIdOf(p.footer)].filter(Boolean)
+        : [...new Set(Array.from(state.panes.keys()).map(sessionIdOf).filter((id) => id && !p.known.has(id)))];
+      if (!candidates.length) { keep.push(p); continue; }
+      // 发出后不再重试：核对失败（旧会话 / 语言服务器不可用）就保留为“未归属”，只计入今日合计
+      for (const sid of candidates) void api("/v1/optimizer/link", { ids: [p.runId], sessionId: sid, hubPort: hubPort() }).catch(() => {});
+    }
+    state.pendingLinks = keep;
   }
 
   /** NDJSON 流按行解析 @param {ReadableStream<Uint8Array>} body */
@@ -954,6 +1129,7 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
   /** 结束运行：解锁输入框、移除动画（撤销窗口有自己的浮条） @param {any} run */
   function teardownRun(run) {
     if (state.run === run) state.run = null;
+    clearTimeout(run.fx && run.fx.glT);
     lockEditor(run, false);
     if (run.ovl) run.ovl.remove();
     if (run.cap) run.cap.remove();
@@ -978,15 +1154,26 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
 
   /** @param {any} run @param {string} step @param {any} [ev] */
   function setStep(run, step, ev) {
+    const now = performance.now();
+    const changed = run.step !== step || step === "search";
+    // 上一步（检索每轮各算一步）结束：记一行日志（终端日志风格逐行显示，含耗时）
+    if (changed && run.step !== "project") {
+      run.log.push({ name: stepText(run).name, meta: stepMeta(run).join(" · "), ms: now - run.stepAt });
+      if (run.log.length > 12) run.log.shift();
+    }
+    if (changed) run.stepAt = now;
     run.step = step;
     if (ev && step === "search") { run.round = Number(ev.round) || 1; run.total = Number(ev.total) || 1; }
     if (ev && step === "thinking" && typeof ev.thinking === "boolean") run.thinking = ev.thinking;
     const [a, b] = stepRange(run, step);
     run.segA = a;
     run.segB = b;
-    run.segAt = performance.now();
+    run.segAt = now;
     run.segEst = EST_MS[step] || 1000;
     if (reducedMotion()) run.shown = Math.max(run.shown, a);
+    // 各风格自己的步骤过渡（故障闪烁 / 扫描脉冲 / 星屑 / 前沿锁定）
+    const A = animOf(run);
+    if (changed && step !== "project" && A.step) A.step(run, now);
     renderRun(run);
     startTicker();
   }
@@ -1077,18 +1264,300 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
   // 进度动画与步骤浮条
   // ============================================================
 
+  // ---------- 动画风格注册表 ----------
+  // 每套风格只描述自己：mount 挂节点；pos 跟随输入框尺寸；frame 逐帧绘制（画布类）；step 步骤切换时的过渡效果；
+  // render 步骤 / 信息变化时更新；cap 自定义浮条内容；strip 浮条带步骤节点；pct 浮条显示百分比（值为前缀文字）；mono 浮条用等宽字体。
+  // 所有风格都只读 run.shown（0..1，与真实步骤绑定的进度）与当前步骤，不自己计时推进。
+
+  const MONO = 'ui-monospace,"Cascadia Mono",Consolas,monospace';
+  const SANS = '"Segoe UI",system-ui,sans-serif';
+  const GLYPHS = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン0123456789ABCDEF:=+*<>";
+  /** 确定性取字：同一位置在同一时间片里字符稳定，不同时间片变换 @param {number} a @param {number} b @param {number} t */
+  const glyph = (a, b, t) => GLYPHS[((Math.imul(a + 1, 73856093) ^ Math.imul(b + 1, 19349663) ^ Math.imul(t + 1, 83492791)) >>> 0) % GLYPHS.length];
+  /** 带种子的伪随机（星图每次运行一个新形状，运行内稳定） @param {number} seed */
+  function seeded(seed) {
+    let a = seed >>> 0;
+    return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  /** @param {string} tag @param {Record<string, string>} attrs */
+  const svgEl = (tag, attrs) => { const el = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+  const fmtSec = (/** @type {number} */ ms) => `${(ms / 1000).toFixed(1)}s`;
+
+  /** @param {any} run @param {HTMLElement} ovl */
+  function makeCanvas(run, ovl) {
+    const el = /** @type {HTMLCanvasElement} */ (h("canvas", { class: "agp-opt-cv" }));
+    ovl.append(el);
+    run.fx.cv = { el, ctx: el.getContext("2d"), w: 0, h: 0, dpr: 1 };
+  }
+  /** 画布按输入框尺寸与像素比重设（尺寸不变不重设，避免清空） @param {any} run @param {DOMRect} r */
+  function sizeCanvas(run, r) {
+    const c = run.fx.cv;
+    if (!c) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(r.width);
+    const hh = Math.round(r.height);
+    if (c.w === w && c.h === hh && c.dpr === dpr) return;
+    Object.assign(c, { w, h: hh, dpr });
+    c.el.width = Math.max(1, Math.round(w * dpr));
+    c.el.height = Math.max(1, Math.round(hh * dpr));
+  }
+  /**
+   * 本帧是否需要绘制：约 30 帧 / 秒；减少动态效果时只在进度、步骤或尺寸变化时画一张静态图。
+   * @param {any} run @param {number} now @param {boolean} still @param {boolean} force
+   */
+  function frameDue(run, now, still, force) {
+    const fx = run.fx;
+    const c = fx.cv;
+    if (!c || !c.ctx || !c.w || !c.h) return false;
+    if (still) {
+      const key = `${run.shown.toFixed(3)}:${run.step}:${run.round}:${c.w}:${c.h}`;
+      if (!force && fx.key === key) return false;
+      fx.key = key;
+    } else {
+      if (!force && now - (fx.last || 0) < 33) return false;
+      fx.last = now;
+    }
+    c.ctx.setTransform(c.dpr, 0, 0, c.dpr, 0, 0);
+    c.ctx.clearRect(0, 0, c.w, c.h);
+    return true;
+  }
+  /** 步骤切换的一次性过渡：给覆盖层与浮条加上 agp-opt-gl（由各风格的 CSS 决定效果：故障闪烁 / 扫描脉冲） @param {any} run */
+  function flashStep(run) {
+    for (const el of [run.ovl, run.cap]) {
+      if (!el) continue;
+      el.classList.remove("agp-opt-gl");
+      void el.offsetWidth; // 重启 CSS 动画
+      el.classList.add("agp-opt-gl");
+    }
+    clearTimeout(run.fx.glT);
+    run.fx.glT = setTimeout(() => { for (const el of [run.ovl, run.cap]) if (el) el.classList.remove("agp-opt-gl"); }, 420);
+  }
+
+  /** @type {Record<string, any>} */
+  const ANIMS = {
+    // 环形描边：从左上角顺时针点亮
+    ring: {
+      mount: (/** @type {any} */ run, /** @type {HTMLElement} */ ovl) => ovl.append(h("div", { class: "agp-opt-ring" })),
+      // conic-gradient 的 0deg 在正上方，左上角方向 = 360° - atan(宽/高)
+      pos: (/** @type {any} */ run, /** @type {DOMRect} */ r) => run.ovl.style.setProperty("--agp-from", `${360 - (Math.atan2(r.width, r.height) * 180) / Math.PI}deg`),
+    },
+    // 水位填充
+    fill: { mount: (/** @type {any} */ run, /** @type {HTMLElement} */ ovl) => ovl.append(h("div", { class: "agp-opt-fill" }, h("div", { class: "agp-opt-water" }))) },
+    // 分段步进：输入框只加边缘辉光与顶边细进度线；步骤节点放在浮条第二行（有底色，不压住宿主输入框上方的项目选择器）
+    steps: {
+      strip: true,
+      mount: (/** @type {any} */ run, /** @type {HTMLElement} */ ovl) => ovl.append(h("div", { class: "agp-opt-edge" }), h("div", { class: "agp-opt-topline" }, h("div", { class: "agp-opt-trackfill" }))),
+    },
+    // 数字雨：只在已完成的进度范围（从左到右）里下落；前沿一列逐字解码；未到区域只有暗淡静止的字符；每完成一步，前沿几列整列锁定高亮
+    matrix: {
+      mono: true, pct: "",
+      mount(/** @type {any} */ run, /** @type {HTMLElement} */ ovl) { makeCanvas(run, ovl); ovl.append(h("div", { class: "agp-opt-glow" }), h("div", { class: "agp-opt-pbar" }, h("i"))); },
+      pos: sizeCanvas,
+      step(/** @type {any} */ run, /** @type {number} */ now) { run.fx.flash = now; },
+      frame(/** @type {any} */ run, /** @type {number} */ now, /** @type {boolean} */ still, /** @type {boolean} */ force) {
+        if (!frameDue(run, now, still, force)) return;
+        const fx = run.fx;
+        const c = fx.cv;
+        const ctx = c.ctx;
+        const CW = 11;
+        const RH = 13;
+        const cols = Math.max(1, Math.floor((c.w - 4) / CW));
+        const rows = Math.max(1, Math.ceil(c.h / RH));
+        if (!fx.cols || fx.cols.length !== cols) fx.cols = Array.from({ length: cols }, () => ({ y: -Math.random() * rows, v: 0.18 + Math.random() * 0.32 }));
+        const front = run.shown * cols;
+        const tick = still ? 0 : Math.floor(now / 110);
+        const flash = !still && fx.flash ? Math.max(0, 1 - (now - fx.flash) / 450) : 0;
+        ctx.font = `11px ${MONO}`;
+        ctx.textBaseline = "top";
+        for (let i = 0; i < cols; i++) {
+          const x = 2 + i * CW;
+          const col = fx.cols[i];
+          if (i + 1 <= front) {
+            // 已完成区域：带拖尾的字符雨
+            if (!still) { col.y += col.v; if (col.y - 14 > rows) col.y = -Math.random() * 8; }
+            const head = still ? ((i * 5) % rows) + 4 : Math.floor(col.y);
+            for (let k = 0; k < 14; k++) {
+              const r = head - k;
+              if (r < 0 || r >= rows) continue;
+              // 透明度留余地：输入框里的文字仍要看得清
+              ctx.globalAlpha = k === 0 ? 0.8 : 0.4 * (1 - k / 14);
+              ctx.fillStyle = k === 0 ? fx.c2 : fx.c1;
+              ctx.fillText(glyph(i, r, k === 0 ? tick : tick >> 2), x, r * RH);
+            }
+            if (flash > 0 && i + 4 > front) {
+              ctx.globalAlpha = 0.7 * flash;
+              ctx.fillStyle = fx.c2;
+              for (let r = 0; r < rows; r++) ctx.fillText(glyph(i, r, 7), x, r * RH);
+            }
+          } else if (i < front + 1) {
+            // 前沿列：逐字解码
+            ctx.fillStyle = fx.c2;
+            for (let r = 0; r < rows; r++) { ctx.globalAlpha = still ? 0.6 : 0.3 + 0.4 * Math.random(); ctx.fillText(glyph(i, r, still ? 3 : Math.floor(now / 50) + r), x, r * RH); }
+          } else {
+            // 未到区域：暗淡静止
+            ctx.fillStyle = fx.c1;
+            ctx.globalAlpha = 0.09;
+            for (let r = (i * 3) % 4; r < rows; r += 4) ctx.fillText(glyph(i, r, 1), x, r * RH);
+          }
+        }
+        ctx.globalAlpha = 1;
+      },
+    },
+    // 霓虹故障：切角边框按进度描亮；顶边分段斜纹条（段数 = 步骤数，当前段斜纹流动）；切换步骤时 RGB 错位闪烁
+    cyber: {
+      mono: true, pct: "SYNC",
+      mount(/** @type {any} */ run, /** @type {HTMLElement} */ ovl) {
+        const svg = svgEl("svg", { class: "agp-opt-cy-svg" });
+        const base = svgEl("polygon", { class: "agp-opt-cy-base" });
+        const hot = svgEl("polygon", { class: "agp-opt-cy-hot" });
+        svg.append(base, hot);
+        const bar = h("div", { class: "agp-opt-cy-bar" });
+        bar.style.setProperty("--n", String(run.steps.length));
+        const segs = run.steps.map((/** @type {string} */ _s, /** @type {number} */ i) => { const seg = h("div", { class: "agp-opt-cy-seg" }, h("i")); seg.style.setProperty("--i", String(i)); return seg; });
+        bar.append(...segs);
+        ovl.append(h("div", { class: "agp-opt-cy-scan" }), svg, bar);
+        run.fx.cy = { svg, base, hot, segs, w: 0, h: 0 };
+      },
+      pos(/** @type {any} */ run, /** @type {DOMRect} */ r) {
+        const cy = run.fx.cy;
+        const w = Math.round(r.width) + 8;
+        const hh = Math.round(r.height) + 8;
+        if (cy.w === w && cy.h === hh) return;
+        cy.w = w; cy.h = hh;
+        for (const [k, v] of [["width", w], ["height", hh], ["viewBox", `0 0 ${w} ${hh}`]]) cy.svg.setAttribute(String(k), String(v));
+        // 左上、右下切角；从左上切角之后开始顺时针，描亮长度 = 周长 × 进度
+        const k = 11;
+        const pts = [[k, 1], [w - 1, 1], [w - 1, hh - k], [w - k, hh - 1], [1, hh - 1], [1, k]];
+        const str = pts.map((p) => p.join(",")).join(" ");
+        cy.base.setAttribute("points", str);
+        cy.hot.setAttribute("points", str);
+        let len = 0;
+        for (let i = 0; i < pts.length; i++) { const a = pts[i]; const b = pts[(i + 1) % pts.length]; len += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+        run.ovl.style.setProperty("--agp-len", `${Math.ceil(len)}px`);
+      },
+      step: flashStep,
+      render(/** @type {any} */ run) {
+        const cur = run.steps.indexOf(run.step);
+        run.fx.cy.segs.forEach((/** @type {HTMLElement} */ el, /** @type {number} */ i) => { const v = i === cur && run.segA < 1 ? "1" : "0"; if (el.dataset.on !== v) el.dataset.on = v; });
+      },
+    },
+    // 全息扫描：扫描线高度 = 进度，扫过的区域点亮六边形点阵；四角括号随进度向中间延伸、合拢；每完成一步边框脉冲一次
+    hud: {
+      mono: true, pct: "SCAN",
+      mount(/** @type {any} */ run, /** @type {HTMLElement} */ ovl) {
+        ovl.append(h("div", { class: "agp-opt-hd-grid" }), ...["tl", "tr", "bl", "br"].map((c) => h("div", { class: `agp-opt-hd-c ${c}` })),
+          h("div", { class: "agp-opt-hd-line" }), h("div", { class: "agp-opt-hd-ping" }));
+      },
+      step: flashStep,
+    },
+    // 星图连线：每步一颗星；已完成的星连成星座，当前连线按本段进度描绘（彗星头），目标星呼吸发光，到达时迸出星屑
+    stars: {
+      mount(/** @type {any} */ run, /** @type {HTMLElement} */ ovl) { makeCanvas(run, ovl); ovl.append(h("div", { class: "agp-opt-glow" })); run.fx.seed = (Math.random() * 4294967296) >>> 0; },
+      pos: sizeCanvas,
+      step(/** @type {any} */ run, /** @type {number} */ now) { run.fx.burst = { at: now, idx: Math.max(0, run.steps.indexOf(run.step)) }; },
+      frame(/** @type {any} */ run, /** @type {number} */ now, /** @type {boolean} */ still, /** @type {boolean} */ force) {
+        if (!frameDue(run, now, still, force)) return;
+        const fx = run.fx;
+        const c = fx.cv;
+        const ctx = c.ctx;
+        const n = run.steps.length;
+        const key = `${n}:${c.w}:${c.h}`;
+        if (fx.ptsKey !== key) {
+          const rnd = seeded(fx.seed);
+          // 星位放在输入框中下部（文字通常在上部、工具栏在底部），纵向按种子起伏
+          fx.pts = Array.from({ length: n + 1 }, (_, i) => ({ x: c.w * (0.05 + (0.9 * i) / n), y: c.h * (0.46 + 0.2 * rnd()) }));
+          fx.dust = Array.from({ length: Math.min(160, Math.round((c.w * c.h) / 900)) }, () => ({ x: rnd() * c.w, y: rnd() * c.h, ph: rnd() * 6.28, s: rnd() < 0.15 ? 1.5 : 1 }));
+          fx.ptsKey = key;
+        }
+        const P = fx.pts;
+        // 背景星尘（微弱闪烁，只作陪衬）
+        ctx.fillStyle = fx.c1;
+        for (const d of fx.dust) { ctx.globalAlpha = still ? 0.18 : 0.08 + 0.16 * (0.5 + 0.5 * Math.sin(now / 900 + d.ph)); ctx.fillRect(d.x, d.y, d.s, d.s); }
+        const pos = Math.min(n, Math.max(0, run.shown * n));
+        const seg = Math.min(n - 1, Math.floor(pos));
+        const f = pos - seg;
+        const tip = { x: P[seg].x + (P[seg + 1].x - P[seg].x) * f, y: P[seg].y + (P[seg + 1].y - P[seg].y) * f };
+        // 未走的路线：暗色虚线
+        ctx.globalAlpha = 0.25; ctx.strokeStyle = fx.c1; ctx.lineWidth = 1; ctx.setLineDash([2, 5]);
+        ctx.beginPath(); ctx.moveTo(tip.x, tip.y); for (let i = seg + 1; i <= n; i++) ctx.lineTo(P[i].x, P[i].y); ctx.stroke();
+        ctx.setLineDash([]);
+        // 已走的路线：发光实线
+        ctx.globalAlpha = 0.95; ctx.strokeStyle = fx.c2; ctx.lineWidth = 1.6; ctx.shadowColor = fx.c2; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.moveTo(P[0].x, P[0].y); for (let i = 1; i <= seg; i++) ctx.lineTo(P[i].x, P[i].y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+        // 星：已到达实心发光、目标星呼吸、未到空心
+        ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.font = `10px ${SANS}`;
+        for (let i = 0; i <= n; i++) {
+          const reached = i <= seg || run.segA >= 1;
+          const target = !reached && i === seg + 1;
+          const rad = reached ? 2.8 : target ? 2.4 + (still ? 0.8 : 1.3 * (0.5 + 0.5 * Math.sin(now / 260))) : 1.8;
+          ctx.shadowBlur = reached || target ? 10 : 0;
+          ctx.globalAlpha = reached ? 1 : target ? 0.95 : 0.4;
+          ctx.beginPath(); ctx.arc(P[i].x, P[i].y, rad, 0, Math.PI * 2);
+          if (reached || target) { ctx.fillStyle = reached ? fx.c1 : fx.c2; ctx.fill(); } else { ctx.strokeStyle = fx.c1; ctx.lineWidth = 1; ctx.stroke(); }
+          // 星下方写步骤短名（第 i 颗星是第 i 步的终点）；只有目标星的名字醒目，其余淡显，少挡输入框文字
+          if (i >= 1 && c.h >= 56) {
+            ctx.shadowBlur = 0; ctx.globalAlpha = target ? 0.9 : reached ? 0.45 : 0.25; ctx.fillStyle = fx.c1;
+            ctx.fillText(T(`short_${run.steps[i - 1]}`), P[i].x, P[i].y + 7);
+          }
+        }
+        // 彗星头
+        ctx.shadowBlur = 0; ctx.globalAlpha = 0.9;
+        const g = ctx.createRadialGradient(tip.x, tip.y, 0, tip.x, tip.y, 9);
+        g.addColorStop(0, fx.c1); g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(tip.x, tip.y, 9, 0, Math.PI * 2); ctx.fill();
+        // 到达一颗星：迸出星屑（0.6 秒）
+        const b = fx.burst;
+        if (b && !still && now - b.at < 600 && P[b.idx]) {
+          const t = (now - b.at) / 600;
+          ctx.fillStyle = fx.c2;
+          for (let k = 0; k < 10; k++) { const ang = k * 0.628 + (fx.seed % 7); const d = 4 + 18 * t; ctx.globalAlpha = 1 - t; ctx.fillRect(P[b.idx].x + Math.cos(ang) * d, P[b.idx].y + Math.sin(ang) * d, 1.6, 1.6); }
+        }
+        ctx.globalAlpha = 1;
+      },
+    },
+    // 终端日志：浮条变成终端，每完成一步打印一行（含耗时），当前行显示 ASCII 进度条、百分比与闪烁光标；输入框加淡扫描线与底边进度线
+    term: {
+      mono: true,
+      mount(/** @type {any} */ run, /** @type {HTMLElement} */ ovl) { ovl.append(h("div", { class: "agp-opt-cy-scan" }), h("div", { class: "agp-opt-pbar" }, h("i"))); },
+      cap(/** @type {any} */ run, /** @type {{ num: string, name: string, meta: string[] }} */ p) {
+        const head = h("div", { class: "agp-opt-tl agp-opt-tdim" },
+          h("span", { class: "agp-opt-tdesc", text: `agp@optimizer:~$ optimize --${run.mode}` }), h("span", { class: "agp-opt-grow" }),
+          run.preview ? h("span", { text: T("previewTag") }) : null,
+          h("span", { class: "agp-opt-time", text: `${Math.floor((performance.now() - run.startedAt) / 1000)}s` }),
+          h("button", { class: "agp-opt-link", type: "button", onclick: cancelRun }, T("cancelHint")));
+        const done = run.log.slice(-3).map((/** @type {any} */ l) => h("div", { class: "agp-opt-tl" },
+          h("span", { class: "agp-opt-tok", text: "[ OK ]" }), h("span", { class: "agp-opt-tdesc", text: `${l.name}${l.meta ? ` · ${l.meta}` : ""}` }), h("span", { class: "agp-opt-grow" }), h("span", { class: "agp-opt-tdim", text: fmtSec(l.ms) })));
+        const bar = h("span", { class: "agp-opt-tbar", text: asciiBar(run.shown) });
+        run.fx.bar = bar;
+        const cur = h("div", { class: "agp-opt-tl" },
+          h("span", { class: "agp-opt-tdim", text: ">" }), h("span", { class: "agp-opt-tdesc", text: `${p.num ? `${p.num} ` : ""}${p.name}${p.meta.length ? ` · ${p.meta.join(" · ")}` : ""}` }),
+          h("span", { class: "agp-opt-grow" }), bar, h("span", { class: "agp-opt-pct", "data-label": "" }), h("span", { class: "agp-opt-tcur" }));
+        return [head, ...done, cur];
+      },
+      // 进度条字符只在格数变化时改写（最多 16 次），不逐帧改 DOM
+      frame(/** @type {any} */ run) { const b = run.fx.bar; const s = asciiBar(run.shown); if (b && b.textContent !== s) b.textContent = s; },
+    },
+  };
+  const NO_ANIM = {};
+  /** @param {any} run */
+  const animOf = (run) => ANIMS[run.anim] || NO_ANIM;
+  /** @param {number} p */
+  const asciiBar = (p) => { const k = Math.max(0, Math.min(16, Math.round(p * 16))); return `[${"█".repeat(k)}${"░".repeat(16 - k)}]`; };
+
   /** @param {any} run */
   function mountOverlay(run) {
     const light = isLight() ? " agp-opt-light" : "";
-    const ovl = h("div", { class: `agp-opt-scope agp-opt-ovl agp-opt-a-${run.anim}${light}` });
-    if (run.anim === "ring") ovl.append(h("div", { class: "agp-opt-ring" }));
-    else if (run.anim === "fill") ovl.append(h("div", { class: "agp-opt-fill" }, h("div", { class: "agp-opt-water" })));
-    // 分段步进：输入框只加边缘辉光与顶边细进度线；步骤节点放在浮条第二行（有底色，不压住宿主输入框上方的项目选择器）
-    else ovl.append(h("div", { class: "agp-opt-edge" }), h("div", { class: "agp-opt-topline" }, h("div", { class: "agp-opt-trackfill" })));
-    const cap = h("div", { class: `agp-opt-scope agp-opt-cap${light}${run.anim === "steps" ? " agp-opt-has-strip" : ""}`, role: "status", "aria-live": "polite" });
-    document.body.append(ovl, cap);
+    const A = animOf(run);
+    const ovl = h("div", { class: `agp-opt-scope agp-opt-ovl agp-opt-a-${run.anim} agp-opt-k-${run.anim}${light}` });
+    const cap = h("div", { class: `agp-opt-scope agp-opt-cap agp-opt-k-${run.anim}${light}${A.strip ? " agp-opt-has-strip" : ""}${A.mono ? " agp-opt-mono" : ""}`, role: "status", "aria-live": "polite" });
     run.ovl = ovl;
     run.cap = cap;
+    if (A.mount) A.mount(run, ovl);
+    document.body.append(ovl, cap);
+    // 画布类风格的颜色取自 CSS 变量（随明暗主题切换）
+    const cs = getComputedStyle(ovl);
+    run.fx.c1 = cs.getPropertyValue("--k1").trim() || "#61afef";
+    run.fx.c2 = cs.getPropertyValue("--k2").trim() || "#c678dd";
     positionOverlay(run);
   }
 
@@ -1101,13 +1570,27 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
     if (run.ovl) {
       const s = run.ovl.style;
       s.left = `${r.left}px`; s.top = `${r.top}px`; s.width = `${r.width}px`; s.height = `${r.height}px`; s.borderRadius = radius;
-      // 环形从左上角开始顺时针：conic-gradient 的 0deg 在正上方，左上角方向 = 360° - atan(宽/高)
-      if (run.anim === "ring") s.setProperty("--agp-from", `${360 - (Math.atan2(r.width, r.height) * 180) / Math.PI}deg`);
+      const A = animOf(run);
+      if (A.pos) A.pos(run, r);
     }
     if (run.cap) {
+      // 浮条不超过输入框宽度：IDE 聊天栏可能只有约 300px 宽（真机实测），超出部分由文字省略号收缩，进度与百分比保持可见
+      const mw = `${Math.max(260, Math.round(r.width))}px`;
+      if (run.cap.style.maxWidth !== mw) run.cap.style.maxWidth = mw;
       const capH = run.cap.offsetHeight || 28;
       run.cap.style.left = `${Math.max(8, r.left)}px`;
       run.cap.style.top = `${Math.max(4, r.top - capH - 8)}px`;
+    }
+  }
+
+  /** 把进度写到覆盖层与浮条的 CSS 变量：--agp-p（0..1）与 --agp-pi（整数百分比，供 CSS 计数器显示）；值没变不写 @param {any} run */
+  function syncProgress(run) {
+    const pv = run.shown.toFixed(4);
+    const pi = String(Math.floor(run.shown * 100 + 1e-6));
+    for (const el of [run.ovl, run.cap]) {
+      if (!el) continue;
+      if (el.style.getPropertyValue("--agp-p") !== pv) el.style.setProperty("--agp-p", pv);
+      if (el.style.getPropertyValue("--agp-pi") !== pi) el.style.setProperty("--agp-pi", pi);
     }
   }
 
@@ -1118,15 +1601,16 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
       state.raf = 0;
       const run = state.run;
       if (!run || state.destroyed) return;
-      if (!reducedMotion()) {
+      const still = reducedMotion();
+      if (!still) {
         const t = now - run.segAt;
         const target = run.segA + (run.segB - run.segA) * 0.92 * (1 - Math.exp(-t / run.segEst));
         run.shown += (Math.max(target, run.segA) - run.shown) * 0.2;
       }
-      const pv = run.shown.toFixed(4);
-      if (run.ovl) run.ovl.style.setProperty("--agp-p", pv);
-      if (run.cap && run.anim === "steps") run.cap.style.setProperty("--agp-p", pv);
+      syncProgress(run);
       positionOverlay(run);
+      const A = animOf(run);
+      if (A.frame) A.frame(run, now, still, false);
       if (run.cap && !run.capLocked) {
         // 耗时按整秒更新：每次改文字都会触发页面里其它脚本的 MutationObserver，没必要每 0.1 秒一次
         const sec = `${Math.floor((now - run.startedAt) / 1000)}s`;
@@ -1149,32 +1633,44 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
     return { num, name };
   }
 
+  /** 当前步骤的附加信息（文件数 / 命中数 / 模型名） @param {any} run */
+  function stepMeta(run) {
+    const meta = [];
+    if (run.step === "tree" && run.files) meta.push(T("infoFiles", { n: run.files }));
+    if (run.step === "search") meta.push(T("infoHits", { n: run.hits }));
+    if ((run.step === "connect" || run.step === "thinking" || run.step === "optimize") && run.model) meta.push(run.model);
+    return meta;
+  }
+
   /** @param {any} run */
   function renderRun(run) {
+    const A = animOf(run);
     if (run.cap && !run.capLocked) {
       const { num, name } = stepText(run);
-      const meta = [];
-      if (run.step === "tree" && run.files) meta.push(T("infoFiles", { n: run.files }));
-      if (run.step === "search") meta.push(T("infoHits", { n: run.hits }));
-      if ((run.step === "thinking" || run.step === "optimize") && run.model) meta.push(run.model);
-      const row = [
-        h("span", { class: "agp-opt-spin" }),
-        num ? h("span", { class: "agp-opt-num", text: num }) : null,
-        h("span", { class: "agp-opt-txt", text: name }),
-        meta.length ? h("span", { class: "agp-opt-meta", text: `· ${meta.join(" · ")}` }) : null,
-        h("span", { class: "agp-opt-time", text: `${Math.floor((performance.now() - run.startedAt) / 1000)}s` }),
-        h("button", { class: "agp-opt-link", type: "button", onclick: cancelRun }, T("cancelHint")),
-      ].filter(Boolean); // replaceChildren(null) 会插入文字 “null”
-      // 分段步进：第一行文字，第二行步骤节点
-      if (run.anim === "steps") run.cap.replaceChildren(h("div", { class: "agp-opt-caprow" }, ...row), h("div", { class: "agp-opt-strip" }));
-      else run.cap.replaceChildren(...row);
+      const meta = stepMeta(run);
+      if (A.cap) run.cap.replaceChildren(...A.cap(run, { num, name, meta }));
+      else {
+        const row = [
+          h("span", { class: "agp-opt-spin" }),
+          num ? h("span", { class: "agp-opt-num", text: num }) : null,
+          h("span", { class: "agp-opt-txt", text: name }),
+          meta.length ? h("span", { class: "agp-opt-meta", text: `· ${meta.join(" · ")}` }) : null,
+          run.preview ? h("span", { class: "agp-opt-meta", text: `· ${T("previewTag")}` }) : null,
+          typeof A.pct === "string" ? h("span", { class: "agp-opt-pct", "data-label": A.pct }) : null,
+          h("span", { class: "agp-opt-time", text: `${Math.floor((performance.now() - run.startedAt) / 1000)}s` }),
+          h("button", { class: "agp-opt-link", type: "button", onclick: cancelRun }, T("cancelHint")),
+        ].filter(Boolean); // replaceChildren(null) 会插入文字 “null”
+        // 分段步进：第一行文字，第二行步骤节点
+        if (A.strip) run.cap.replaceChildren(h("div", { class: "agp-opt-caprow" }, ...row), h("div", { class: "agp-opt-strip" }));
+        else run.cap.replaceChildren(...row);
+      }
     }
-    if (run.anim === "steps") renderStrip(run);
-    if (reducedMotion()) {
-      if (run.ovl) run.ovl.style.setProperty("--agp-p", run.shown.toFixed(4));
-      if (run.cap) run.cap.style.setProperty("--agp-p", run.shown.toFixed(4));
-    }
+    if (A.strip) renderStrip(run);
+    if (A.render) A.render(run);
+    syncProgress(run);
     positionOverlay(run);
+    // 步骤 / 信息变化（含收尾定格到 100%）时立即重画一帧，不等下一次节流
+    if (A.frame) A.frame(run, performance.now(), reducedMotion(), true);
   }
 
   /** 分段步进条：节点 = 步骤（完成打勾 / 当前脉冲 / 未到空心），检索段下方按轮数显示刻度 @param {any} run */
@@ -1358,9 +1854,16 @@ background:conic-gradient(from var(--agp-from,315deg),var(--o-accent) 0turn,var(
       client: state.client,
       config: state.config ? { source: state.config.source, defaultMode: state.config.defaultMode, animation: state.config.animation } : null,
       panes: Array.from(state.panes.values()).map((p) => ({ placed: p.slot.isConnected, session: sessionIdOf(p.footer), model: modelLabelOf(p.footer), roots: composerRootsOf(p.footer), editor: Boolean(editorOf(p.footer)) })),
-      running: state.run ? { mode: state.run.mode, step: state.run.step, round: state.run.round, total: state.run.total, progress: Number(state.run.shown.toFixed(3)) } : null,
+      running: state.run ? { mode: state.run.mode, anim: state.run.anim, preview: state.run.preview, step: state.run.step, round: state.run.round, total: state.run.total, progress: Number(state.run.shown.toFixed(3)) } : null,
       undo: Boolean(state.undo),
+      pendingLinks: state.pendingLinks.length,
     }),
+    /** 验收用：在第一个可见输入框上预览某套动画（不调用模型、不改输入） @param {string} anim */
+    preview: (anim) => {
+      const pane = Array.from(state.panes.values()).find((p) => p.slot.isConnected && p.footer.getClientRects().length > 0);
+      if (pane) void previewAnim(pane, String(anim || ""));
+      return Boolean(pane);
+    },
   });
 
   document.addEventListener("keydown", onKeyDown, true);

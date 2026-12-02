@@ -446,6 +446,8 @@ function activate(context) {
       return active && active.uri.scheme === "file" ? [active.uri.fsPath, ...folders] : folders;
     },
     log,
+    // 用量账本的来源：IDE 扩展宿主发起的优化记为 ide（会话概览据此区分 IDE / 客户端）
+    source: "ide",
   });
   // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
   // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板
