@@ -777,6 +777,12 @@
         h("button", { type: "button", class: "g-btn", "data-f": "st:reset:" + key, disabled: !Array.isArray(c.defaults?.[key]), on: { click: () => setCfg({ [key]: c.defaults[key].map((f) => ({ ...f })) }, "st:reset:" + key) } }, t("mon.g.stReset")));
       // 界面语言只有 IDE 能改（走宿主的语言选择器）
       const langPane = ctx.host === "ide" ? pane("c4", t("mon.g.stLangTitle"), t("mon.g.stLangDesc"), h("button", { type: "button", class: "g-btn", on: { click: () => post({ type: "pickLanguage" }) } }, t("side2.languageTitle"))) : null;
+      // 客户端：面板语言（持久保存在桌面设置 clientUiLang）与客户端界面翻译（共享偏好 i18n-pref.json）
+      const uiLangs = [["auto", t("mon.g.stUiLangAuto")], ["zh", t("lang.zh")], ["en", t("lang.en")], ["ru", t("lang.ru")]];
+      const uiLangPane = desktop ? pane("c4", t("mon.g.stUiLangTitle"), t("mon.g.stUiLangDesc"), sg(t("mon.g.stUiLangTitle"), uiLangs, c.clientUiLang || "auto", "clientUiLang")) : null;
+      const trans = [["zh-cn", t("lang.zh")], ["ru", t("lang.ru")], ["off", t("mon.g.stTransOff")]];
+      const pickTrans = (id) => act(() => { state.usage.translation = id; post({ type: "setTranslation", lang: id }); }, `st:tr:${id}`);
+      const transPane = desktop ? pane("c4", t("mon.g.stTransTitle"), t("mon.g.stTransDesc"), seg(t("mon.g.stTransTitle"), trans, state.usage.translation || "off", pickTrans, "st:tr")) : null;
       return h("div", { class: "g-view" },
         h("div", { class: "g-bar" }, h("span", { class: "g-note", text: t("mon.g.stNote") })),
         h("div", { class: "g-bento" },
@@ -784,7 +790,11 @@
           pane("c4", t("mon.g.stStyleTitle"), t("mon.g.stStyleDesc"), sg(t("mon.g.stStyleTitle"), styles, c.style, "style")),
           pane("c4", t("mon.g.stUnitTitle"), t("mon.g.stUnitDesc"), sg(t("mon.g.stUnitTitle"), units, c.unit, "unit")),
           langPane,
-          desktop ? pane("c12", t("mon.g.stPlaceTitle"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitle"), places, c.clientPlacement, "clientPlacement")) : null,
+          uiLangPane,
+          transPane,
+          // 会话概览与额度与用量各自独立设置位置，每张卡只写自己的一个键
+          desktop ? pane("c6", t("mon.g.stPlaceTitleOverview"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitleOverview"), places, c.clientTitlePlacement, "clientTitlePlacement")) : null,
+          desktop ? pane("c6", t("mon.g.stPlaceTitleUsage"), t("mon.g.stPlaceDesc"), sg(t("mon.g.stPlaceTitleUsage"), places, c.clientUsagePlacement, "clientUsagePlacement")) : null,
           desktop ? pane("c12", t("mon.g.stFloatTitle"), t("mon.g.stFloatDesc"), flagRow("clientTitleFloat", t("mon.g.stFloatOverview")), flagRow("clientUsageFloat", t("mon.g.stFloatUsage")), flagRow("clientAutoSide", t("mon.g.stAutoSide")), flagRow("clientRailPinned", t("mon.g.stRailPinned"))) : null,
           fieldCard(desktop ? "clientTitleFields" : "titleFields", "title"),
           fieldCard(desktop ? "clientUsageFields" : "usageFields", "usage"), selfCheck));

@@ -23,6 +23,8 @@
   /** @type {Record<string, any>} */
   let hostContext = {};
   let uiLang = "zh-cn";
+  // 服务端下发的持久面板语言（zh-cn / en / ru）；拿到后优先于宿主 locale（客户端界面是英文，locale 恒为 en）
+  let serverLang = "";
   let activeSelection = { hostSource: "", sessionId: "", paused: false, panelId: "" };
   let inFlightCalls = 0;
   let pollTimer = 0;
@@ -72,7 +74,7 @@
         }
       }
     }
-    if (ctx.locale && window.AGPI18n) {
+    if (ctx.locale && window.AGPI18n && !serverLang) {
       const lang = window.AGPI18n.resolveLang("auto", ctx.locale);
       const changed = lang !== uiLang;
       uiLang = lang;
@@ -104,20 +106,53 @@
     sendRaw({ jsonrpc: "2.0", method, params: params || {} });
   }
 
+  /**
+   * 数据加载进度条：有服务端调用超过 400ms 仍未返回时在 <html> 上置 data-agp-busy（页面顶部显示细进度条），全部返回后撤掉；
+   * 快速返回的调用（例如 5 秒一次的轮询）不显示，避免进度条闪烁。
+   */
+  let busyTimer = 0;
+  function syncBusy() {
+    const root = document.documentElement;
+    // 进度条只是界面提示：拿不到根节点（例如单元测试的精简 document）时直接跳过，绝不影响调用本身
+    if (!root || !root.dataset) return;
+    if (inFlightCalls > 0) {
+      if (!busyTimer) busyTimer = /** @type {any} */ (setTimeout(() => { busyTimer = 0; if (inFlightCalls > 0) root.dataset.agpBusy = "1"; }, 400));
+    } else {
+      if (busyTimer) clearTimeout(busyTimer);
+      busyTimer = 0;
+      delete root.dataset.agpBusy;
+    }
+  }
+
   /** 调用插件自有 app-only 工具（限制并发 <= 4） */
   async function callServerTool(name, args) {
     if (inFlightCalls >= MAX_IN_FLIGHT) return null;
     inFlightCalls += 1;
+    syncBusy();
     try {
       const res = await rpcRequest("tools/call", { name, arguments: args || {} });
       return res && res.structuredContent ? res.structuredContent : res;
     } finally {
       inFlightCalls = Math.max(0, inFlightCalls - 1);
+      syncBusy();
     }
+  }
+
+  /** 采用服务端下发的持久面板语言；语言变化时返回 true（调用方据此丢弃按旧语言生成的用量视图并重取） */
+  function applyServerLang(l, isInitial) {
+    if (l !== "zh-cn" && l !== "en" && l !== "ru") return false;
+    serverLang = l;
+    if (l === uiLang) return false;
+    uiLang = l;
+    // 首帧由 init 消息携带语言，其余时候单独通知页面重绘
+    if (!isInitial) emitToApp({ type: "lang", lang: l });
+    if (connected && usageWanted) void fetchUsage();
+    return true;
   }
 
   function dispatchStructuredResult(sc, isInitial) {
     if (!sc || typeof sc !== "object") return;
+    if (typeof sc.uiLang === "string" && applyServerLang(sc.uiLang, isInitial) && !isInitial) delete sc.usage;
     if (sc.monitor && sc.monitor.bound) {
       activeSelection.hostSource = sc.monitor.bound.hostSource || "";
       activeSelection.sessionId = sc.monitor.bound.sessionId || "";
@@ -132,7 +167,7 @@
       emitToApp({
         type: "init",
         host: "desktop",
-        lang: hostContext.locale ? uiLang : sc.lang || undefined,
+        lang: serverLang || (hostContext.locale ? uiLang : sc.lang || undefined),
         monitor: sc.monitor,
         announcement: sc.announcement,
         proxyHealth: sc.proxyHealth,
@@ -215,6 +250,8 @@
   });
 
   async function connectHost() {
+    // 首批数据到达前页面显示加载卡：这里上报当前阶段（连接客户端 → 读取会话数据）
+    emitToApp({ type: "loadStage", stage: "connect" });
     try {
       const initRes = await rpcRequest("ui/initialize", {
         protocolVersion: PROTOCOL_VERSION,
@@ -226,6 +263,7 @@
         if (initRes.hostContext) applyHostContext(initRes.hostContext);
       }
       rpcNotify("ui/notifications/initialized", {});
+      emitToApp({ type: "loadStage", stage: "snapshot" });
       startPolling();
       // P1-8：首次快照必须延迟到前端 ready 之后，否则动效认领可能丢失
       void refreshSnapshot(true);
@@ -383,6 +421,12 @@
           break;
         case "saveSetting":
           void saveConfigViaHost(msg.patch && typeof msg.patch === "object" ? msg.patch : {});
+          break;
+        case "setTranslation":
+          // 客户端界面翻译（zh-cn / ru / off）：写共享偏好，结果按 saveResult 告知页面
+          void callServerTool("monitor_set_translation", { lang: String(msg.lang || "") })
+            .then((sc) => { if (sc) dispatchStructuredResult(sc, false); else emitToApp({ type: "saveResult", ok: false, reason: "busy" }); })
+            .catch(() => emitToApp({ type: "saveResult", ok: false, reason: "rpc" }));
           break;
         default:
           break;

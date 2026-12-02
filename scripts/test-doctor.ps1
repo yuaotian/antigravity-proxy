@@ -573,6 +573,88 @@ Assert-NoCode -Name "桌面版目录不检查 agy.exe" -Code "TargetProcessesMis
 Reset-State
 
 # ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "== 用例 16: 产品识别与配套插件状态（IDE 插件 / 桌面插件 / 客户端钩子） ==" -ForegroundColor White
+
+# 用临时目录充当用户目录，避免读到本机真实安装的插件
+$realProfile = $env:USERPROFILE
+$home16 = Join-Path $script:FixtureRoot "home16"
+New-Item -ItemType Directory -Path $home16 -Force | Out-Null
+$env:USERPROFILE = $home16
+try {
+    $desk16 = Join-Path $script:FixtureRoot "install-desktop16"
+    $ide16 = Join-Path $script:FixtureRoot "install-ide16"
+    $cli16 = Join-Path $script:FixtureRoot "install-cli16"
+    foreach ($d in @($desk16, $ide16, $cli16)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    New-PeStub -Path (Join-Path $desk16 "Antigravity.exe")
+    New-PeStub -Path (Join-Path $ide16 "Antigravity IDE.exe")
+    New-PeStub -Path (Join-Path $cli16 "agy.exe")
+    Assert-Equal -Name "Antigravity.exe 识别为客户端" -Expected "desktop" -Actual (Get-ProductOfDir $desk16)
+    Assert-Equal -Name "Antigravity IDE.exe 识别为 IDE" -Expected "ide" -Actual (Get-ProductOfDir $ide16)
+    Assert-Equal -Name "agy.exe 识别为 CLI" -Expected "cli" -Actual (Get-ProductOfDir $cli16)
+    Assert-Equal -Name "客户端仍使用 ide 补丁包" -Expected "ide" -Actual (Get-VariantOfDir $desk16)
+
+    # 客户端：没有桌面插件、入口未改写
+    Reset-State
+    Test-CompanionPlugins -BaseDir $desk16
+    Assert-HasCode -Name "缺少桌面插件时告警" -Code "DesktopPluginMissing" -Level "Warn"
+    Assert-HasCode -Name "入口未改写时提示" -Code "ClientHookNotApplied" -Level "Info"
+    Assert-HasCode -Name "非默认安装目录时提示摘要不可用" -Code "ClientDirNonDefault" -Level "Warn"
+
+    # 桌面插件文件不完整
+    $plug16 = Join-Path $home16 ".gemini\config\plugins\antigravity-proxy-monitor"
+    New-Item -ItemType Directory -Path $plug16 -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $plug16 "plugin.json"), '{"name":"antigravity-proxy-monitor","version":"9.9.9"}')
+    Reset-State
+    Test-CompanionPlugins -BaseDir $desk16
+    Assert-HasCode -Name "桌面插件缺少关键文件时判为不完整" -Code "DesktopPluginPartial" -Level "Warn"
+
+    # 桌面插件完整 + 入口已改写（asar 方式）
+    foreach ($f in @("mcp_config.json", "server.js", "media\summary-page.js", "shared\summary-core.js")) {
+        $fp = Join-Path $plug16 $f
+        New-Item -ItemType Directory -Path (Split-Path -Parent $fp) -Force | Out-Null
+        [IO.File]::WriteAllText($fp, "x")
+    }
+    New-Item -ItemType Directory -Path (Join-Path $desk16 "resources") -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $desk16 "resources\agp-m.cjs"), "x")
+    [IO.File]::WriteAllText((Join-Path $desk16 "resources\agp-client-hook.cjs"), "x")
+    Reset-State
+    Test-CompanionPlugins -BaseDir $desk16
+    Assert-HasCode -Name "桌面插件完整时判为已安装" -Code "DesktopPluginInstalled" -Level "Pass"
+    Assert-HasCode -Name "入口已改写时通过" -Code "ClientHookApplied" -Level "Pass"
+    Assert-Equal -Name "读取桌面插件版本" -Expected "9.9.9" -Actual (Get-DesktopPluginState).Version
+
+    # IDE 插件：extensions.json 登记且目录存在 → 已安装；.obsolete 标记待删 → 未安装
+    Reset-State
+    Test-CompanionPlugins -BaseDir $ide16
+    Assert-HasCode -Name "IDE 未装插件时告警" -Code "IdeExtensionMissing" -Level "Warn"
+    $ext16 = Join-Path $home16 ".antigravity-ide\extensions"
+    $extDir16 = Join-Path $ext16 "yuaotian.antigravity-proxy-3.0.0"
+    New-Item -ItemType Directory -Path $extDir16 -Force | Out-Null
+    $entry = @(@{ identifier = @{ id = "yuaotian.antigravity-proxy" }; version = "3.0.0"; location = @{ fsPath = $extDir16 } })
+    [IO.File]::WriteAllText((Join-Path $ext16 "extensions.json"), (ConvertTo-Json -InputObject $entry -Depth 5))
+    Reset-State
+    Test-CompanionPlugins -BaseDir $ide16
+    Assert-HasCode -Name "IDE 插件登记且目录存在时判为已安装" -Code "IdeExtensionInstalled" -Level "Pass"
+    Assert-Equal -Name "读取 IDE 插件版本" -Expected "3.0.0" -Actual (Get-IdeExtensionState -BaseDir $ide16).Version
+    [IO.File]::WriteAllText((Join-Path $ext16 ".obsolete"), '{"yuaotian.antigravity-proxy-3.0.0":true}')
+    Assert-True -Name ".obsolete 标记的版本不算已安装" -Condition (-not (Get-IdeExtensionState -BaseDir $ide16).Installed)
+
+    # CLI 没有配套插件：不产生任何插件条目
+    Reset-State
+    Test-CompanionPlugins -BaseDir $cli16
+    Assert-True -Name "CLI 不检查配套插件" -Condition (@(Get-Findings).Count -eq 0)
+
+    # 版本比较：只在发布包更新时才提示升级，避免降级
+    Assert-Equal -Name "新版本比较为 1" -Expected 1 -Actual (Compare-SemVer "2.6.11" "2.6.8")
+    Assert-Equal -Name "旧版本比较为 -1" -Expected -1 -Actual (Compare-SemVer "2.6.8" "2.6.11")
+    Assert-Equal -Name "无法解析时为 0" -Expected 0 -Actual (Compare-SemVer "" "2.6.8")
+} finally {
+    $env:USERPROFILE = $realProfile
+}
+Reset-State
+
+# ---------------------------------------------------------------------------
 if (-not $KeepFixtures) {
     Remove-Item -LiteralPath $script:FixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
 } else {

@@ -79,6 +79,11 @@ $M = @{
         SelectAgyTitle          = "请选择 agy.exe 所在位置（仅首次需要）"
         SelectIdeTitle          = "请选择 Antigravity.exe / Antigravity IDE.exe 所在位置（仅首次需要）"
         NoIdeWarn               = "未在默认路径检测到 Antigravity.exe / Antigravity IDE.exe，请在弹出窗口中手动选择..."
+        MultiAppFound           = "检测到多个 Antigravity 安装（IDE 与客户端共用 ide 补丁包，但配套插件不同）："
+        MultiAppPick            = "请输入要配置的序号（直接回车 = 1）"
+        MultiAppAuto            = "检测到多个安装，非交互模式默认使用 {0}；其余: {1}（可用 doctor.bat 分别体检）"
+        LabelIde                = "Antigravity IDE"
+        LabelDesktop            = "Antigravity 客户端"
         NoAgyWarn               = "未在 PATH 或常见目录检测到 agy.exe。"
         NoAgyExpl               = "【说明】agy.exe 是 Antigravity 的终端命令行程序（CLI）。如果您平时是在图形窗口写代码，您需要的是【IDE 桌面版】补丁包，无需本 CLI 补丁。"
         NoAgyFoundIde           = "💡 检测到您的电脑已安装 Antigravity 桌面客户端：`n      {0}`n   但当前运行的是【CLI 命令行专用补丁向导】！`n   如果您平时是通过桌面图标打开软件，请改用【IDE 桌面版补丁包】(antigravity-proxy-*-ide-win-x64.zip)。"
@@ -144,6 +149,11 @@ $M = @{
         SelectAgyTitle          = "Please select agy.exe location (First time only)"
         SelectIdeTitle          = "Please select the Antigravity.exe / Antigravity IDE.exe location (First time only)"
         NoIdeWarn               = "Antigravity.exe / Antigravity IDE.exe not detected in default paths. Please select manually..."
+        MultiAppFound           = "Multiple Antigravity installs found (IDE and client share the ide patch package but use different companion plugins):"
+        MultiAppPick            = "Enter the number to configure (Enter = 1)"
+        MultiAppAuto            = "Multiple installs found; non-interactive mode uses {0}. Others: {1} (run doctor.bat to check each)"
+        LabelIde                = "Antigravity IDE"
+        LabelDesktop            = "Antigravity client"
         NoAgyWarn               = "agy.exe not detected in PATH or standard paths."
         NoAgyExpl               = "[Note] agy.exe is the command-line tool (CLI). If you use the graphical editor, you need the [IDE Desktop] package instead."
         NoAgyFoundIde           = "💡 Antigravity Desktop IDE detected at:`n      {0}`n   However, you are currently running the [CLI Console Patch Wizard]!`n   If you normally use the desktop application, please use the [IDE Desktop Package] (antigravity-proxy-*-ide-win-x64.zip)."
@@ -209,6 +219,11 @@ $M = @{
         SelectAgyTitle          = "Укажите расположение agy.exe (Только в первый раз)"
         SelectIdeTitle          = "Укажите расположение Antigravity.exe / Antigravity IDE.exe (Только в первый раз)"
         NoIdeWarn               = "Antigravity.exe / Antigravity IDE.exe не найден в стандартных папках. Выберите вручную..."
+        MultiAppFound           = "Найдено несколько установок Antigravity (IDE и клиент используют общий пакет ide, но разные сопутствующие плагины):"
+        MultiAppPick            = "Введите номер для настройки (Enter = 1)"
+        MultiAppAuto            = "Найдено несколько установок; в неинтерактивном режиме используется {0}. Остальные: {1} (проверьте каждую через doctor.bat)"
+        LabelIde                = "Antigravity IDE"
+        LabelDesktop            = "Клиент Antigravity"
         NoAgyWarn               = "agy.exe не найден в PATH или стандартных папках."
         NoAgyExpl               = "[Пояснение] agy.exe — это консольная утилита (CLI). Если вы используете графический редактор, вам нужен пакет [IDE Desktop]."
         NoAgyFoundIde           = "💡 Обнаружен Antigravity Desktop:`n      {0}`n   Однако запущен [Мастер патча для CLI]!`n   Если вы работаете в графическом интерфейсе, используйте [IDE Desktop пакет] (antigravity-proxy-*-ide-win-x64.zip)."
@@ -379,15 +394,27 @@ function Find-CliPatchSourceDir {
     return ""
 }
 
-# 探测 Antigravity.exe 桌面版主程序目录
-function Find-AntigravityDir([bool]$AllowDialog = $false) {
-    if (Test-Path -LiteralPath $ConfigPathFile) {
-        $savedPath = (Get-Content -LiteralPath $ConfigPathFile -Raw -Encoding UTF8).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($savedPath) -and (Get-AntigravityExePath $savedPath)) {
-            return $savedPath
-        }
-    }
+# 产品标签：IDE（Antigravity IDE.exe）与桌面客户端（Antigravity.exe）共用 ide 补丁包，但配套插件不同，列表里分开显示
+function Get-AppProductLabel([string]$Dir) {
+    if (Test-Path -LiteralPath (Join-Path $Dir "Antigravity IDE.exe")) { return (T "LabelIde") }
+    return (T "LabelDesktop")
+}
 
+# 收集本机全部 Antigravity 安装（运行中的进程 → 默认路径 → 注册表全部条目），去重后按发现顺序返回
+function Get-AntigravityDirCandidates {
+    $list = New-Object System.Collections.Generic.List[string]
+    $add = {
+        param([string]$Dir)
+        if ([string]::IsNullOrWhiteSpace($Dir)) { return }
+        # 部分安装器把路径连同引号写进 InstallLocation（实测第三方「Antigravity Tools」）
+        $Dir = $Dir.Trim().Trim('"').TrimEnd('\', '/')
+        if (-not $Dir -or -not (Get-AntigravityExePath $Dir)) { return }
+        if (@($list | Where-Object { $_ -ieq $Dir }).Count -eq 0) { $list.Add($Dir) }
+    }
+    # 正在运行的主程序最能代表用户实际在用的安装
+    Get-Process -Name "Antigravity", "Antigravity IDE" -ErrorAction SilentlyContinue | ForEach-Object {
+        try { if ($_.Path) { & $add (Split-Path -Parent $_.Path) } } catch { }
+    }
     $candidates = @(
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity"),
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"),
@@ -396,22 +423,43 @@ function Find-AntigravityDir([bool]$AllowDialog = $false) {
         (Join-Path $env:ProgramFiles "Antigravity IDE"),
         (Join-Path ${env:ProgramFiles(x86)} "Antigravity")
     )
-    foreach ($dir in $candidates) {
-        if ($dir -and (Get-AntigravityExePath $dir)) {
-            return $dir
+    foreach ($dir in $candidates) { & $add $dir }
+    # 注册表：逐条检查全部名称含 Antigravity 的条目（原先只取第一条，第一条恰好是无关软件时会漏掉真正的安装）
+    foreach ($rootKey in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*")) {
+        Get-ItemProperty -Path $rootKey -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like "*Antigravity*" -and $_.InstallLocation } |
+            ForEach-Object { & $add ([string]$_.InstallLocation) }
+    }
+    # 调用方用 @() 收集：直接返回元素，避免 ,数组 被再包一层导致 Count 恒为 1
+    return $list.ToArray()
+}
+
+# 探测 Antigravity 桌面端（IDE 或客户端）主程序目录：已记住的路径优先；发现多个安装时交互模式让用户选择
+function Find-AntigravityDir([bool]$AllowDialog = $false) {
+    if (Test-Path -LiteralPath $ConfigPathFile) {
+        $savedPath = (Get-Content -LiteralPath $ConfigPathFile -Raw -Encoding UTF8).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($savedPath) -and (Get-AntigravityExePath $savedPath)) {
+            return $savedPath
         }
     }
 
-    foreach ($rootKey in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*")) {
-        $found = Get-ItemProperty -Path $rootKey -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -like "*Antigravity*" -and $_.InstallLocation } |
-            Select-Object -First 1
-        if ($found) {
-            $loc = $found.InstallLocation.Trim().TrimEnd('\', '/')
-            if (Get-AntigravityExePath $loc) {
-                return $loc
+    $all = @(Get-AntigravityDirCandidates)
+    if ($all.Count -eq 1) { return $all[0] }
+    if ($all.Count -gt 1) {
+        if ($AllowDialog -and [Environment]::UserInteractive) {
+            Write-Info (T "MultiAppFound")
+            for ($i = 0; $i -lt $all.Count; $i++) {
+                Write-Host ("  [{0}] {1,-20} {2}" -f ($i + 1), (Get-AppProductLabel $all[$i]), $all[$i])
             }
+            $answer = Read-Host (T "MultiAppPick")
+            $n = 0
+            $pick = if ([int]::TryParse(([string]$answer).Trim(), [ref]$n) -and $n -ge 1 -and $n -le $all.Count) { $all[$n - 1] } else { $all[0] }
+            # 记住选择，之后不再询问（与手动选择窗口的行为一致）
+            $pick | Out-File -FilePath $ConfigPathFile -Encoding UTF8 -NoNewline
+            return $pick
         }
+        Write-Warn ((T "MultiAppAuto") -f $all[0], (($all | Select-Object -Skip 1) -join " | "))
+        return $all[0]
     }
 
     if ($AllowDialog) {

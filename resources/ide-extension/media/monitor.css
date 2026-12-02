@@ -1296,3 +1296,22 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .desktop-proxy-wrap { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .desktop-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin-bottom: 8px; }
 .desktop-link-row .card-sub { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+
+/* 数据加载动画：首批数据到达前正文区显示加载卡（静态 HTML 里同款占位，脚本接管后无缝衔接）；
+   之后的刷新只有请求超过 400ms 才在顶部显示细进度条（html[data-agp-busy]），避免 5 秒轮询时闪烁 */
+.g-boot { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 240px; padding: 32px 16px; color: var(--text-2); text-align: center; }
+.g-boot-title { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 14px; font-weight: 600; }
+.g-boot-stage { font-size: 12px; color: var(--text-3); min-height: 1.5em; }
+.g-boot-slow { font-size: 12px; color: var(--warn); }
+.g-spin { flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--primary); animation: g-spin .8s linear infinite; }
+.g-boot-bar { position: relative; width: min(280px, 70vw); height: 3px; border-radius: 2px; overflow: hidden; background: var(--border-soft); }
+.g-boot-bar > i { position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; border-radius: 2px; background: var(--primary); animation: g-indet 1.2s ease-in-out infinite; }
+.g-busybar { display: none; position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 50; overflow: hidden; pointer-events: none; }
+.g-busybar > i { position: absolute; top: 0; bottom: 0; left: -30%; width: 30%; background: var(--primary); animation: g-indet 1s ease-in-out infinite; }
+html[data-agp-busy] .g-busybar { display: block; }
+@keyframes g-spin { to { transform: rotate(360deg); } }
+@keyframes g-indet { from { left: -40%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .g-spin { animation: none; border-top-color: var(--border); }
+  .g-boot-bar > i, .g-busybar > i { animation: none; left: 0; width: 100%; opacity: .5; }
+}

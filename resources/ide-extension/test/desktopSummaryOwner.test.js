@@ -55,7 +55,9 @@ test("独立迁移/重启：保留空勾选、顺序和用户价格，不冻结�
   assert.deepEqual(d.getUsage().prices.user, { custom: { input: 4, cacheRead: 2, output: 3 } });
   assert.equal(Object.hasOwn(d.getUsage().config.defaults, "usageFields"), false);
   assert.equal(d.getUsage("en").config.names.title.ctx, Core.fieldName("title", "ctx", "en"));
-  assert.equal(Object.hasOwn(d.getConfig(), "lang"), false);
+  // 面板语言随设置下发（auto 的解析结果），不再依赖英文宿主的 locale
+  assert.ok(["zh", "en", "ru"].includes(d.getConfig().lang));
+  assert.equal(d.getConfig().clientUiLang, "auto");
   for (const k of ["titleFields", "usageFields", "__foreign__"]) {
     assert.equal((await d.saveConfig({ [k]: [], style: "b" })).ok, false);
     assert.equal(d.getConfig().style, "d");
@@ -135,6 +137,11 @@ test("桌面桥独立鉴权、宿主身份、会话选择、生命周期与禁�
   assert.equal((await call("/v1/config", { body: { clientTitleFields: [], titleFields: [] } })).status, 400);
   assert.equal((await call("/v1/config", { body: { clientTitleFields: [] } })).status, 200);
   assert.deepEqual(on(d.getConfig().clientTitleFields), []);
+  // 面板语言经桥写入后，回包与 GET 都带解析后的 lang
+  const saved = await (await call("/v1/config", { body: { clientUiLang: "ru" } })).json();
+  assert.equal(saved.config.clientUiLang, "ru");
+  assert.equal(saved.config.lang, "ru");
+  assert.equal((await (await call("/v1/config")).json()).config.lang, "ru");
   assert.equal((await call("/v1/session?id=sess-001")).status, 200);
   assert.deepEqual(ids, [["sess-001", "desktop"]]);
   assert.equal((await call("/v1/action", { body: { type: "openMonitor" } })).status, 404);
@@ -163,4 +170,55 @@ test("普通父进程仍提供完整 stdio 与 --data-dir 配置，但绝不公�
   const [code] = await done;
   assert.equal(code, 0);
   assert.equal(fs.existsSync(reg), false);
+});
+
+test("面板语言：clientUiLang 持久保存；auto 跟随界面翻译偏好；非法取值整笔拒绝", async (t) => {
+  const f = fixture(t);
+  const d = createDesktopSummary(f);
+  // auto + 翻译偏好 zh-cn → 中文；ru → 俄文（与系统语言无关）
+  fs.writeFileSync(path.join(f.root, "i18n-pref.json"), JSON.stringify({ lang: "zh-cn" }));
+  assert.equal(d.getConfig().lang, "zh");
+  fs.writeFileSync(path.join(f.root, "i18n-pref.json"), JSON.stringify({ lang: "ru" }));
+  assert.equal(d.getConfig().lang, "ru");
+  // 显式选择优先于翻译偏好，并在新实例（模拟重启）里保留
+  assert.deepEqual(await d.saveConfig({ clientUiLang: "en" }), { ok: true });
+  const fresh = createDesktopSummary(f).getConfig();
+  assert.equal(fresh.clientUiLang, "en");
+  assert.equal(fresh.lang, "en");
+  assert.equal((await d.saveConfig({ clientUiLang: "fr" })).ok, false);
+  assert.equal(createDesktopSummary(f).getConfig().clientUiLang, "en");
+  d.dispose();
+});
+
+test("设置读取逐键容错：单个坏键回落默认值，其余设置照常生效，下一次保存后文件自愈", async (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(f.dataDir, { recursive: true });
+  const file = path.join(f.dataDir, "summary-settings.json");
+  // style 合法、clientTitleFields 含已不存在的字段、clientUiLang 非法
+  fs.writeFileSync(file, JSON.stringify({ v: 1, settings: { style: "d", unit: "en", clientTitleFields: ["io", "gone-field"], clientUiLang: "xx", clientRailPinned: true } }));
+  const d = createDesktopSummary(f);
+  const c = d.getConfig();
+  assert.equal(c.style, "d");
+  assert.equal(c.unit, "en");
+  assert.equal(c.clientRailPinned, true);
+  assert.equal(c.clientUiLang, "auto");
+  assert.deepEqual(on(c.clientTitleFields), on(Core.sanitizeConfig({}).clientTitleFields));
+  // 之前整份校验失败会拒绝保存；现在可以保存，且坏键被清理
+  assert.deepEqual(await d.saveConfig({ unit: "cn" }), { ok: true });
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).settings;
+  assert.equal(saved.style, "d");
+  assert.equal(saved.unit, "cn");
+  assert.equal(Object.hasOwn(saved, "clientUiLang"), false);
+  assert.equal(Object.hasOwn(saved, "clientTitleFields"), false);
+  d.dispose();
+});
+
+test("resolveUiLang：显式选择优先，auto 依次看翻译偏好、系统语言，最后回落中文", () => {
+  assert.equal(Core.resolveUiLang("en", "zh-cn", "ru-RU"), "en");
+  assert.equal(Core.resolveUiLang("auto", "zh-cn", "en-US"), "zh");
+  assert.equal(Core.resolveUiLang("auto", "ru", "en-US"), "ru");
+  assert.equal(Core.resolveUiLang("auto", "off", "en-US"), "en");
+  assert.equal(Core.resolveUiLang("auto", "off", ""), "zh");
+  assert.equal(Core.resolveUiLang(undefined, undefined, undefined), "zh");
+  assert.equal(Core.sanitizeConfig({ clientUiLang: "fr" }).clientUiLang, "auto");
 });

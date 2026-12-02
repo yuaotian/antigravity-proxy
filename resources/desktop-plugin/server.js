@@ -9,13 +9,16 @@
  * - 与 IDE 扩展共享同一套跨进程公告认领目录（~/.gemini/antigravity-proxy/monitor-state），
  *   通过 OS 原子锁 (wx) 保证同一设备双宿主并发收到新公告时至多一个可见窗口庆祝；
  * - 手动从桌面 "+" 菜单 / Plugins 打开时入参为 {}，严格返回未关联态（不猜测当前窗口）；
- * - 代理配置与日志仅作只读展示，不写 config.json、不改客户端安装目录。
+ * - 代理配置：会话监控只读展示；「Agy-Proxy」代理设置页（proxy-console.js）只在用户保存 / 恢复默认 / 导出时写客户端目录的 config.json（带备份），
+ *   重启客户端须经页面内确认。
  */
 
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { buildDesktopAppHtml } = require("./ui-builder");
+const { buildDesktopAppHtml, buildProxyConsoleHtml } = require("./ui-builder");
+// 「Agy-Proxy」代理设置页的服务端：复用 IDE 配置面板的消息协议，读写客户端（或本机 IDE）目录的 config.json
+const { createProxyConsole, relaunchClient, clientExe } = require("./proxy-console");
 const { detectIdeActivity } = require("./usage-client");
 const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
 const { createAssistantTools } = require("./activity-tools");
@@ -35,11 +38,18 @@ const AnnouncementCore = loadShared("shared/announcement-core.js", "../shared/an
 const SessionReaderMod = loadShared("shared/session-reader.js", "../shared/session-reader.js");
 const ConfigCore = loadShared("shared/config-core.js", "../shared/config-core.js");
 const HttpClient = loadShared("shared/httpClient.js", "../ide-extension/lib/httpClient.js");
+// 联网自检与修复（与 IDE 插件共用）：诊断客户端目录的 version.dll / config.json / 本机代理，修复时只改 proxy 三项并备份
+const { createNetDoctor } = loadShared("shared/netDoctor.js", "../ide-extension/lib/netDoctor.js");
+const { ConfigStore } = loadShared("shared/configStore.js", "../ide-extension/lib/configStore.js");
 const I18n = loadShared("media/i18n.js", "../ide-extension/media/i18n.js");
 const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
 const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-link-core.js");
+// 界面翻译语言偏好（与 IDE 插件共用 ~/.gemini/antigravity-proxy/i18n-pref.json）
+const I18nPref = loadShared("shared/i18n-pref.js", "../shared/i18n-pref.js");
 
 const APP_RESOURCE_URI = "ui://antigravity-proxy-monitor/app.html";
+// 「Agy-Proxy」代理设置页（global 全页视图；侧栏「Agy-Proxy」菜单经宿主路由 /view/mcp-app/<服务名>/open_agy_proxy 打开）
+const CONSOLE_RESOURCE_URI = "ui://antigravity-proxy-monitor/agy-proxy.html";
 const APP_MIME_TYPE = "text/html;profile=mcp-app";
 // 子智能体直系清单的有效期（毫秒）；hostObservations.js、summary-core.js、activity-tools.js 各有同名常量，改动时须一起改
 const SUBAGENT_CALLS_TTL_MS = 35000;
@@ -112,6 +122,34 @@ function readDesktopProxyReadOnly(opts = {}) {
  *   home?: string,
  * }} [opts]
  */
+/**
+ * 客户端界面翻译的常驻登记（client-i18n-hook.json）：DLL 生成的客户端主进程钩子按它找到翻译引擎与词典。
+ * 原先只有 IDE 插件会写，且路径指向带版本号的插件目录（插件升级后旧目录被删即失效），只装客户端时翻译永远不生效。
+ * 这里仅在登记缺失或指向的文件已不存在时，改写为本插件自带的同名文件；登记有效时不动（IDE 插件写的保持原样）。
+ * @param {string} home
+ * @param {string} pluginDir
+ * @returns {"kept" | "written" | "missing" | "failed"}
+ */
+function ensureClientI18nRegistry(home, pluginDir) {
+  const file = path.join(home, ".gemini", "antigravity-proxy", "client-i18n-hook.json");
+  try {
+    const cur = JSON.parse(fs.readFileSync(file, "utf8"));
+    const i = cur && cur.i18n;
+    if (i && [i.core, i.engine, i.dictDir].every((x) => typeof x === "string" && path.isAbsolute(x) && fs.existsSync(x))) return "kept";
+  } catch { /* 缺失或损坏：由本插件补写 */ }
+  const shared = path.join(pluginDir, "shared");
+  const i18n = { core: path.join(shared, "i18n-engine-core.js"), engine: path.join(shared, "dom-translator.js"), dictDir: path.join(shared, "i18n-dict") };
+  // 开发态（未打包）没有这些文件：不写，避免登记指向不存在的路径
+  if (![i18n.core, i18n.engine, i18n.dictDir].every((x) => fs.existsSync(x))) return "missing";
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, updatedAt: Date.now(), source: "desktop-plugin", i18n }), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return "written";
+  } catch { return "failed"; }
+}
+
 function createDesktopMcpServer(opts = {}) {
   // 自检和资源展示统一报告实际打包清单版本，而不是源码模板的旧版本号。
   const version = String(opts.version || require("./plugin.json").version);
@@ -127,8 +165,42 @@ function createDesktopMcpServer(opts = {}) {
   // 公告继续按设备共享，桌面设置、指标和自检只归本插件；实例创建不启动监听。
   const home = opts.home || os.homedir();
   const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
-  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null });
+  // 联网自检与修复（客户端）：摘要页发现代理链路异常时弹修复浮窗，经桌面数据桥调用；备份与「Agy-Proxy」设置页共用同一目录
+  const netClientDir = () => ClientPatch.findClientDirs()[0] || "";
+  const netDoctor = opts.netDoctor || createNetDoctor({
+    target: "client",
+    getDir: netClientDir,
+    getStore: (dir) => new ConfigStore(path.join(dir, "config.json"), path.join(home, ".gemini", "antigravity-proxy", "config-backups", "client")),
+    // 重启器脱离客户端进程树，正常关闭后重新打开（见 proxy-console.js relaunchClient）
+    restart: async () => { const exe = clientExe(netClientDir()); return exe ? relaunchClient(exe) : { ok: false, reason: "noClient" }; },
+  });
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor });
   const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
+  // 只装客户端（没有 IDE 插件）时也能用界面翻译：登记失效才补写，失败不影响其它功能
+  try { ensureClientI18nRegistry(home, __dirname); } catch { /* 忽略 */ }
+  /**
+   * 监控面板语言（zh-cn / en / ru）：取桌面设置里持久保存的面板语言（auto 已按翻译语言 → 系统语言解析）。
+   * 客户端界面本身是英文，宿主下发的 locale 恒为 en，不能作为默认语言；取不到时返回 null，由面板沿用原逻辑。
+   */
+  const panelUiLang = () => {
+    try {
+      const l = typeof usageClient.getConfig === "function" ? usageClient.getConfig().lang : null;
+      return l === "zh" ? "zh-cn" : l === "en" || l === "ru" ? l : null;
+    } catch { return null; }
+  };
+  // 「Agy-Proxy」代理设置页：语言与摘要弹层 / 监控面板共用桌面设置 clientUiLang；目录取本机客户端与 IDE 安装目录
+  const proxyConsole = opts.proxyConsole || createProxyConsole({
+    home,
+    getClientDir: () => ClientPatch.findClientDirs()[0] || "",
+    getUiLang: () => { try { return usageClient.getConfig().lang || "zh"; } catch { return "zh"; } },
+    getUiLangPref: () => { try { return usageClient.getConfig().clientUiLang || "auto"; } catch { return "auto"; } },
+    setUiLangPref: async (pref) => Boolean((await usageClient.saveConfig({ clientUiLang: pref }))?.ok),
+  });
+  /** 设置页需要当前的界面翻译语言（zh-cn / ru / off）；只读本地偏好文件 */
+  const withTranslation = (usage) => {
+    if (usage && typeof usage === "object") usage.translation = I18nPref.readPref(home);
+    return usage;
+  };
   /** 只列出本机两个宿主的安装状态，不下载文件、不安装或修复对端。 */
   const getLinkContext = opts.linkContextProvider || (() => ({
     clientDir: ClientPatch.findClientDirs()[0] || "",
@@ -397,10 +469,18 @@ function createDesktopMcpServer(opts = {}) {
           style: { type: "string" },
           unit: { type: "string" },
           clientPlacement: { type: "string" },
+          clientTitlePlacement: { type: "string" },
+          clientUsagePlacement: { type: "string" },
+          // 步骤内 MCP 详情与价目同步开关：此前漏列，additionalProperties:false 会让监控页保存这两个键被拒
+          clientMcpDetail: { type: "boolean" },
+          priceSync: { type: "boolean" },
           clientTitleFloat: { type: "boolean" },
           clientUsageFloat: { type: "boolean" },
           clientAutoSide: { type: "boolean" },
           clientRailPinned: { type: "boolean" },
+          clientMcpDetail: { type: "boolean" },
+          priceSync: { type: "boolean" },
+          clientUiLang: { enum: ["auto", "zh", "en", "ru"] },
           clientTitleFields: { type: "array" },
           clientUsageFields: { type: "array" },
           prices: { type: "object" },
@@ -409,9 +489,45 @@ function createDesktopMcpServer(opts = {}) {
       },
       _meta: { ui: { visibility: ["app"] } },
     },
+    {
+      name: "open_agy_proxy",
+      title: "Agy-Proxy",
+      description: "Open the Agy-Proxy settings page (proxy host/port/protocol, FakeIP, routing rules and DLL options of the desktop client's config.json) in a full page or the side panel. Takes no arguments.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: {
+        ui: { resourceUri: CONSOLE_RESOURCE_URI },
+        "com.google.antigravity/ui": {
+          entrypoints: [
+            { type: "global", title: "Agy-Proxy" },
+            { type: "aux_pane", title: "Agy-Proxy" },
+          ],
+        },
+      },
+    },
+    {
+      name: "agy_proxy_call",
+      title: "Agy-Proxy Settings Action",
+      description: "App-only bridge for the Agy-Proxy settings page: read/validate/save config.json, probe or scan local proxies, restart the client after confirmation.",
+      inputSchema: { type: "object", properties: { msg: { type: "object" } }, required: ["msg"], additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_set_translation",
+      title: "Set Client UI Translation",
+      description: "App-only tool writing the shared UI translation preference (zh-cn / ru / off) used by the desktop client hook.",
+      inputSchema: { type: "object", properties: { lang: { enum: ["zh-cn", "ru", "off"] } }, required: ["lang"], additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
   ];
 
   const resources = [
+    {
+      uri: CONSOLE_RESOURCE_URI,
+      name: "Agy-Proxy Settings",
+      description: "Self-contained proxy settings page for the desktop client (same UI as the IDE extension settings).",
+      mimeType: APP_MIME_TYPE,
+      _meta: { ui: { prefersBorder: false } },
+    },
     {
       uri: APP_RESOURCE_URI,
       name: "Antigravity Proxy Monitor App",
@@ -496,6 +612,11 @@ function createDesktopMcpServer(opts = {}) {
 
     if (method === "resources/read") {
       const uri = String(params.uri || "").trim();
+      if (uri === CONSOLE_RESOURCE_URI) {
+        // 首帧语言：桌面设置里持久保存的面板语言（与摘要弹层、监控面板一致）
+        const html = buildProxyConsoleHtml({ baseDir: __dirname, version, lang: panelUiLang() || "zh-cn" });
+        return { jsonrpc: "2.0", id, result: { contents: [{ uri: CONSOLE_RESOURCE_URI, mimeType: APP_MIME_TYPE, text: html, _meta: { ui: { prefersBorder: false } } }] } };
+      }
       if (uri !== APP_RESOURCE_URI) {
         return {
           jsonrpc: "2.0",
@@ -524,6 +645,18 @@ function createDesktopMcpServer(opts = {}) {
       const name = String(params.name || "").trim();
       const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
 
+      if (name === "open_agy_proxy") {
+        // 页面加载后自行发 ready 拉取配置；这里只给非 UI 客户端一段说明文字
+        return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "Agy-Proxy settings page opened." }], structuredContent: { opened: true } } };
+      }
+
+      if (name === "agy_proxy_call") {
+        const m = args && typeof args.msg === "object" && args.msg && !Array.isArray(args.msg) ? args.msg : null;
+        if (!m || typeof m.type !== "string") return { jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid Agy-Proxy message" } };
+        const messages = await proxyConsole.handle(m);
+        return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${m.type}: ${messages.length} message(s)` }], structuredContent: { messages } } };
+      }
+
       if (name === "open_session_monitor") {
         // 模型可见的打开工具不接受面板 ID，避免未知参数劫持已打开的 App 面板。
         if (Array.isArray(args) || Object.keys(args).some((k) => !["sessionId", "hostSource", "lang"].includes(k))) {
@@ -549,6 +682,8 @@ function createDesktopMcpServer(opts = {}) {
             content: [{ type: "text", text: buildPlainTextSummary(monitor, announcement) }],
             structuredContent: {
               lang,
+              // 持久保存的面板语言：面板优先使用它（见 desktop-bridge.js）
+              uiLang: panelUiLang(),
               monitor,
               announcement,
               proxyHealth: getProxyHealth(),
@@ -574,6 +709,8 @@ function createDesktopMcpServer(opts = {}) {
           result: {
             content: [{ type: "text", text: buildPlainTextSummary(monitor, claim.viewModel) }],
             structuredContent: {
+              // 轮询时一并下发持久语言：在别处（摘要弹层、设置页）改了语言，面板随之切换
+              uiLang: panelUiLang(),
               monitor,
               announcement: claim.viewModel,
               proxyHealth: getProxyHealth(),
@@ -659,13 +796,13 @@ function createDesktopMcpServer(opts = {}) {
 
       if (name === "monitor_get_usage") {
         // 直接读取桌面自己的聚合器与设置，IDE 关闭不影响配置读写。
-        const usage = await usageClient.getUsage(args.lang);
+        const usage = withTranslation(await usageClient.getUsage(args.lang));
         return {
           jsonrpc: "2.0",
           id,
           result: {
             content: [{ type: "text", text: usage && usage.available ? "Usage view ready" : "Desktop usage unavailable" }],
-            structuredContent: { usage },
+            structuredContent: { usage, uiLang: panelUiLang() },
           },
         };
       }
@@ -675,13 +812,33 @@ function createDesktopMcpServer(opts = {}) {
         const { lang, ...patch } = args;
         const saved = await usageClient.saveConfig(patch);
         const ok = Boolean(saved && saved.ok);
-        const usage = ok ? await usageClient.getUsage(lang) : undefined;
+        const usage = ok ? withTranslation(await usageClient.getUsage(lang)) : undefined;
         return {
           jsonrpc: "2.0",
           id,
           result: {
             content: [{ type: "text", text: ok ? "saved" : `save failed: ${(saved && saved.reason) || "unknown"}` }],
-            structuredContent: { configSaved: { ok, reason: (saved && saved.reason) || "" }, usage },
+            structuredContent: { configSaved: { ok, reason: (saved && saved.reason) || "" }, usage, uiLang: panelUiLang() },
+          },
+        };
+      }
+
+      if (name === "monitor_set_translation") {
+        // 写入共享的界面翻译偏好；客户端主进程钩子监视该文件并立即重新下发翻译。auto 面板语言随之变化，回包带上新语言
+        const want = String(args.lang || "");
+        if (Array.isArray(args) || Object.keys(args).some((k) => k !== "lang") || !["zh-cn", "ru", "off"].includes(want)) {
+          return { jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid translation language" } };
+        }
+        const ok = I18nPref.writePref(want, home);
+        if (ok && want !== "off") { try { ensureClientI18nRegistry(home, __dirname); } catch { /* 忽略 */ } }
+        const uiLang = panelUiLang();
+        const usage = withTranslation(await usageClient.getUsage(uiLang || "zh-cn"));
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: ok ? `translation ${want}` : "save failed: settings_io" }],
+            structuredContent: { configSaved: { ok, reason: ok ? "" : "settings_io" }, usage, uiLang },
           },
         };
       }
@@ -831,6 +988,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  ensureClientI18nRegistry,
   APP_RESOURCE_URI,
   APP_MIME_TYPE,
   createDesktopMcpServer,

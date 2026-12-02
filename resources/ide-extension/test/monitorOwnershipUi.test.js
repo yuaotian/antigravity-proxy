@@ -48,7 +48,10 @@ for (const host of ["desktop", "ide"]) test(host + " 无用量仍显示且只重
     assert.deepEqual(Object.keys(calls.at(-1).patch), [keys[i]]);
     assert.deepEqual(JSON.parse(JSON.stringify(config[keys[i]])), config.defaults[keys[i]]);
   }
-  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientPlacement:")), host === "desktop");
+  // 桌面端的会话概览与额度与用量各有一个独立的位置控件；IDE 没有；旧的单一控件不再出现
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientTitlePlacement:")), host === "desktop");
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientUsagePlacement:")), host === "desktop");
+  assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientPlacement:")), false);
   // 前一会话的观测不得出现在新会话；缺失的技能 / Rules / 压缩不渲染为 0。
   state.activity = { status: "observed", hostSource: host, sessionId: "sessionA", sampledAt: 1, mcpCalls: 7, events: [{ tool: "mcp_demo", at: 1, ok: true }] };
   const view = () => JSON.stringify(builders.ov());
@@ -108,6 +111,8 @@ test("旧桌面加载器遗留的 IDE 桥与设置被忽略；只有标识的桌
   await settle();
   assert.equal(requests.length, oldCount);
   assert.equal(window.__agpSummary.debug().bridgeAmbiguous, true);
+  // 歧义时桥被清空并标记不可用：侧卡进度与 Token 统计据此显示具体原因，而不是一直「加载中」
+  assert.equal(window.__agpSummary.debug().bridgeDown, true);
   assert.equal(window.__agpSummary.debug().bridges, 0);
   assert.equal(window.__agpSummary.debug().config.style, "a");
   assert.equal(window.__agpSummary.debug().today, null);
@@ -150,4 +155,38 @@ test("客户端摘要页：悬浮与自动展开右侧栏设置随桥配置进�
   await settle();
   const after = window.__agpSummary.debug().config;
   assert.deepEqual([after.clientTitleFloat, after.clientUsageFloat, after.clientAutoSide], [true, true, false]);
+});
+
+test("会话监控加载动画：数据桥先后上报 connect / snapshot 阶段；服务端调用超过 400ms 才置 data-agp-busy，全部返回后撤掉", async () => {
+  const messages = [];
+  const timers = [];
+  let receive;
+  let hold = null; // 扣住的快照请求：模拟慢调用
+  const window = { addEventListener(_type, fn) { receive = fn; } };
+  const parent = { postMessage(req) {
+    if (!req.id) return;
+    const reply = (result) => queueMicrotask(() => receive({ source: parent, data: { jsonrpc: "2.0", id: req.id, result } }));
+    if (req.params && req.params.name === "monitor_get_snapshot") { hold = () => reply({ structuredContent: {} }); return; }
+    reply({});
+  } };
+  window.parent = parent;
+  const root = { dataset: {}, style: { setProperty() {} } };
+  vm.runInNewContext(read("../../desktop-plugin/desktop-bridge.js"), {
+    window, document: { visibilityState: "visible", documentElement: root },
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {}, clearInterval() {}, setInterval() { return 1; },
+  });
+  window.AGPMonitorHost.onMessage((m) => messages.push(m));
+  window.AGPMonitorHost.postMessage({ type: "ready" });
+  await settle();
+  assert.deepEqual(messages.filter((m) => m.type === "loadStage").map((m) => m.stage), ["connect", "snapshot"]);
+  // 快照请求未返回：400ms 计时到点前不显示，到点后显示
+  assert.ok(hold, "应已发出快照请求");
+  assert.equal(root.dataset.agpBusy, undefined);
+  const busy = timers.find((t) => t.ms === 400);
+  assert.ok(busy, "应登记 400ms 的进度条计时");
+  busy.fn();
+  assert.equal(root.dataset.agpBusy, "1");
+  hold();
+  await settle();
+  assert.equal(root.dataset.agpBusy, undefined);
 });

@@ -12,7 +12,7 @@ const PLUGIN_NAME = "antigravity-proxy-monitor";
 const ESSENTIAL = ["plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-bridge.js", "assets/logo.svg", "shared/monitor-core.js", "media/monitor.js"];
 /** @typedef {{root:string, files:Map<string,string>, version:string}} Inventory */
 /** @typedef {{home?:string, env?:NodeJS.ProcessEnv, agyPath?:string, runAgy?:typeof defaultRunAgy, srcDir?:string, platform?:string}} Options */
-/** @typedef {{installed:boolean, via:"dir"|"agy"|"", status:"installed"|"missing"|"partial"|"disabled"|"unconfirmed"|"conflict"|"noSource"|"listUnknownMissing"|"listUnknownPartial", error?:string, enabled?:boolean|null, version?:string}} State */
+/** @typedef {{installed:boolean, via:"dir"|"agy"|"", status:"installed"|"missing"|"partial"|"disabled"|"unconfirmed"|"conflict"|"noSource"|"listUnknownMissing"|"listUnknownPartial", error?:string, enabled?:boolean|null, version?:string, versionMismatch?:{installed:string, packaged:string, outdated:boolean}}} State */
 /** @typedef {"already"|"agy"|"copy"} Method */
 /** @typedef {{ok:true,method:Method,copied:string[]}|{ok:false,reason:string,error?:string,copied?:string[]}} InstallResult */
 const pluginsDir = (home = os.homedir()) => path.join(home, ".gemini", "config", "plugins");
@@ -20,6 +20,16 @@ const stageDir = (home = os.homedir()) => path.join(home, ".gemini", "antigravit
 const destDir = (home) => path.join(pluginsDir(home), PLUGIN_NAME);
 const digest = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const conflict = (file) => Object.assign(new Error(file), { code: "CONFLICT" });
+/** 点分版本号比较：a 是否严格早于 b（只比数字段，缺段按 0）。 */
+const isOlder = (a, b) => {
+  const seg = (v) => String(v).split(/[.+-]/).map((x) => (/^\d+$/.test(x) ? Number(x) : 0));
+  const [x, y] = [seg(a), seg(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d !== 0) return d < 0;
+  }
+  return false;
+};
 
 /** @param {{ env?: NodeJS.ProcessEnv, home?: string }} [opts] */
 function findAgy(opts = {}) {
@@ -59,7 +69,8 @@ function manifest(root) {
 
 function checkMcpEntry(file) {
   let entry;
-  try { entry = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.antigravity_proxy_monitor; } catch { throw conflict(file); }
+  // 服务键：新版为 agp（缩短后工具全名才不超过宿主的 64 字符上限）；旧版已部署的副本仍是 antigravity_proxy_monitor，两者都认作本插件，便于平滑升级
+  try { const servers = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers; entry = servers.agp || servers.antigravity_proxy_monitor; } catch { throw conflict(file); }
   if (entry?.command !== "node" || !Array.isArray(entry.args) || !entry.args.includes("${PLUGIN_ROOT}/server.js")) throw conflict(file);
 }
 
@@ -89,7 +100,8 @@ function inspect(root, src) {
   if (!checked(root, true)) return "missing";
   const hasManifest = checked(path.join(root, "plugin.json"), false);
   const version = hasManifest ? manifest(root).version : "";
-  if (src && version && src.version !== version) throw conflict(path.join(root, "plugin.json"));
+  // 版本不一致仍按冲突处理；同时带上两个版本号与新旧方向，让上层区分「仅版本落后、可升级」与「版本更新或内容被改动」
+  if (src && version && src.version !== version) throw Object.assign(conflict(path.join(root, "plugin.json")), { versionMismatch: { installed: version, packaged: src.version, outdated: isOlder(version, src.version) } });
   const required = src ? src.files.keys() : ESSENTIAL;
   let complete = true;
   for (const rel of required) {
@@ -166,7 +178,7 @@ async function detect(opts, src) {
     }
     disk = checked(dest, true) ? inspect(dest, want) : "missing";
   } catch (e) {
-    return { installed: false, via: "", status: e.code === "CONFLICT" ? "conflict" : "unconfirmed", error: e.message };
+    return { installed: false, via: "", status: e.code === "CONFLICT" ? "conflict" : "unconfirmed", error: e.message, ...(e.versionMismatch ? { versionMismatch: e.versionMismatch } : {}) };
   }
   const agy = opts.agyPath ?? findAgy(opts);
   let r;
