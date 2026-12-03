@@ -1,29 +1,39 @@
 {
-  "_comment": "提示词优化设置面板右上角「礼物」入口的在线内容。插件只在打开设置面板时读取 main 分支上的本文件（缓存 5 分钟，卡片右上角 ↻ 可立即刷新；直连失败走 gh-proxy.com / wget.la 镜像），改完推送即可生效。hidden=true 或 enabled=false 都会隐藏礼物图标；until 为截止日期（过期自动隐藏）。slides 为多个礼物的图文轮播（最多 8 个）：image 写本目录下的相对路径（如 banner-1.png，同样走镜像）或 https 地址，只支持 png/jpg/webp/gif、单张不超过 300KB、建议 2:1（如 600x300）；text 为一行介绍（最多 60 字）；url 只接受 https，点图片或文字时打开。interval 为自动切换秒数（3-15，默认 5）。slides 为空时显示 title/body/button 组成的文字卡片（{platform} / {package} 会替换成对应字段）。",
+  "_comment": "提示词优化设置面板右上角「礼物」入口的在线内容。插件只在打开设置面板时读取 main 分支上的本文件（缓存 5 分钟，卡片右上角 ↻ 可立即刷新），改完推送即可生效。访问顺序：经代理（跟随 DLL 配置）访问 raw → wget.la 镜像 → 直连。hidden=true 或 enabled=false 都会隐藏礼物图标；until 为截止日期（过期自动隐藏）。slides 为多个礼物的图文轮播（最多 8 个）：image 写以 / 开头的仓库根路径（如 /img/ad/apex-luna.png，放进仓库推送即生效）、相对本目录的路径或 https 地址，只支持 png/jpg/webp/gif、单张不超过 300KB、建议 2:1（如 640x320，比例不符时居中裁剪）；text 为一行介绍（最多 60 字）；url 只接受 https，点图片或文字时打开。interval 为自动切换秒数（3-15，默认 5）。slides 为空时显示 title/body/button 组成的文字卡片（{platform} / {package} 会替换成对应字段）；title 同时是轮播卡片的标题。",
   "v": 1,
   "enabled": true,
   "hidden": false,
-  "id": "gift-1",
-  "platform": "xxx",
-  "package": "xxx",
-  "url": "",
+  "id": "apex-luna-1",
+  "platform": "Apex",
+  "package": "GPT-福利Luna",
+  "url": "https://apexapi.roixw.com/register?utm_source=antigravity-proxy&utm_medium=antigravity-proxy",
   "code": "",
   "until": "",
   "interval": 5,
-  "slides": [],
+  "slides": [
+    {
+      "image": "/img/ad/apex-luna.png",
+      "text": {
+        "zh": "新老用户每周送 10 刀 · 专用 GPT Luna",
+        "en": "All users: $10 weekly for GPT Luna",
+        "ru": "Всем: $10 в неделю на GPT Luna"
+      },
+      "url": "https://apexapi.roixw.com/register?utm_source=antigravity-proxy&utm_medium=antigravity-proxy"
+    }
+  ],
   "title": {
-    "zh": "免费 {platform} 平台 助力赠送 {package} 套餐余额",
-    "en": "Free {package} credit on {platform}",
-    "ru": "Бесплатный пакет {package} на {platform}"
+    "zh": "{platform} 赞助福利",
+    "en": "{platform} sponsor perk",
+    "ru": "Бонус от спонсора {platform}"
   },
   "body": {
-    "zh": "可用于语义优化（优化语义表达）：领取后在「自定义接口」填入该平台的接口地址与 API Key 即可使用。",
-    "en": "Use it for prompt optimization: after claiming, enter the platform's API URL and key under Custom API.",
-    "ru": "Подходит для оптимизации запросов: после получения укажите адрес API и ключ платформы в разделе «Свой API»."
+    "zh": "antigravity-proxy 项目赞助专属福利分组「{package}」，每周 10 美元额度，可用于语义优化：注册后在「自定义接口」填入 Apex 的接口地址与 API Key 即可使用。",
+    "en": "An exclusive {package} group for antigravity-proxy users with $10 of credit every week for prompt optimization: sign up, then enter Apex's API URL and key under Custom API.",
+    "ru": "Эксклюзивная группа {package} для пользователей antigravity-proxy: $10 каждую неделю на оптимизацию запросов. Зарегистрируйтесь и укажите адрес API и ключ Apex в разделе «Свой API»."
   },
   "button": {
-    "zh": "前往领取",
-    "en": "Claim",
-    "ru": "Получить"
+    "zh": "注册领取",
+    "en": "Sign up",
+    "ru": "Зарегистрироваться"
   }
 }

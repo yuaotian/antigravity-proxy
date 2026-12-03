@@ -1502,18 +1502,28 @@ test("礼物活动（第 3 条）：在线内容校验（只认 v1、https 链�
   // 仓库里的在线 JSON 与内置默认都合法
   const repo = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "promo", "gift.json"), "utf8"));
   assert.ok(Core.sanitizePromo(repo) && Core.sanitizePromo(Core.DEFAULT_PROMO));
-  assert.ok(Core.PROMO_URLS[0].endsWith("/main/resources/promo/gift.json"));
+  assert.ok(Core.PROMO_RAW.endsWith("/main/resources/promo/gift.json"));
   const opened = [];
   const svc = Core.createOptimizerService({ home: tmpDir("agp-promo-"), request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "g2", platform: "Q", url: "https://example.com/claim" })) }), openUrl: (u) => { opened.push(u); } });
   assert.equal((await svc.promo()).id, "g2");
   await svc.promoOpen();
   assert.deepEqual(opened, ["https://example.com/claim"]);
-  const svc2 = Core.createOptimizerService({ home: tmpDir("agp-promo2-"), request: async () => { throw new Error("offline"); } });
-  assert.equal((await svc2.promo()).id, "default");
-  await assert.rejects(svc2.promoOpen(), (e) => e.code === "noPromoUrl");
+  // 取不到在线内容：用内置默认（赞助商 Apex 的文字卡片，带注册链接，与仓库 gift.json 一致）
+  const opened2 = [];
+  const svc2 = Core.createOptimizerService({ home: tmpDir("agp-promo2-"), request: async () => { throw new Error("offline"); }, openUrl: (u) => { opened2.push(u); } });
+  const def = await svc2.promo();
+  assert.equal(def.id, "default");
+  assert.equal(def.slides.length, 0);
+  await svc2.promoOpen();
+  assert.deepEqual(opened2, [repo.url]);
+  assert.equal(def.url, Core.sanitizePromo(repo).url);
+  // 没有任何链接时报 noPromoUrl
+  const svc3 = Core.createOptimizerService({ home: tmpDir("agp-promo3-"), request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "n" })) }), openUrl: () => {} });
+  await svc3.promo();
+  await assert.rejects(svc3.promoOpen(), (e) => e.code === "noPromoUrl");
 });
 
-test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校验并缓存（直连失败走镜像）、手动刷新跳过 5 分钟缓存、按序号打开链接", async () => {
+test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校验并缓存（代理 → wget.la → 直连）、手动刷新跳过 5 分钟缓存、按序号打开链接", async () => {
   assert.equal(Core.sanitizePromo({ v: 1, enabled: true, hidden: true }).enabled, false);
   const p = Core.sanitizePromo({ v: 1, enabled: true, interval: 99, slides: [
     { image: "banner-1.png", text: { zh: "一" }, url: "https://a.example/1" },
@@ -1525,9 +1535,18 @@ test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校
   assert.equal(p.interval, 15);
   assert.deepEqual(p.slides.map((s) => [s.image, s.text.zh, s.url]), [["banner-1.png", "一", "https://a.example/1"], ["", "二", ""], ["", "三", ""]]);
   assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: new Array(20).fill({ text: { zh: "x" } }) }).slides.length, 8);
-  // 相对路径按 gift.json 的目录解析，并带上同一组镜像
-  const rawImg = Core.PROMO_URLS[0].replace("gift.json", "banner-1.png");
-  assert.deepEqual(Core.promoImageUrls("banner-1.png"), [rawImg, `https://gh-proxy.com/${rawImg}`, `https://wget.la/${rawImg}`]);
+  // 相对路径按 gift.json 的目录解析；/ 开头按仓库根解析（图片放进仓库推送即生效）；仍不允许 .. 与 //
+  const rawImg = Core.PROMO_RAW.replace("gift.json", "banner-1.png");
+  assert.equal(Core.promoImageUrl("banner-1.png"), rawImg);
+  const rootImg = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/ad/apex-luna.jpg";
+  assert.equal(Core.promoImageUrl("/img/ad/apex-luna.jpg"), rootImg);
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: [{ image: "/img/ad/apex-luna.jpg", text: { zh: "x" } }] }).slides[0].image, "/img/ad/apex-luna.jpg");
+  for (const bad of ["/../x.png", "//evil.example/x.png", "/img/a.svg"]) assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: [{ image: bad, text: { zh: "x" } }] }).slides[0].image, "", bad);
+  // 访问顺序：代理 → wget.la（不走代理）→ 直连（不走代理）；没有代理时跳过第一步；不是本仓库 raw 的地址不走镜像
+  const px = { type: "socks5", host: "127.0.0.1", port: 7890 };
+  assert.deepEqual(Core.promoSources(rootImg, px), [{ url: rootImg, proxy: px }, { url: `https://wget.la/${rootImg}`, proxy: null }, { url: rootImg, proxy: null }]);
+  assert.deepEqual(Core.promoSources(rootImg, null), [{ url: `https://wget.la/${rootImg}`, proxy: null }, { url: rootImg, proxy: null }]);
+  assert.deepEqual(Core.promoSources("https://img.example/2.png", px), [{ url: "https://img.example/2.png", proxy: px }, { url: "https://img.example/2.png", proxy: null }]);
   const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
   assert.equal(Core.imageMime(PNG), "image/png");
   assert.equal(Core.imageMime(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>")), "");
@@ -1538,15 +1557,15 @@ test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校
   const svc = Core.createOptimizerService({ home: tmpDir("agp-promo-img-"), openUrl: (u) => { opened.push(u); }, request: async (url) => {
     calls.push(url);
     if (url.endsWith("gift.json")) return { status: 200, body: Buffer.from(JSON.stringify(json)) };
-    if (url === rawImg) throw new Error("blocked");
-    if (url === `https://gh-proxy.com/${rawImg}`) return { status: 200, body: PNG };
+    if (url === `https://wget.la/${rawImg}`) throw new Error("blocked");
+    if (url === rawImg) return { status: 200, body: PNG };
     if (url === "https://img.example/2.png") return { status: 200, body: Buffer.from("<html>not an image</html>") };
     return { status: 404, body: Buffer.alloc(0) };
   } });
   assert.equal((await svc.promo()).slides.length, 2);
   assert.ok((await svc.promoImage(0)).image.startsWith("data:image/png;base64,"));
   await svc.promoImage(0);
-  assert.equal(calls.filter((u) => u.endsWith("banner-1.png")).length, 2, "直连失败后走镜像；第二次命中缓存");
+  assert.equal(calls.filter((u) => u.endsWith("banner-1.png")).length, 2, "镜像失败后直连；第二次命中缓存");
   await assert.rejects(svc.promoImage(1), (e) => e.code === "notFound", "不是图片：不缓存、报 notFound");
   await assert.rejects(svc.promoImage(5), (e) => e.code === "notFound");
   // 按序号打开：只打开宿主校验过的链接；第 2 个没有链接
@@ -1625,4 +1644,23 @@ test("数据桥：写入回报 / 模型能力 / 礼物活动路由；旧宿主�
     assert.equal((await rawRequest(b.port, { path: "/v1/optimizer/promo", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
     assert.equal((await rawRequest(b.port, { path: "/v1/optimizer/promo/image?i=0", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
   } finally { b.bridge.dispose(); }
+});
+
+test("礼物访问顺序：跟随 DLL 代理时先经代理访问 raw，失败后走 wget.la、再直连（后两步不走代理）；仓库根路径图片同样如此", async () => {
+  const px = { type: "socks5", host: "127.0.0.1", port: 7890 };
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+  const seen = [];
+  const svc = Core.createOptimizerService({ home: tmpDir("agp-promo-order-"), getFollowProxy: () => px, request: async (url, o) => {
+    seen.push([url, o.proxy ? "proxy" : "direct"]);
+    if (o.proxy) throw new Error("代理不可用");
+    if (url.startsWith("https://wget.la/")) return { status: 502, body: Buffer.alloc(0) };
+    if (url.endsWith("gift.json")) return { status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "apex", slides: [{ image: "/img/ad/apex-luna.jpg", text: { zh: "Apex" } }] })) };
+    return { status: 200, body: PNG };
+  } });
+  assert.equal((await svc.promo()).id, "apex");
+  const gift = Core.PROMO_RAW;
+  assert.deepEqual(seen.splice(0), [[gift, "proxy"], [`https://wget.la/${gift}`, "direct"], [gift, "direct"]]);
+  assert.ok((await svc.promoImage(0)).image.startsWith("data:image/png;base64,"));
+  const img = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/ad/apex-luna.jpg";
+  assert.deepEqual(seen, [[img, "proxy"], [`https://wget.la/${img}`, "direct"], [img, "direct"]]);
 });

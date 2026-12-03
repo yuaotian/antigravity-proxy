@@ -675,9 +675,11 @@ async function runOptimize(p) {
 // 礼物入口（第 3 条）：设置面板角落的赠送活动，内容来自在线 JSON（改仓库文件即可实时生效）
 // ============================================================
 
-const PROMO_RAW = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/resources/promo/gift.json";
-/** 直连优先，失败依次走镜像（与在线安装脚本 / 插件更新使用的镜像一致） */
-const PROMO_URLS = Object.freeze([PROMO_RAW, `https://gh-proxy.com/${PROMO_RAW}`, `https://wget.la/${PROMO_RAW}`]);
+/** 仓库 main 分支的 raw 根地址：图片可写以 / 开头的仓库根路径（如 /img/ad/x.jpg），放进仓库推送即生效 */
+const REPO_RAW = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/";
+const PROMO_RAW = `${REPO_RAW}resources/promo/gift.json`;
+/** GitHub 镜像（与在线安装脚本一致）：代理不可用时走它，不经代理 */
+const PROMO_MIRROR = "https://wget.la/";
 // 缓存 5 分钟：改完 gift.json 推送后很快就能看到；只在打开设置面板时才拉取，不在后台定时联网
 const PROMO_TTL_MS = 5 * 60000;
 const PROMO_RETRY_MS = 5 * 60000;
@@ -687,18 +689,19 @@ const PROMO_REFRESH_GAP_MS = 10000;
 const MAX_PROMO_SLIDES = 8;
 const MAX_PROMO_IMAGE_BYTES = 300 * 1024;
 /**
- * 内置默认内容（在线 JSON 取不到时使用）。平台名称、套餐内容、领取链接待补充：
- * 改 resources/promo/gift.json 并推送到 main 分支即可在线生效；正式发布前把这里同步成最终文案。
+ * 内置默认内容（在线 JSON 取不到时使用）：与 resources/promo/gift.json 的文字一致（赞助商 Apex）。
+ * 不带图文轮播——在线 JSON 取不到时图片多半也下不来，直接显示文字卡片。
  */
 const DEFAULT_PROMO = Object.freeze({
-  v: 1, enabled: true, id: "default", platform: "xxx", package: "xxx", url: "", code: "",
-  title: { zh: "免费 {platform} 平台 助力赠送 {package} 套餐余额", en: "Free {package} credit on {platform}", ru: "Бесплатный пакет {package} на {platform}" },
+  v: 1, enabled: true, id: "default", platform: "Apex", package: "GPT-福利Luna", code: "",
+  url: "https://apexapi.roixw.com/register?utm_source=antigravity-proxy&utm_medium=antigravity-proxy",
+  title: { zh: "{platform} 赞助福利", en: "{platform} sponsor perk", ru: "Бонус от спонсора {platform}" },
   body: {
-    zh: "可用于语义优化（优化语义表达）：领取后在「自定义接口」填入该平台的接口地址与 API Key 即可使用。",
-    en: "Use it for prompt optimization: after claiming, enter the platform's API URL and key under Custom API.",
-    ru: "Подходит для оптимизации запросов: после получения укажите адрес API и ключ платформы в разделе «Свой API».",
+    zh: "antigravity-proxy 项目赞助专属福利分组「{package}」，每周 10 美元额度，可用于语义优化：注册后在「自定义接口」填入 Apex 的接口地址与 API Key 即可使用。",
+    en: "An exclusive {package} group for antigravity-proxy users with $10 of credit every week for prompt optimization: sign up, then enter Apex's API URL and key under Custom API.",
+    ru: "Эксклюзивная группа {package} для пользователей antigravity-proxy: $10 каждую неделю на оптимизацию запросов. Зарегистрируйтесь и укажите адрес API и ключ Apex в разделе «Свой API».",
   },
-  button: { zh: "前往领取", en: "Claim", ru: "Получить" },
+  button: { zh: "注册领取", en: "Sign up", ru: "Зарегистрироваться" },
 });
 
 /**
@@ -717,7 +720,7 @@ function sanitizePromo(raw) {
   };
   const until = s(r.until, 40);
   const expired = until && Number.isFinite(Date.parse(until)) && Date.parse(until) < Date.now();
-  // 多个礼物（轮播）：每项 = 图片 + 一行介绍 + 链接；图片写仓库内相对路径（与 gift.json 同目录、走同一组镜像）或 https 地址
+  // 多个礼物（轮播）：每项 = 图片 + 一行介绍 + 链接；图片写 / 开头的仓库根路径、相对 gift.json 的路径或 https 地址（访问顺序见 promoSources）
   /** @type {{ image: string, text: Record<string, string>, url: string }[]} */
   const slides = [];
   if (Array.isArray(r.slides)) {
@@ -748,19 +751,34 @@ function httpsUrl(v) {
 }
 
 /**
- * 礼物图片引用：https 地址，或仓库内相对路径（只允许 png / jpg / webp / gif，不允许 ..，不接受 svg——svg 可带脚本）
+ * 礼物图片引用：https 地址；以 / 开头的仓库根路径（如 /img/ad/x.jpg）；或相对 gift.json 目录的路径。
+ * 只允许 png / jpg / webp / gif，不允许 ..，不接受 svg（svg 可带脚本）。
  * @param {string} v @returns {string}
  */
 function promoImageRef(v) {
   if (/^https:\/\//i.test(v)) return /\.svg(\?|#|$)/i.test(v) ? "" : httpsUrl(v);
-  return /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,150}\.(png|jpe?g|webp|gif)$/i.test(v) ? v : "";
+  return /^\/?(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,150}\.(png|jpe?g|webp|gif)$/i.test(v) ? v : "";
 }
 
-/** 图片的下载地址：相对路径按 gift.json 的目录解析，直连失败依次走镜像 @param {string} ref */
-function promoImageUrls(ref) {
-  if (/^https:\/\//i.test(ref)) return [ref];
-  const raw = PROMO_RAW.slice(0, PROMO_RAW.lastIndexOf("/") + 1) + ref;
-  return [raw, `https://gh-proxy.com/${raw}`, `https://wget.la/${raw}`];
+/** 图片引用 → 完整地址：/ 开头按仓库根解析，其余相对路径按 gift.json 所在目录解析 @param {string} ref */
+function promoImageUrl(ref) {
+  if (/^https:\/\//i.test(ref)) return ref;
+  if (ref.startsWith("/")) return REPO_RAW + ref.slice(1);
+  return PROMO_RAW.slice(0, PROMO_RAW.lastIndexOf("/") + 1) + ref;
+}
+
+/**
+ * 礼物内容与图片的访问顺序：经代理访问 raw（插件跟随 DLL 配置的代理，最快）→ wget.la 镜像（不走代理）→ 直接访问（不走代理）。
+ * 没有代理（或优化设置选了直连）时跳过第一步；不是本仓库 raw 的 https 图片不走镜像。
+ * @param {string} url @param {any} proxy
+ * @returns {{ url: string, proxy: any }[]}
+ */
+function promoSources(url, proxy) {
+  /** @type {{ url: string, proxy: any }[]} */
+  const out = proxy ? [{ url, proxy }] : [];
+  if (url.startsWith("https://raw.githubusercontent.com/")) out.push({ url: PROMO_MIRROR + url, proxy: null });
+  out.push({ url, proxy: null });
+  return out;
 }
 
 /** 按文件头识别图片格式（镜像返回的 Content-Type 不可靠）；不是图片返回 "" @param {Buffer} b */
@@ -906,9 +924,10 @@ function createOptimizerService(deps = {}) {
     if (promoState.data && t - promoState.at < PROMO_TTL_MS) return promoState.data;
     if (deps.request && t - promoState.tried >= PROMO_RETRY_MS) {
       promoState.tried = t;
-      for (const url of PROMO_URLS) {
+      // 代理 → wget.la → 直连（见 promoSources）
+      for (const src of promoSources(PROMO_RAW, proxyFor(load()))) {
         try {
-          const res = await /** @type {any} */ (deps.request)(url, { method: "GET", accept: "application/json", proxy: proxyFor(load()), timeoutMs: 8000, maxBytes: 64 * 1024 });
+          const res = await /** @type {any} */ (deps.request)(src.url, { method: "GET", accept: "application/json", proxy: src.proxy, timeoutMs: 8000, maxBytes: 64 * 1024 });
           if (!res || res.status !== 200) continue;
           const p = sanitizePromo(JSON.parse(Buffer.isBuffer(res.body) ? res.body.toString("utf8") : String(res.body || "")));
           if (p) {
@@ -925,15 +944,15 @@ function createOptimizerService(deps = {}) {
     return promoState.data || sanitizePromo(DEFAULT_PROMO);
   }
   /**
-   * 下载一张礼物图片并转成 data URL（宿主页面的 CSP 允许 data:；走用户配置的代理与镜像，不让页面直连图床）。
+   * 下载一张礼物图片并转成 data URL（宿主页面的 CSP 允许 data:；访问顺序同 gift.json，不让页面直连图床）。
    * 只认 png / jpeg / gif / webp 文件头，超过 MAX_PROMO_IMAGE_BYTES 放弃；全部地址失败抛 notFound。
    * @param {string} ref
    */
   async function fetchPromoImage(ref) {
     if (!deps.request) throw optError("unsupported", "request");
-    for (const url of promoImageUrls(ref)) {
+    for (const src of promoSources(promoImageUrl(ref), proxyFor(load()))) {
       try {
-        const res = await /** @type {any} */ (deps.request)(url, { method: "GET", accept: "image/*", proxy: proxyFor(load()), timeoutMs: 8000, maxBytes: MAX_PROMO_IMAGE_BYTES });
+        const res = await /** @type {any} */ (deps.request)(src.url, { method: "GET", accept: "image/*", proxy: src.proxy, timeoutMs: 8000, maxBytes: MAX_PROMO_IMAGE_BYTES });
         if (!res || res.status !== 200 || !Buffer.isBuffer(res.body)) continue;
         const mime = imageMime(res.body);
         if (mime) return `data:${mime};base64,${res.body.toString("base64")}`;
@@ -1259,8 +1278,9 @@ module.exports = {
   sanitizeApply,
   sanitizePromo,
   DEFAULT_PROMO,
-  PROMO_URLS,
-  promoImageUrls,
+  PROMO_RAW,
+  promoImageUrl,
+  promoSources,
   imageMime,
   PROMO_TTL_MS,
   MAX_PROMO_IMAGE_BYTES,
