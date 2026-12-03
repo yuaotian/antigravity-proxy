@@ -52,77 +52,54 @@ Antigravity-Proxy is a proxy patch (DLL) that works once you put it in the Antig
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy">
-        <img src="img/sponsor/apex-luna.png" alt="Apex API relay — GPT groups from a 0.056x rate, $10 monthly plan for new users" width="100%"/>
+        <img src="img/sponsor/apex-luna-md.png" alt="Apex API relay — GPT groups from a 0.056x rate, $10 monthly plan for new users" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>Apex API relay</b> (sponsor of this project; the prompt-optimizer perk is on them)<br/>
-      The full GPT lineup with rates from <b>0.056x</b>: Lite Deal 0.056x (bulk / testing), Value Deal 0.11x, Standard Balanced 0.25x (everyday pick), Fast &amp; Stable 0.35x, Flagship Full-Power 0.45x (no downgrade); Claude groups start at 0.086x.<br/>
-      New users get a <b>$10 monthly plan</b> on sign-up (GPT-AGY perk Luna group only, $10 of credit every week, about $40 a month at most): one month by default, renewed for free afterwards, meant for this project's prompt optimization.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>GPT groups from 0.056x</b> (rock-bottom rate)</td>
-    <td align="center" width="50%">🎁 <b>$10 monthly plan for new users</b> ($10 every week)</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      The full GPT lineup with rates from <b>0.056x</b> (Lite Deal 0.056x, Value Deal 0.11x, Standard Balanced 0.25x, Fast &amp; Stable 0.35x, Flagship Full-Power 0.45x); Claude groups start at 0.086x.<br/>
+      💡 <b>GPT groups from 0.056x</b> (rock-bottom rate)<br/>
+      🎁 <b>$10 monthly plan for new users</b> (GPT-AGY perk Luna group only, $10 of credit every week, about $40 a month at most; one month by default, renewed for free afterwards, meant for this project's prompt optimization)<br/>
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy"><b>👉 Sign up and claim the new-user perk</b></a>
     </td>
   </tr>
 </table>
 
+<!-- ipwo ad run: 2026-11-09 ~ 2026-12-09 (source only, not rendered) -->
+
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy">
-        <img src="img/sponsor/ipwo.jpg" alt="IPWO residential proxies — 195+ regions, 90M+ active residential IPs" width="100%"/>
+        <img src="img/sponsor/ipwo.jpg" alt="IPWO residential proxies — 195+ regions, 90M+ active residential IPs" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <b>IPWO residential proxies</b> cover 195+ countries and regions with 90M+ active residential IPs, offering rotating, static and unlimited proxy plans.<br/>
-      Built for cross-border e-commerce, overseas social media operations, SEO monitoring, ad verification and data collection — a flexible network layer for global business.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>Static IP from 9.9</b></td>
-    <td align="center" width="50%">🎟️ Promo code <code>0200</code> (10% off)</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+    <td valign="top">
+      <b>IPWO residential proxies</b><br/>
+      Covers 195+ countries and regions with 90M+ active residential IPs, offering rotating, static and unlimited plans. Built for cross-border e-commerce, overseas social media operations, SEO monitoring, ad verification and data collection.<br/>
+      💡 <b>Static IP from 9.9</b><br/>
+      🎟️ Promo code <code>0200</code> (10% off)<br/>
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy"><b>👉 Get IPWO residential proxies</b></a>
     </td>
   </tr>
 </table>
 
-<!-- Ad run: 2026-11-09 ~ 2026-12-09 (source only, not rendered) -->
+<!-- deepsiderapi ad run: 2026-11-26 ~ 2026-12-26 (source only, not rendered) -->
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy">
-        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi model API — one API for GPT, Claude, Gemini and DeepSeek" width="100%"/>
+        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi model API — one API for GPT, Claude, Gemini and DeepSeek" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>deepsiderapi</b><br/>
-      Access GPT, Claude, Gemini, DeepSeek and other leading models through a single API. Requests go through the providers’ official channels, not account pools or reverse-engineered endpoints. Rates start at 29% of the providers’ list prices. Track usage in real time and see exactly what you spend to keep costs down.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>Rates from 29% of list price</b></td>
-    <td align="center" width="50%">📊 Real-time usage tracking</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      Access GPT, Claude, Gemini, DeepSeek and other leading models through a single API. Requests go through the providers’ official channels, not account pools or reverse-engineered endpoints, and real-time usage tracking shows exactly what you spend.<br/>
+      💡 <b>Rates from 29% of list price</b><br/>
+      📊 Real-time usage tracking<br/>
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy"><b>👉 Get started with deepsiderapi</b></a>
     </td>
   </tr>

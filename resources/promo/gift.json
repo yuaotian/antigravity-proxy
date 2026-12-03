@@ -1,5 +1,5 @@
 {
-  "_comment": "提示词优化设置面板右上角「礼物」入口的在线内容。插件只在打开设置面板时读取 main 分支上的本文件（缓存 5 分钟，卡片右上角 ↻ 可立即刷新），改完推送即可生效。访问顺序：经代理（跟随 DLL 配置）访问 raw → wget.la 镜像 → 直连。hidden=true 或 enabled=false 都会隐藏礼物图标；until 为截止日期（过期自动隐藏）。slides 为多个礼物的图文轮播（最多 8 个）：image 写以 / 开头的仓库根路径（如 /img/sponsor/apex-luna.png，放进仓库推送即生效）、相对本目录的路径或 https 地址，只支持 png/jpg/webp/gif、单张不超过 300KB、建议 2:1（如 640x320，比例不符时居中裁剪）；text 为一行介绍（最多 60 字）；url 只接受 https，点图片或文字时打开。interval 为自动切换秒数（3-15，默认 5）。slides 为空时显示 title/body/button 组成的文字卡片（{platform} / {package} 会替换成对应字段）；title 同时是轮播卡片的标题。",
+  "_comment": "提示词优化设置面板右上角「礼物」入口的在线内容。插件只在打开设置面板时读取 main 分支上的本文件（缓存 5 分钟，卡片右上角 ↻ 可立即刷新），改完推送即可生效。访问顺序：经代理（跟随 DLL 配置）访问 raw → wget.la 镜像 → 直连。hidden=true 或 enabled=false 都会隐藏礼物图标；until 为截止日期（过期自动隐藏）。slides 为多个礼物的图文轮播（最多 8 个）：image 写以 / 开头的仓库根路径（如 /img/sponsor/apex-luna.png，放进仓库推送即生效）、相对本目录的路径或 https 地址，只支持 png/jpg/webp/gif、单张不超过 300KB、建议 2:1（如 640x320，比例不符时居中裁剪）；text 为标题（最多 60 字，显示在图片上方）；body 为图片下方的说明（最多 200 字，页面最多显示三行，多余截断为省略号；不写则用顶层 body）；url 只接受 https，点图片、标题或说明时打开。interval 为自动切换秒数（3-15，默认 5）。slides 为空时显示 title/body/button 组成的文字卡片（{platform} / {package} 会替换成对应字段）；title 同时是轮播卡片的标题（text 与 body 里的 {platform} / {package} 同样会替换）。",
   "v": 1,
   "enabled": true,
   "hidden": false,
@@ -27,9 +27,9 @@
     "ru": "Бонус от спонсора {platform}"
   },
   "body": {
-    "zh": "antigravity-proxy 项目赞助专属福利：新用户注册即送月付套餐（仅限「{package}」分组，每周 10 美元额度，每月最高约 40 美元），默认 1 个月，后续免费续期，专用于语义优化：注册后在「自定义接口」填入 Apex 的接口地址与 API Key 即可使用。",
-    "en": "An exclusive perk for antigravity-proxy users: new accounts get a monthly plan (the {package} group only, $10 of credit per week, up to about $40 a month), one month by default and renewed for free afterwards, for prompt optimization: sign up, then enter Apex's API URL and key under Custom API.",
-    "ru": "Эксклюзив для пользователей antigravity-proxy: новым аккаунтам — месячный тариф (только группа {package}, лимит $10 в неделю, до ~$40 в месяц), по умолчанию на месяц, далее продление бесплатно; для оптимизации запросов. Зарегистрируйтесь и укажите адрес API и ключ Apex в разделе «Свой API»."
+    "zh": "新用户注册即送月付套餐，到期免费续期，专用于语义优化；注册后在「自定义接口」填入地址和 Key 即可使用。",
+    "en": "New users get a monthly plan, renewed free, for prompt optimization. Enter the API URL and key under Custom API.",
+    "ru": "Новым пользователям — месячный тариф с бесплатным продлением для оптимизации запросов. Адрес API и ключ укажите в «Свой API»."
   },
   "button": {
     "zh": "注册领取",

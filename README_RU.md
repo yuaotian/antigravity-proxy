@@ -52,77 +52,54 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy">
-        <img src="img/sponsor/apex-luna.png" alt="Apex — API-релей: группы GPT от 0.056x, тариф $10 в месяц для новых пользователей" width="100%"/>
+        <img src="img/sponsor/apex-luna-md.png" alt="Apex — API-релей: группы GPT от 0.056x, тариф $10 в месяц для новых пользователей" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>Apex — API-релей</b> (спонсор проекта; бонус для оптимизации запросов — за их счёт)<br/>
-      Вся линейка GPT, множитель от <b>0.056x</b>: Lite 0.056x (объём / тесты), «Выгодный» 0.11x, «Стандартный» 0.25x (на каждый день), «Быстрый и стабильный» 0.35x, «Флагман» 0.45x (без деградации); группы Claude — от 0.086x.<br/>
-      Новым пользователям при регистрации — <b>месячный тариф на $10</b> (только группа GPT-AGY Luna, лимит $10 в неделю, около $40 в месяц): по умолчанию на месяц, далее продление бесплатно; предназначен для оптимизации запросов в этом проекте.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>Группы GPT от 0.056x</b></td>
-    <td align="center" width="50%">🎁 <b>Новым пользователям — тариф $10 в месяц</b> ($10 в неделю)</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      Вся линейка GPT, множитель от <b>0.056x</b> (Lite 0.056x, «Выгодный» 0.11x, «Стандартный» 0.25x, «Быстрый и стабильный» 0.35x, «Флагман» 0.45x); группы Claude — от 0.086x.<br/>
+      💡 <b>Группы GPT от 0.056x</b><br/>
+      🎁 <b>Новым пользователям — тариф $10 в месяц</b> (только группа GPT-AGY Luna, лимит $10 в неделю, около $40 в месяц; по умолчанию на месяц, далее продление бесплатно; предназначен для оптимизации запросов в этом проекте)<br/>
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy"><b>👉 Зарегистрироваться и получить бонус</b></a>
     </td>
   </tr>
 </table>
 
+<!-- Период размещения IPWO: 2026-11-09 ~ 2026-12-09 (только в исходнике, не отображается) -->
+
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy">
-        <img src="img/sponsor/ipwo.jpg" alt="Резидентные прокси IPWO — 195+ регионов, более 90 млн активных IP" width="100%"/>
+        <img src="img/sponsor/ipwo.jpg" alt="Резидентные прокси IPWO — 195+ регионов, более 90 млн активных IP" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <b>Резидентные прокси IPWO</b> охватывают более 195 стран и регионов и располагают более 90 млн активных резидентных IP; доступны ротационные, статические и безлимитные тарифы.<br/>
-      Подходит для трансграничной электронной коммерции, работы в зарубежных соцсетях, SEO-мониторинга, проверки рекламы и сбора данных — гибкое сетевое подключение для глобального бизнеса.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>Статический IP от 9.9</b></td>
-    <td align="center" width="50%">🎟️ Промокод <code>0200</code> (скидка 10%)</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+    <td valign="top">
+      <b>Резидентные прокси IPWO</b><br/>
+      Охватывают более 195 стран и регионов и располагают более 90 млн активных резидентных IP; доступны ротационные, статические и безлимитные тарифы. Подходит для трансграничной электронной коммерции, зарубежных соцсетей, SEO-мониторинга, проверки рекламы и сбора данных.<br/>
+      💡 <b>Статический IP от 9.9</b><br/>
+      🎟️ Промокод <code>0200</code> (скидка 10%)<br/>
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy"><b>👉 Перейти к выбору IPWO</b></a>
     </td>
   </tr>
 </table>
 
-<!-- Период размещения: 2026-11-09 ~ 2026-12-09 (только в исходнике, не отображается) -->
+<!-- Период размещения deepsiderapi: 2026-11-26 ~ 2026-12-26 (только в исходнике, не отображается) -->
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy">
-        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi — единый API для GPT, Claude, Gemini и DeepSeek" width="100%"/>
+        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi — единый API для GPT, Claude, Gemini и DeepSeek" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>deepsiderapi</b><br/>
-      Единый API для работы с GPT, Claude, Gemini, DeepSeek и другими ведущими моделями. Запросы идут по официальным каналам поставщиков, без пулов аккаунтов и обратной разработки. Цены на запросы — от 29 % официальных тарифов. Статистика в реальном времени показывает объём использования и расходы, помогая снизить затраты на работу с ИИ.
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>От 29 % официальной цены</b></td>
-    <td align="center" width="50%">📊 Статистика в реальном времени</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      Единый API для GPT, Claude, Gemini, DeepSeek и других ведущих моделей. Запросы идут по официальным каналам поставщиков, без пулов аккаунтов и обратной разработки; статистика в реальном времени показывает объём использования и расходы.<br/>
+      💡 <b>От 29 % официальной цены</b><br/>
+      📊 Статистика в реальном времени<br/>
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy"><b>👉 Подключиться к deepsiderapi</b></a>
     </td>
   </tr>

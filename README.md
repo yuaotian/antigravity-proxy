@@ -52,25 +52,16 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy">
-        <img src="img/sponsor/apex-luna.png" alt="Apex 中转平台 — GPT 分组低至 0.056 倍率，新用户送 10 刀月付套餐" width="100%"/>
+        <img src="img/sponsor/apex-luna-md.png" alt="Apex 中转平台 — GPT 分组低至 0.056 倍率，新用户送 10 刀月付套餐" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>Apex 中转平台</b>（本项目赞助商，「语义优化」的专属福利由它赞助）<br/>
-      GPT 全系列分组，倍率低至 <b>0.056x</b>：轻量特价 0.056x（跑量 / 测试）、超值特惠 0.11x、标准均衡 0.25x（日常推荐）、极速稳连 0.35x、旗舰满血 0.45x（不降智）；另有 Claude 分组，0.086x 起。<br/>
-      新用户注册即送 <b>10 刀月付套餐</b>（仅限 GPT-AGY 专属福利 Luna 分组，每周 10 刀额度，理论每月约 40 刀），默认 1 个月，后续免费续期，专门用于本项目的语义优化。
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>GPT 分组低至 0.056x</b>（抄底价）</td>
-    <td align="center" width="50%">🎁 <b>新用户送 10 刀月付套餐</b>（每周 10 刀）</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      GPT 全系列分组，倍率低至 <b>0.056x</b>（轻量特价 0.056x、超值特惠 0.11x、标准均衡 0.25x、极速稳连 0.35x、旗舰满血 0.45x），另有 Claude 分组，0.086x 起。<br/>
+      💡 <b>GPT 分组低至 0.056x</b>（抄底价）<br/>
+      🎁 <b>新用户送 10 刀月付套餐</b>（仅限 GPT-AGY 专属福利 Luna 分组，每周 10 刀，理论每月约 40 刀；默认 1 个月，后续免费续期，专用于本项目语义优化）<br/>
       <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy"><b>👉 注册领取新用户福利</b></a>
     </td>
   </tr>
@@ -80,24 +71,16 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy">
-        <img src="img/sponsor/ipwo.jpg" alt="IPWO 住宅代理 — 195+ 地区，9000 万+ 活跃住宅 IP" width="100%"/>
+        <img src="img/sponsor/ipwo.jpg" alt="IPWO 住宅代理 — 195+ 地区，9000 万+ 活跃住宅 IP" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
-      <b>IPWO 住宅代理</b>覆盖 195+ 个国家和地区，拥有 9000 万+ 活跃住宅 IP 资源，支持动态住宅、静态住宅及不限量代理。<br/>
-      适用于跨境电商、海外社媒运营、SEO 监控、广告验证及数据采集等场景，为全球业务提供灵活的网络连接方案。
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>静态 IP 低至 9.9</b></td>
-    <td align="center" width="50%">🎟️ 优惠折扣码 <code>0200</code>（立减 10%）</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+    <td valign="top">
+      <b>IPWO 住宅代理</b><br/>
+      覆盖 195+ 个国家和地区，拥有 9000 万+ 活跃住宅 IP，支持动态住宅、静态住宅及不限量代理；适用于跨境电商、海外社媒运营、SEO 监控、广告验证及数据采集等场景。<br/>
+      💡 <b>静态 IP 低至 9.9</b><br/>
+      🎟️ 优惠折扣码 <code>0200</code>（立减 10%）<br/>
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy"><b>👉 立即前往 IPWO 选购</b></a>
     </td>
   </tr>
@@ -107,24 +90,16 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 
 <table>
   <tr>
-    <td align="center" colspan="2">
+    <td width="240" align="center" valign="middle">
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy">
-        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi 模型 API — 一站式接入 GPT、Claude、Gemini、DeepSeek" width="100%"/>
+        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi 模型 API — 一站式接入 GPT、Claude、Gemini、DeepSeek" width="200"/>
       </a>
     </td>
-  </tr>
-  <tr>
-    <td colspan="2">
+    <td valign="top">
       <b>deepsiderapi</b><br/>
-      一站式接入 GPT、Claude、Gemini、DeepSeek等全球主流模型API。采用大厂官方渠道，非号池、非逆向。调用价格低至官方定价2.9折。支持实时用量监控，消费透明、用量清晰，助你以更低成本轻松调用AI。
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">💡 <b>调用价格低至官方定价 2.9 折</b></td>
-    <td align="center" width="50%">📊 实时用量监控</td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
+      一站式接入 GPT、Claude、Gemini、DeepSeek 等全球主流模型 API。采用大厂官方渠道，非号池、非逆向，支持实时用量监控，消费透明、用量清晰。<br/>
+      💡 <b>调用价格低至官方定价 2.9 折</b><br/>
+      📊 实时用量监控<br/>
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy"><b>👉 前往 deepsiderapi 接入 API</b></a>
     </td>
   </tr>

@@ -661,17 +661,23 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 @keyframes agp-opt-gspin{to{transform:rotate(360deg)}}
 .agp-opt-gmedia{position:relative}
 .agp-opt-ghit{appearance:none;display:block;width:100%;padding:0;border:0;background:none;cursor:pointer}
-.agp-opt-ghit[hidden],.agp-opt-gtxt[hidden]{display:none}
+.agp-opt-ghit[hidden],.agp-opt-gtxt[hidden],.agp-opt-gbody[hidden]{display:none}
 .agp-opt-gimg{display:grid;place-items:center;width:100%;aspect-ratio:2/1;border-radius:8px;overflow:hidden;background:var(--o-tile);color:color-mix(in srgb,#e5c07b 55%,var(--o-fg3))}
 .agp-opt-gimg img{display:block;width:100%;height:100%;object-fit:cover}
 .agp-opt-gimg[data-s="loading"]{background:linear-gradient(100deg,var(--o-tile) 40%,var(--o-hover) 50%,var(--o-tile) 60%) 0 0/200% 100%;animation:agp-opt-gshim 1.2s linear infinite}
 @keyframes agp-opt-gshim{to{background-position:-200% 0}}
-.agp-opt-gtxt{appearance:none;display:flex;align-items:center;gap:4px;width:100%;margin:0;padding:0;border:0;background:none;color:var(--o-fg);font:inherit;font-size:12px;text-align:left;white-space:nowrap;cursor:pointer}
+.agp-opt-gtxt{appearance:none;display:flex;align-items:center;gap:4px;width:100%;margin:0;padding:0;border:0;background:none;color:var(--o-fg);font:inherit;font-size:12.5px;font-weight:600;text-align:left;white-space:nowrap;cursor:pointer}
 .agp-opt-gtxt span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .agp-opt-gtxt i{flex:0 0 auto;font-style:normal;color:var(--o-fg3)}
 .agp-opt-gtxt:hover span{color:var(--o-accent);text-decoration:underline}
 .agp-opt-gtxt.agp-opt-nolink{cursor:default}
 .agp-opt-gtxt.agp-opt-nolink:hover span{color:inherit;text-decoration:none}
+.agp-opt-gcar{display:flex;flex-direction:column;gap:6px}
+/* 说明：最多三行，超出截断并显示省略号 */
+.agp-opt-gbody{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;line-height:1.5;overflow-wrap:anywhere}
+.agp-opt-gbody:empty{display:none}
+.agp-opt-gbody.agp-opt-lk{cursor:pointer}
+.agp-opt-gbody.agp-opt-lk:hover{color:var(--o-fg)}
 .agp-opt-garr{position:absolute;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:13px;background:rgba(0,0,0,.45);color:#fff;cursor:pointer;opacity:0;transition:opacity .15s}
 .agp-opt-gmedia:hover .agp-opt-garr,.agp-opt-garr:focus-visible{opacity:1}
 .agp-opt-garr.agp-opt-l{left:6px}.agp-opt-garr.agp-opt-r{right:6px}
@@ -1508,7 +1514,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   }
 
   /**
-   * 活动卡片。有 slides 时是图文轮播（上图 2:1、下一行字；圆点 / 箭头 / ←→ 切换；悬停或焦点在卡片内暂停；
+   * 活动卡片。有 slides 时是图文轮播（上方标题、中间图片 2:1、下方说明最多三行；圆点 / 箭头 / ←→ 切换；悬停或焦点在卡片内暂停；
    * 减少动态效果时不自动切换）；没有 slides 时是旧版文字卡片（标题 / 说明 / 领取按钮 / 邀请码）。
    * 链接都由宿主按序号打开，页面不接触地址。
    * @param {any} s @param {any} p
@@ -1530,7 +1536,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         title: T("giftRefresh"), "aria-label": T("giftRefresh"), "aria-busy": s.giftBusy ? "true" : "false", onclick: () => void refreshGift(s),
       }, svgIcon(ICON_REFRESH, 14)),
       h("button", { id: "agp-opt-gift-x", class: "agp-opt-ib agp-opt-ib-sm", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: () => toggleGift(s, false) }, svgIcon(ICON_CLOSE, 14)));
-    if (n) return giftCarousel(s, title, head, cnt, slides, pick);
+    if (n) return giftCarousel(s, title, head, cnt, slides, pick, p, fill);
     const body = fill(pick(p.body));
     return h("div", { class: "agp-opt-gcard", role: "dialog", "aria-label": title },
       head,
@@ -1547,11 +1553,12 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   }
 
   /**
-   * 图文轮播（布局 A：上图下字）。切换只改 DOM 属性，不重绘面板；自动切换的定时器挂在 s 上，重绘 / 收起 / 关闭时停掉。
+   * 图文轮播（布局 A：上方标题、中间图片、下方说明）。切换只改 DOM 属性，不重绘面板；自动切换的定时器挂在 s 上，重绘 / 收起 / 关闭时停掉。
+   * 标题取当前项的 text，说明取当前项的 body（缺省用顶层 body）；两者都先替换 {platform} / {package} 占位符。
    * @param {any} s @param {string} title @param {HTMLElement} head @param {HTMLElement | null} cnt
-   * @param {any[]} slides @param {(m: any) => string} pick
+   * @param {any[]} slides @param {(m: any) => string} pick @param {any} p 整个活动内容 @param {(t: string) => string} fill 占位符替换
    */
-  function giftCarousel(s, title, head, cnt, slides, pick) {
+  function giftCarousel(s, title, head, cnt, slides, pick, p, fill) {
     const n = slides.length;
     const open = (/** @type {number} */ i) => async () => {
       try { await api("/v1/optimizer/promo/open", { i }); } catch (e) { flash("err", errText(/** @type {any} */ (e).code)); renderSettings(); }
@@ -1565,9 +1572,17 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         hidden: i !== s.giftIdx, style: sl.url ? undefined : { cursor: "default" }, onclick: sl.url ? open(i) : undefined,
       }, box);
     });
-    const texts = slides.map((sl, i) => h(sl.url ? "button" : "div", {
-      class: `agp-opt-gtxt${sl.url ? "" : " agp-opt-nolink"}`, type: sl.url ? "button" : undefined, hidden: i !== s.giftIdx, onclick: sl.url ? open(i) : undefined,
-    }, h("span", { text: pick(sl.text) || title }), sl.url ? h("i", { "aria-hidden": "true", text: "›" }) : null));
+    // 标题（当前项的 text）放在图片上方；说明（当前项的 body，缺省用顶层 body）放在图片下方，最多三行由 CSS 截断；点击都打开该项链接
+    const texts = slides.map((sl, i) => {
+      const t = fill(pick(sl.text)) || title;
+      return h(sl.url ? "button" : "div", {
+        class: `agp-opt-gtxt${sl.url ? "" : " agp-opt-nolink"}`, type: sl.url ? "button" : undefined, hidden: i !== s.giftIdx, onclick: sl.url ? open(i) : undefined,
+      }, h("span", { text: t, title: t }), sl.url ? h("i", { "aria-hidden": "true", text: "›" }) : null);
+    });
+    const bodies = slides.map((sl, i) => {
+      const b = fill(pick(sl.body) || pick(p.body));
+      return h("p", { class: `agp-opt-gbody${sl.url ? " agp-opt-lk" : ""}`, text: b, title: b || undefined, hidden: i !== s.giftIdx, onclick: sl.url ? open(i) : undefined });
+    });
     const dots = n > 1 ? slides.map((_, i) => h("button", {
       class: "agp-opt-gdot", type: "button", "aria-label": T("giftSlide", { i: i + 1, n }), "aria-current": i === s.giftIdx ? "true" : "false",
       onclick: () => go(i, true),
@@ -1577,7 +1592,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       n > 1 ? h("button", { class: "agp-opt-garr agp-opt-r", type: "button", title: T("giftNext"), "aria-label": T("giftNext"), onclick: () => go(s.giftIdx + 1, true) }, svgIcon(ICON_RIGHT, 16)) : null);
     const card = h("div", { class: "agp-opt-gcard", role: "dialog", "aria-label": title },
       head,
-      h("section", { class: "agp-opt-gcar", role: "region", "aria-roledescription": "carousel", "aria-label": title }, media, ...texts),
+      h("section", { class: "agp-opt-gcar", role: "region", "aria-roledescription": "carousel", "aria-label": title }, ...texts, media, ...bodies),
       n > 1 ? h("div", { class: "agp-opt-gdots" }, ...dots) : null);
     /** @param {number} i @param {boolean} [byUser] 用户切换：重新计时 */
     function go(i, byUser) {
@@ -1585,6 +1600,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       s.giftIdx = k;
       imgs.forEach((el, j) => { el.hidden = j !== k; el.classList.toggle("agp-opt-gin", j === k); });
       texts.forEach((el, j) => { el.hidden = j !== k; });
+      bodies.forEach((el, j) => { el.hidden = j !== k; });
       dots.forEach((el, j) => el.setAttribute("aria-current", j === k ? "true" : "false"));
       if (cnt) cnt.textContent = `${k + 1} / ${n}`;
       loadGiftImage(s, k);

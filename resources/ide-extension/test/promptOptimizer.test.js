@@ -1535,6 +1535,12 @@ test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校
   assert.equal(p.interval, 15);
   assert.deepEqual(p.slides.map((s) => [s.image, s.text.zh, s.url]), [["banner-1.png", "一", "https://a.example/1"], ["", "二", ""], ["", "三", ""]]);
   assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: new Array(20).fill({ text: { zh: "x" } }) }).slides.length, 8);
+  // 每项可带说明 body（最多 200 字；不写则为空，页面回落到顶层 body）
+  const sb = Core.sanitizePromo({ v: 1, enabled: true, body: { zh: "顶层" }, slides: [{ text: { zh: "标题" }, body: { zh: "说".repeat(300), en: "e" } }, { text: { zh: "无说明" } }] });
+  assert.equal(sb.slides[0].body.zh.length, 200);
+  assert.equal(sb.slides[0].body.en, "e");
+  assert.deepEqual(sb.slides[1].body, {});
+  assert.equal(sb.body.zh, "顶层");
   // 相对路径按 gift.json 的目录解析；/ 开头按仓库根解析（图片放进仓库推送即生效）；仍不允许 .. 与 //
   const rawImg = Core.PROMO_RAW.replace("gift.json", "banner-1.png");
   assert.equal(Core.promoImageUrl("banner-1.png"), rawImg);

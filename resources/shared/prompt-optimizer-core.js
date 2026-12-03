@@ -697,9 +697,9 @@ const DEFAULT_PROMO = Object.freeze({
   url: "https://apexapi.roixw.com/register?utm_source=antigravity-proxy&utm_medium=antigravity-proxy",
   title: { zh: "{platform} 赞助福利", en: "{platform} sponsor perk", ru: "Бонус от спонсора {platform}" },
   body: {
-    zh: "antigravity-proxy 项目赞助专属福利：新用户注册即送月付套餐（仅限「{package}」分组，每周 10 美元额度，每月最高约 40 美元），默认 1 个月，后续免费续期，专用于语义优化：注册后在「自定义接口」填入 Apex 的接口地址与 API Key 即可使用。",
-    en: "An exclusive perk for antigravity-proxy users: new accounts get a monthly plan (the {package} group only, $10 of credit per week, up to about $40 a month), one month by default and renewed for free afterwards, for prompt optimization: sign up, then enter Apex's API URL and key under Custom API.",
-    ru: "Эксклюзив для пользователей antigravity-proxy: новым аккаунтам — месячный тариф (только группа {package}, лимит $10 в неделю, до ~$40 в месяц), по умолчанию на месяц, далее продление бесплатно; для оптимизации запросов. Зарегистрируйтесь и укажите адрес API и ключ Apex в разделе «Свой API».",
+    zh: "新用户注册即送月付套餐，到期免费续期，专用于语义优化；注册后在「自定义接口」填入地址和 Key 即可使用。",
+    en: "New users get a monthly plan, renewed free, for prompt optimization. Enter the API URL and key under Custom API.",
+    ru: "Новым пользователям — месячный тариф с бесплатным продлением для оптимизации запросов. Адрес API и ключ укажите в «Свой API».",
   },
   button: { zh: "注册领取", en: "Sign up", ru: "Зарегистрироваться" },
 });
@@ -720,16 +720,16 @@ function sanitizePromo(raw) {
   };
   const until = s(r.until, 40);
   const expired = until && Number.isFinite(Date.parse(until)) && Date.parse(until) < Date.now();
-  // 多个礼物（轮播）：每项 = 图片 + 一行介绍 + 链接；图片写 / 开头的仓库根路径、相对 gift.json 的路径或 https 地址（访问顺序见 promoSources）
-  /** @type {{ image: string, text: Record<string, string>, url: string }[]} */
+  // 多个礼物（轮播）：每项 = 图片 + 标题（text）+ 可选说明（body，缺省用顶层 body）+ 链接；图片写 / 开头的仓库根路径、相对 gift.json 的路径或 https 地址（访问顺序见 promoSources）
+  /** @type {{ image: string, text: Record<string, string>, body: Record<string, string>, url: string }[]} */
   const slides = [];
   if (Array.isArray(r.slides)) {
     for (const it of r.slides.slice(0, MAX_PROMO_SLIDES)) {
       if (!it || typeof it !== "object" || Array.isArray(it)) continue;
       const image = promoImageRef(s(it.image, 500));
-      const text = map(it.text, 60);
+      const text = map(it.text, 60), body = map(it.body, 200);
       if (!image && !Object.keys(text).length) continue;
-      slides.push({ image, text, url: httpsUrl(s(it.url, 500)) });
+      slides.push({ image, text, body, url: httpsUrl(s(it.url, 500)) });
     }
   }
   const iv = Number(r.interval);
