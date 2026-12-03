@@ -1538,9 +1538,9 @@ test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校
   // 相对路径按 gift.json 的目录解析；/ 开头按仓库根解析（图片放进仓库推送即生效）；仍不允许 .. 与 //
   const rawImg = Core.PROMO_RAW.replace("gift.json", "banner-1.png");
   assert.equal(Core.promoImageUrl("banner-1.png"), rawImg);
-  const rootImg = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/ad/apex-luna.jpg";
-  assert.equal(Core.promoImageUrl("/img/ad/apex-luna.jpg"), rootImg);
-  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: [{ image: "/img/ad/apex-luna.jpg", text: { zh: "x" } }] }).slides[0].image, "/img/ad/apex-luna.jpg");
+  const rootImg = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/sponsor/apex-luna.png";
+  assert.equal(Core.promoImageUrl("/img/sponsor/apex-luna.png"), rootImg);
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: [{ image: "/img/sponsor/apex-luna.png", text: { zh: "x" } }] }).slides[0].image, "/img/sponsor/apex-luna.png");
   for (const bad of ["/../x.png", "//evil.example/x.png", "/img/a.svg"]) assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: [{ image: bad, text: { zh: "x" } }] }).slides[0].image, "", bad);
   // 访问顺序：代理 → wget.la（不走代理）→ 直连（不走代理）；没有代理时跳过第一步；不是本仓库 raw 的地址不走镜像
   const px = { type: "socks5", host: "127.0.0.1", port: 7890 };
@@ -1654,13 +1654,13 @@ test("礼物访问顺序：跟随 DLL 代理时先经代理访问 raw，失败�
     seen.push([url, o.proxy ? "proxy" : "direct"]);
     if (o.proxy) throw new Error("代理不可用");
     if (url.startsWith("https://wget.la/")) return { status: 502, body: Buffer.alloc(0) };
-    if (url.endsWith("gift.json")) return { status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "apex", slides: [{ image: "/img/ad/apex-luna.jpg", text: { zh: "Apex" } }] })) };
+    if (url.endsWith("gift.json")) return { status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "apex", slides: [{ image: "/img/sponsor/apex-luna.png", text: { zh: "Apex" } }] })) };
     return { status: 200, body: PNG };
   } });
   assert.equal((await svc.promo()).id, "apex");
   const gift = Core.PROMO_RAW;
   assert.deepEqual(seen.splice(0), [[gift, "proxy"], [`https://wget.la/${gift}`, "direct"], [gift, "direct"]]);
   assert.ok((await svc.promoImage(0)).image.startsWith("data:image/png;base64,"));
-  const img = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/ad/apex-luna.jpg";
+  const img = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/sponsor/apex-luna.png";
   assert.deepEqual(seen, [[img, "proxy"], [`https://wget.la/${img}`, "direct"], [img, "direct"]]);
 });

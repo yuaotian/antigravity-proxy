@@ -42,52 +42,45 @@ Antigravity-Proxy is a proxy patch (DLL) that works once you put it in the Antig
 - Supports SOCKS5 / HTTP proxies (including username/password authentication);
 - Supports **Antigravity IDE**, **Antigravity** (desktop) and **Antigravity CLI** (`agy`);
 - Proxies Antigravity used via ACP in **JetBrains / Zed / VS Code** and other editors (`agy acp` and `agy_acp_server` from the ACP Registry);
-- Antigravity IDE comes with a companion extension: proxy status, visual settings, live logs, egress IP/Gemini checks, extension self-update, and automatic patch restore after IDE updates.
-
-### Conversation summary in the Agent chat
-
-See tokens, context, speed and quota right in the Agent chat. It needs the bundled `version.dll` (restart the IDE once after installing it); screenshots use the Chinese UI, the panels follow your language setting.
-
-<table>
-  <tr><td colspan="3"><b>Antigravity IDE</b></td></tr>
-  <tr>
-    <td align="center" width="25%"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE session overview" width="220"/><br/><sub>Session overview (click the title row)</sub></td>
-    <td align="center" width="20%"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE quota and usage" width="170"/><br/><sub>Quota &amp; usage (click beside the model)</sub></td>
-    <td valign="top">
-      <ul>
-        <li><b>Title row</b>: input · output · context usage; click for the <i>Session overview</i> — token mix (ring chart), per-turn usage, context window, cache hit, time to first token and a cost estimate;</li>
-        <li><b>Beside the model picker</b>: 5-hour / weekly quota, output speed, tokens today; click for <i>Quota &amp; usage</i> — quota per model group with reset times, usage for today / this session / the last 3, 7 and 30 days, and the share by model;</li>
-        <li><b>Customizable</b>: four styles (text / pills / icons / meters), 万 / 亿 or K / M units, tick and reorder fields;</li>
-        <li><b>Cost estimate</b>: built-in prices, synced from models.dev once a day; your own prices win.</li>
-      </ul>
-    </td>
-  </tr>
-  <tr><td colspan="3"><b>Desktop client (Antigravity.exe)</b></td></tr>
-  <tr>
-    <td align="center" width="25%"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="Desktop client session overview" width="190"/><br/><sub>Session overview</sub></td>
-    <td align="center" width="20%"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="Desktop client quota and usage" width="190"/><br/><sub>Quota &amp; usage</sub></td>
-    <td valign="top">
-      <ul>
-        <li><b>Same summary</b> in the desktop client (the desktop monitor plugin must be connected); <i>Session overview</i> and <i>Quota &amp; usage</i> can each sit in the title bar, beside the model, in the input box or docked on the right;</li>
-        <li><b>Floating panels and sidebar</b>: floating panels, and the right sidebar opens automatically when the AI starts working; the side card shows run progress and subagents with their own tokens and cost;</li>
-        <li><b>Token breakdown</b>: a ring chart of system prompt, skills, tool definitions, tool calls and more, plus compaction count, skill reads and the subagent share;</li>
-        <li><b>MCP call details</b>: click a call to see its parameters and return value; on by default, can be turned off in settings.</li>
-      </ul>
-    </td>
-  </tr>
-</table>
-
-See [Antigravity IDE Extension](#antigravity-ide-extension) and [Preview](#preview) for settings and more.
+- Antigravity IDE comes with a companion extension: proxy status, visual settings, live logs, egress IP/Gemini checks, [conversation summary in the Agent chat](#conversation-summary-in-the-agent-chat), extension self-update, and automatic patch restore after IDE updates.
 
 ## Sponsor
 
 > 📣 **Ad space available**: this README takes paid placements for proxy IP / cloud / dev-tool products — image + link + short copy, booked by the month. Contact WeChat **`JavaRookie666`** (preferred, fastest reply) or Telegram [@yuaotian](https://t.me/yuaotian).
 
+<!-- Apex sponsorship: ongoing, no end date (source only, not rendered) -->
+
+<table>
+  <tr>
+    <td align="center" colspan="2">
+      <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy">
+        <img src="img/sponsor/apex-luna.png" alt="Apex API relay — GPT groups from a 0.056x rate, $10 monthly plan for new users" width="100%"/>
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <b>Apex API relay</b> (sponsor of this project; the prompt-optimizer perk is on them)<br/>
+      The full GPT lineup with rates from <b>0.056x</b>: Lite Deal 0.056x (bulk / testing), Value Deal 0.11x, Standard Balanced 0.25x (everyday pick), Fast &amp; Stable 0.35x, Flagship Full-Power 0.45x (no downgrade); Claude groups start at 0.086x.<br/>
+      New users get a <b>$10 monthly plan</b> on sign-up (GPT-AGY perk Luna group only, $10 of credit every week, about $40 a month at most): one month by default, renewed for free afterwards, meant for this project's prompt optimization.
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">💡 <b>GPT groups from 0.056x</b> (rock-bottom rate)</td>
+    <td align="center" width="50%">🎁 <b>$10 monthly plan for new users</b> ($10 every week)</td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy"><b>👉 Sign up and claim the new-user perk</b></a>
+    </td>
+  </tr>
+</table>
+
 <table>
   <tr>
     <td align="center" colspan="2">
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy">
-        <img src="img/ad/ipwo.jpg" alt="IPWO residential proxies — 195+ regions, 90M+ active residential IPs" width="100%"/>
+        <img src="img/sponsor/ipwo.jpg" alt="IPWO residential proxies — 195+ regions, 90M+ active residential IPs" width="100%"/>
       </a>
     </td>
   </tr>
@@ -114,7 +107,7 @@ See [Antigravity IDE Extension](#antigravity-ide-extension) and [Preview](#previ
   <tr>
     <td align="center" colspan="2">
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy">
-        <img src="img/ad/deepsider-api.jpg" alt="deepsiderapi model API — one API for GPT, Claude, Gemini and DeepSeek" width="100%"/>
+        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi model API — one API for GPT, Claude, Gemini and DeepSeek" width="100%"/>
       </a>
     </td>
   </tr>
@@ -230,6 +223,50 @@ Restart the app after deployment.
 
 ## Antigravity IDE Extension
 
+### Conversation summary in the Agent chat
+
+See tokens, context, speed and quota right in the Agent chat, without switching to another panel. It needs the bundled `version.dll` (restart the IDE once after installing it); screenshots use the Chinese UI, the panels follow your language setting.
+
+<table>
+  <tr>
+    <th align="center">Session overview (click the title row)</th>
+    <th align="center">Quota &amp; usage (click beside the model)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE session overview" width="240"/></td>
+    <td align="center"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE quota and usage" width="190"/></td>
+  </tr>
+</table>
+
+| Where | What you see |
+|:--|:--|
+| **Title row** | Input · output · context usage; click for the *Session overview*: token mix (ring chart), per-turn usage, context window, cache hit, time to first token and a cost estimate |
+| **Beside the model picker** | 5-hour / weekly quota, output speed, tokens today; click for *Quota & usage*: quota per model group with reset times, usage for today / this session / the last 3, 7 and 30 days, and the share by model |
+| **Customizable** | Four styles (text / pills / icons / meters), 万 / 亿 or K / M units, tick and reorder fields |
+| **Cost estimate** | Built-in prices, synced from models.dev once a day; your own prices win |
+
+#### Desktop client (Antigravity.exe)
+
+<table>
+  <tr>
+    <th align="center">Session overview</th>
+    <th align="center">Quota &amp; usage</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="Desktop client session overview" width="200"/></td>
+    <td align="center"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="Desktop client quota and usage" width="200"/></td>
+  </tr>
+</table>
+
+| Capability | Details |
+|:--|:--|
+| **Same summary** | Also in the desktop client (the desktop monitor plugin must be connected); *Session overview* and *Quota & usage* can each sit in the title bar, beside the model, in the input box or docked on the right |
+| **Floating panels and sidebar** | Floating panels, and the right sidebar opens automatically when the AI starts working; the side card shows run progress and subagents with their own tokens and cost |
+| **Token breakdown** | A ring chart of system prompt, skills, tool definitions, tool calls and more, plus compaction count, skill reads and the subagent share |
+| **MCP call details** | Click a call to see its parameters and return value; on by default, can be turned off in settings |
+
+### Features
+
 - **Status bar**: one single item at the bottom; click it to open the settings panel. Egress IP/ISP, the Gemini result and extension updates live in the same hover card;
 - **Sidebar**: patch/config/proxy/reachability, egress IP, three-layer Gemini result, live logs and quick actions; the update entry is a compact icon in the header (no extra card), and the globe icon switches 中文 / EN / RU instantly;
 - **Log window**: built-in bottom panel with level filters, keyword search, pause/copy and open file/folder; the sidebar log area is taller (about 8 more rows);
@@ -238,7 +275,7 @@ Restart the app after deployment.
 - **Gemini check**: three layers (network / Gemini API region / Antigravity session), configurable interval, mirrored in the sidebar;
 - **Patch guard**: if an IDE update deletes the patch, it is restored on the next start (you will be asked to restart);
 - **Self-update**: local proxy → GitHub mirror → direct, SHA256 verified before install;
-- **Conversation summary in the Agent chat**: with the bundled `version.dll`, the chat title row and the spot beside the model picker show input / output / context usage, 5-hour and weekly quota, output speed and tokens today; click either one to open the "Session overview" or "Quota & usage" panel. Four styles (A text / B pills / C icons / D meters); fields can be ticked and reordered;
+- **Conversation summary in the Agent chat**: see [above](#conversation-summary-in-the-agent-chat);
 - **Session monitor**: the "Open Session Monitor" command shows token usage, cost estimates, prices and summary settings (read-only);
 - **Model prices**: priority is your own prices > official Google / Anthropic prices synced from models.dev once a day > built-in defaults; a failed sync falls back silently and can be turned off with `antigravityProxy.summary.priceSync`;
 - **MCP call details** (desktop client, on by default, can be turned off in settings): click an MCP call under "Session activity" to see its parameters and return value; step content is read on demand from the session database, never cached or written to disk, secret-looking fields are masked and long values are truncated;
@@ -303,7 +340,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 ### Preview
 
-Screenshots and feature notes for the conversation summary are in the [Introduction](#introduction) above.
+Screenshots and feature notes for the conversation summary are in [Conversation summary in the Agent chat](#conversation-summary-in-the-agent-chat) above.
 
 **Live log window**
 

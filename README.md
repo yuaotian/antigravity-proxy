@@ -42,46 +42,39 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 - 支持 SOCKS5 / HTTP 代理（含账号密码认证）；
 - 支持 **Antigravity IDE**、**Antigravity**（桌面版）与 **Antigravity CLI**（`agy`）；
 - 支持在 **JetBrains / Zed / VS Code** 等编辑器里经 ACP 使用 Antigravity（`agy acp` 与 ACP Registry 的 `agy_acp_server`）时走代理；
-- Antigravity IDE 附带配套插件：状态栏代理状态、可视化设置、实时日志、出口 IP/Gemini 检测、插件自更新，IDE 更新后自动恢复补丁。
-
-### 聊天框会话摘要
-
-在 Agent 聊天框里直接看到 Token、上下文、速度和额度。需要配套的 `version.dll`，安装后重启一次 IDE；截图为中文界面，面板文案随语言设置切换。
-
-<table>
-  <tr><td colspan="3"><b>Antigravity IDE</b></td></tr>
-  <tr>
-    <td align="center" width="25%"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE 会话概览" width="220"/><br/><sub>会话概览（点标题行）</sub></td>
-    <td align="center" width="20%"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE 额度与用量" width="170"/><br/><sub>额度与用量（点模型旁）</sub></td>
-    <td valign="top">
-      <ul>
-        <li><b>标题行</b>：输入 · 输出 · 上下文占用；点开是「会话概览」，含 Token 构成（环形图）、逐轮用量、上下文窗口、缓存命中、首字时长和折算费用；</li>
-        <li><b>模型选择旁</b>：5 小时 / 每周额度、吐字速度、今日 Token；点开是「额度与用量」，含各模型分组额度与重置时间、今日 / 本会话 / 近 3、7、30 天用量和模型占比；</li>
-        <li><b>可自定义</b>：4 种风格（文字 / 胶囊 / 图标 / 进度条）、万 / 亿或 K / M 单位、字段勾选与排序；</li>
-        <li><b>折算费用</b>：内置价目，每天从 models.dev 同步一次，可手填覆盖。</li>
-      </ul>
-    </td>
-  </tr>
-  <tr><td colspan="3"><b>桌面客户端（Antigravity.exe）</b></td></tr>
-  <tr>
-    <td align="center" width="25%"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="桌面客户端会话概览" width="190"/><br/><sub>会话概览</sub></td>
-    <td align="center" width="20%"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="桌面客户端额度与用量" width="190"/><br/><sub>额度与用量</sub></td>
-    <td valign="top">
-      <ul>
-        <li><b>同一套摘要</b>：也能显示在桌面客户端里（需要桌面监控插件已连接）；「会话概览」与「额度与用量」可各自放在标题栏、模型旁、输入框或右侧固定；</li>
-        <li><b>悬浮与侧栏</b>：支持悬浮面板，AI 开始调用时自动展开右侧栏；侧卡显示运行进度和子智能体，含各自的 Token 与费用；</li>
-        <li><b>Token 统计</b>：环形图拆分系统提示词、技能、工具定义、工具调用等占用，并统计压缩次数、技能读取次数和子智能体占比；</li>
-        <li><b>MCP 调用详情</b>：点开可看参数与返回值，默认开启，可在设置里关闭。</li>
-      </ul>
-    </td>
-  </tr>
-</table>
-
-详细设置与更多说明见 [Antigravity IDE 插件](#antigravity-ide-插件) 与 [界面预览](#界面预览)。
+- Antigravity IDE 附带配套插件：状态栏代理状态、可视化设置、实时日志、出口 IP/Gemini 检测、[聊天框会话摘要](#聊天框会话摘要)、插件自更新，IDE 更新后自动恢复补丁。
 
 ## 赞助商
 
 > 📣 **广告位招租**：本 README 长期开放广告位，面向代理 IP / 云服务 / 开发工具等同类产品，支持「图片 + 跳转链接 + 短文案」，按月投放。合作请联系微信 **`JavaRookie666`**（优先，回复最快），或 Telegram [@yuaotian](https://t.me/yuaotian)。
+
+<!-- Apex 赞助：长期投放，无到期日（仅源码可见，不渲染） -->
+
+<table>
+  <tr>
+    <td align="center" colspan="2">
+      <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy">
+        <img src="img/sponsor/apex-luna.png" alt="Apex 中转平台 — GPT 分组低至 0.056 倍率，新用户送 10 刀月付套餐" width="100%"/>
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <b>Apex 中转平台</b>（本项目赞助商，「语义优化」的专属福利由它赞助）<br/>
+      GPT 全系列分组，倍率低至 <b>0.056x</b>：轻量特价 0.056x（跑量 / 测试）、超值特惠 0.11x、标准均衡 0.25x（日常推荐）、极速稳连 0.35x、旗舰满血 0.45x（不降智）；另有 Claude 分组，0.086x 起。<br/>
+      新用户注册即送 <b>10 刀月付套餐</b>（仅限 GPT-AGY 专属福利 Luna 分组，每周 10 刀额度，理论每月约 40 刀），默认 1 个月，后续免费续期，专门用于本项目的语义优化。
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">💡 <b>GPT 分组低至 0.056x</b>（抄底价）</td>
+    <td align="center" width="50%">🎁 <b>新用户送 10 刀月付套餐</b>（每周 10 刀）</td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <a href="https://apexapi.roixw.com/register?utm_source=antigravity-proxy&amp;utm_medium=antigravity-proxy"><b>👉 注册领取新用户福利</b></a>
+    </td>
+  </tr>
+</table>
 
 <!-- ipwo 广告投放期：2026-11-09 ~ 2026-12-09（仅源码可见，不渲染） -->
 
@@ -89,7 +82,7 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
   <tr>
     <td align="center" colspan="2">
       <a href="https://www.ipwo.net/?ref=githubantigravityproxy">
-        <img src="img/ad/ipwo.jpg" alt="IPWO 住宅代理 — 195+ 地区，9000 万+ 活跃住宅 IP" width="100%"/>
+        <img src="img/sponsor/ipwo.jpg" alt="IPWO 住宅代理 — 195+ 地区，9000 万+ 活跃住宅 IP" width="100%"/>
       </a>
     </td>
   </tr>
@@ -116,7 +109,7 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
   <tr>
     <td align="center" colspan="2">
       <a href="https://www.deepsiderapi.com/?utm_source=antigravity-proxy">
-        <img src="img/ad/deepsider-api.jpg" alt="deepsiderapi 模型 API — 一站式接入 GPT、Claude、Gemini、DeepSeek" width="100%"/>
+        <img src="img/sponsor/deepsider-api.jpg" alt="deepsiderapi 模型 API — 一站式接入 GPT、Claude、Gemini、DeepSeek" width="100%"/>
       </a>
     </td>
   </tr>
@@ -232,6 +225,50 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 
 ## Antigravity IDE 插件
 
+### 聊天框会话摘要
+
+在 Agent 聊天框里直接看到 Token、上下文、速度和额度，不用切到别的面板。需要配套的 `version.dll`，安装后重启一次 IDE；截图为中文界面，面板文案随语言设置切换。
+
+<table>
+  <tr>
+    <th align="center">会话概览（点标题行）</th>
+    <th align="center">额度与用量（点模型旁）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="images/ide-extension/ide_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="IDE 会话概览" width="240"/></td>
+    <td align="center"><img src="images/ide-extension/ide_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="IDE 额度与用量" width="190"/></td>
+  </tr>
+</table>
+
+| 位置 | 能看到什么 |
+|:--|:--|
+| **标题行** | 输入 · 输出 · 上下文占用；点开是「会话概览」：Token 构成（环形图）、逐轮用量、上下文窗口、缓存命中、首字时长和折算费用 |
+| **模型选择旁** | 5 小时 / 每周额度、吐字速度、今日 Token；点开是「额度与用量」：各模型分组额度与重置时间、今日 / 本会话 / 近 3、7、30 天用量和模型占比 |
+| **可自定义** | 4 种风格（文字 / 胶囊 / 图标 / 进度条）、万 / 亿或 K / M 单位、字段勾选与排序 |
+| **折算费用** | 内置价目，每天从 models.dev 同步一次，可手填覆盖 |
+
+#### 桌面客户端（Antigravity.exe）
+
+<table>
+  <tr>
+    <th align="center">会话概览</th>
+    <th align="center">额度与用量</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="images/cli-extension/cli_%E4%BC%9A%E8%AF%9D%E6%A6%82%E8%A7%88.png" alt="桌面客户端会话概览" width="200"/></td>
+    <td align="center"><img src="images/cli-extension/cli_%E9%A2%9D%E5%BA%A6%E4%B8%8E%E7%94%A8%E9%87%8F.png" alt="桌面客户端额度与用量" width="200"/></td>
+  </tr>
+</table>
+
+| 能力 | 说明 |
+|:--|:--|
+| **同一套摘要** | 也能显示在桌面客户端里（需要桌面监控插件已连接）；「会话概览」与「额度与用量」可各自放在标题栏、模型旁、输入框或右侧固定 |
+| **悬浮与侧栏** | 支持悬浮面板，AI 开始调用时自动展开右侧栏；侧卡显示运行进度和子智能体，含各自的 Token 与费用 |
+| **Token 统计** | 环形图拆分系统提示词、技能、工具定义、工具调用等占用，并统计压缩次数、技能读取次数和子智能体占比 |
+| **MCP 调用详情** | 点开可看参数与返回值，默认开启，可在设置里关闭 |
+
+### 功能一览
+
 - **状态栏**：底部只占一个条目，显示代理状态，点击打开设置面板；出口 IP·运营商、Gemini 结论、插件更新都收在同一个悬浮卡片里；
 - **左侧栏**：补丁/配置/代理/连通状态、出口 IP、Gemini 三层结论、实时日志与快捷操作；插件更新入口收在顶部图标里，不再占一张卡片；顶部地球图标可直接切换 中 / EN / RU；
 - **日志窗口**：底部面板内置，支持级别筛选、关键字搜索、暂停/复制、打开文件/目录；侧栏日志区同步加高，约多显示 8 行；
@@ -240,7 +277,7 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 - **Gemini 检测**：网络 / Gemini API 区域 / Antigravity 会话三层判定，可自定义定时并联动左侧栏；
 - **补丁守护**：IDE 更新删掉补丁后，下次启动自动恢复（会提示重启）；
 - **自更新**：本地代理 → GitHub 镜像 → 直连检查新版本，下载后校验 SHA256 再安装；
-- **Agent 聊天框会话摘要**：配套 `version.dll` 后，在聊天标题行与模型选择旁显示 输入 / 输出 / 上下文占用、5 小时与每周额度、吐字速度、今日 Token；点开是「会话概览」与「额度与用量」两个面板，支持 A 文字 / B 胶囊 / C 图标 / D 进度条四种风格，字段可勾选、排序；
+- **Agent 聊天框会话摘要**：详见上方 [聊天框会话摘要](#聊天框会话摘要)；
 - **会话监控**：命令「打开会话监控面板」查看会话的 Token 用量、折算费用、价目与摘要设置（只读）；
 - **模型价目**：优先级为 你手填的价目 > 每天从 models.dev 同步一次的 Google / Anthropic 官方价目 > 内置默认价目；同步失败静默回退，可用 `antigravityProxy.summary.priceSync` 关闭；
 - **MCP 调用详情**（桌面客户端，默认开启，可在设置里关闭）：在「当前会话活动」里点开某次 MCP 调用，查看参数与返回值；按需读取会话库的步骤内容，不缓存、不落盘，疑似凭据的字段会被遮蔽，过长内容会被截断；
@@ -305,7 +342,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 ### 界面预览
 
-聊天框会话摘要的截图与功能说明见上方 [简介](#简介)。
+聊天框会话摘要的截图与功能说明见上方 [聊天框会话摘要](#聊天框会话摘要)。
 
 **代理日志窗口**
 
