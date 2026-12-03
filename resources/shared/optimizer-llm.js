@@ -7,7 +7,8 @@
  * 两种模型来源：
  * - 内置（builtin）：调用本机 Antigravity 语言服务器的未公开 RPC（2026-12-02 实测，见 docs/prompt-optimizer.md）：
  *     GetCascadeModelConfigData  列出模型与思考等级（groupedModels：分组 → supportedThinkingLevels；modelId = 分组-等级）
- *     GetModelResponse           一次性生成 {prompt, model} → {response}；不流式、不产生会话记录、与聊天共用额度
+ *     GetModelResponse           一次性生成 {prompt, model} → {response, usage?}；不流式、不产生会话记录、与聊天共用额度
+ *                                （较新版本附带 usage 真实用量，旧版本没有时按字数估算）
  *     GetConversationMetadata    按会话 ID 取工作区绝对路径（供项目层使用）
  *   端口与令牌取自 ~/.gemini/antigravity/daemon/hub_<端口>.json（只在宿主进程内使用，绝不下发页面）。
  *   为兼容旧版语言服务器只发 prompt + model 两个字段，系统提示词拼进 prompt。
@@ -21,6 +22,7 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
+const { StringDecoder } = require("string_decoder");
 
 /** 自定义接口支持的三种具体协议（auto 由试探决定） */
 const PROTOCOLS = Object.freeze(["chat", "anthropic", "responses"]);
@@ -259,7 +261,21 @@ function makeUsage(/** @type {any} */ total, /** @type {any} */ cache, /** @type
 }
 
 /**
- * 按字数估算 Token（内置模型接口不返回用量；自定义接口没给 usage 时兜底）：中日韩字符约 1 字 1 token，其余约 4 字符 1 token。
+ * 内置模型的真实用量：较新的语言服务器在 GetModelResponse 里附带 usage（数字是字符串、0 值省略；2026-12 实测有
+ * inputTokens / outputTokens / responseOutputTokens）。口径同会话摘要：inputTokens 不含缓存命中；outputTokens 含思考，
+ * 与 responseOutputTokens（正文）之差记为思考。没有用量（旧版语言服务器）时返回 null，由调用方按字数估算。
+ * @param {any} u @returns {Usage | null}
+ */
+function lsUsage(u) {
+  if (!u || typeof u !== "object") return null;
+  const out = tokNum(u.outputTokens);
+  const resp = tokNum(u.responseOutputTokens);
+  const cache = tokNum(u.cacheReadTokens);
+  return makeUsage(tokNum(u.inputTokens) + cache, cache, out, resp && out > resp ? out - resp : 0);
+}
+
+/**
+ * 按字数估算 Token（旧版语言服务器不返回内置模型用量；自定义接口没给 usage 时兜底）：中日韩字符约 1 字 1 token，其余约 4 字符 1 token。
  * @param {string} text
  */
 function estimateTokens(text) {
@@ -269,7 +285,43 @@ function estimateTokens(text) {
   return Math.ceil(cjk + (s.length - cjk) / 4);
 }
 
-/** @typedef {{ model: string, system: string, prompt: string, maxTokens?: number }} GenPayload */
+/**
+ * 一次生成的请求内容。messages 为多轮会话（第 8 条：深层优化的各次调用接在同一条消息链上），没有时按单条 prompt 处理；
+ * stream 为流式（第 6 条：实时统计思考 / 生成字数）；reasoning 为按 models.dev 能力规划出的思考参数（第 2 条）。
+ * @typedef {{ role: "user" | "assistant", content: string }} ChatMessage
+ * @typedef {{ type: "toggle", on: boolean } | { type: "effort", value: string } | { type: "budget", value: number }} ReasoningPlan
+ * @typedef {{ model: string, system: string, prompt?: string, messages?: ChatMessage[], maxTokens?: number, stream?: boolean, reasoning?: ReasoningPlan | null }} GenPayload
+ */
+
+/** 请求里的消息列表：多轮优先，否则单条 prompt @param {GenPayload} p @returns {ChatMessage[]} */
+function payloadMessages(p) {
+  if (Array.isArray(p.messages) && p.messages.length) {
+    return p.messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content ?? "") }));
+  }
+  return [{ role: "user", content: String(p.prompt ?? "") }];
+}
+
+/** Anthropic 开启预算型思考时，max_tokens 必须大于思考预算 */
+const ANTHROPIC_BASE_MAX_TOKENS = 8192;
+
+/**
+ * 思考参数 → 各协议的请求字段（与 promptfmt codec 的实测映射一致；只发送目录声明支持的形式，严格接口遇到不认识的参数会 400）：
+ * - chat：开关型 thinking.type、档位型 reasoning_effort；
+ * - anthropic：只发预算型 thinking.budget_tokens（开关 / 档位不发，交给模型默认）；
+ * - responses：档位型 reasoning.effort。
+ * @param {string} protocol @param {ReasoningPlan | null | undefined} r
+ */
+function reasoningBody(protocol, r) {
+  if (!r) return {};
+  if (protocol === "chat") {
+    if (r.type === "toggle") return { thinking: { type: r.on ? "enabled" : "disabled" } };
+    if (r.type === "effort") return { reasoning_effort: r.value };
+  }
+  if (protocol === "anthropic" && r.type === "budget") return { thinking: { type: "enabled", budget_tokens: r.value } };
+  if (protocol === "responses" && r.type === "effort") return { reasoning: { effort: r.value } };
+  return {};
+}
+
 const ADAPTERS = {
   chat: {
     path: "/chat/completions",
@@ -278,9 +330,12 @@ const ADAPTERS = {
     /** @param {GenPayload} p */
     body: (p) => ({
       model: p.model,
-      messages: [...(p.system ? [{ role: "system", content: p.system }] : []), { role: "user", content: p.prompt }],
-      stream: false,
+      messages: [...(p.system ? [{ role: "system", content: p.system }] : []), ...payloadMessages(p)],
+      stream: Boolean(p.stream),
+      // 流式时要求最后一块带用量
+      ...(p.stream ? { stream_options: { include_usage: true } } : {}),
       ...(p.maxTokens ? { max_tokens: p.maxTokens } : {}),
+      ...reasoningBody("chat", p.reasoning),
     }),
     /** @param {any} j */
     parse: (j) => {
@@ -300,7 +355,18 @@ const ADAPTERS = {
     /** @param {string} key */
     headers: (key) => ({ ...(key ? { "x-api-key": key } : {}), "anthropic-version": "2023-06-01" }),
     /** @param {GenPayload} p */
-    body: (p) => ({ model: p.model, max_tokens: p.maxTokens || 8192, ...(p.system ? { system: p.system } : {}), messages: [{ role: "user", content: p.prompt }] }),
+    body: (p) => {
+      const think = reasoningBody("anthropic", p.reasoning);
+      const budget = p.reasoning && p.reasoning.type === "budget" ? p.reasoning.value : 0;
+      return {
+        model: p.model,
+        max_tokens: (p.maxTokens || ANTHROPIC_BASE_MAX_TOKENS) + budget,
+        ...(p.system ? { system: p.system } : {}),
+        messages: payloadMessages(p),
+        ...(p.stream ? { stream: true } : {}),
+        ...think,
+      };
+    },
     /** @param {any} j */
     parse: (j) => {
       const blocks = j && Array.isArray(j.content) ? j.content : [];
@@ -321,7 +387,18 @@ const ADAPTERS = {
     /** @param {string} key */
     headers: (key) => (key ? { authorization: `Bearer ${key}` } : {}),
     /** @param {GenPayload} p */
-    body: (p) => ({ model: p.model, input: p.prompt, ...(p.system ? { instructions: p.system } : {}), ...(p.maxTokens ? { max_output_tokens: p.maxTokens } : {}) }),
+    body: (p) => {
+      const msgs = payloadMessages(p);
+      return {
+        model: p.model,
+        // 单条消息保持字符串写法（与旧版一致）；多轮会话用消息数组
+        input: msgs.length === 1 ? msgs[0].content : msgs,
+        ...(p.system ? { instructions: p.system } : {}),
+        ...(p.maxTokens ? { max_output_tokens: p.maxTokens } : {}),
+        ...(p.stream ? { stream: true } : {}),
+        ...reasoningBody("responses", p.reasoning),
+      };
+    },
     /** @param {any} j */
     parse: (j) => {
       const out = j && Array.isArray(j.output) ? j.output : [];
@@ -353,7 +430,87 @@ function errorMessage(j, raw) {
 /** HTTP 状态码 → 稳定错误码 @param {number} status @param {any} j @param {string} raw */
 function httpError(status, j, raw) {
   const code = status === 401 || status === 403 ? "auth" : status === 404 ? "notFound" : status === 429 ? "rateLimited" : status >= 400 ? "http" : "badResponse";
-  return optError(code, `HTTP ${status} ${errorMessage(j, raw)}`.trim());
+  // 带上状态码：400 / 422 时调用方会去掉流式与思考参数重试一次
+  return Object.assign(optError(code, `HTTP ${status} ${errorMessage(j, raw)}`.trim()), { status });
+}
+
+/**
+ * SSE 增量解析（第 6 条：流式统计思考 / 生成字数；与 promptfmt codec 实测的三种格式一致）：
+ * - chat：choices[0].delta.content / reasoning_content | reasoning，最后一块带 usage（stream_options.include_usage）；
+ * - anthropic：content_block_delta 的 text_delta / thinking_delta，用量在 message_start 与 message_delta；
+ * - responses：response.output_text.delta、response.reasoning(_summary)_text.delta，用量在 response.completed。
+ * @param {string} protocol
+ * @param {(s: { text: string, think: string }) => void} [onDelta] 每收到正文或思考增量回调一次（累计值）
+ */
+function createSseReader(protocol, onDelta) {
+  const dec = new StringDecoder("utf8");
+  let buf = "";
+  let fed = false;
+  const out = { text: "", think: "", thinking: false, /** @type {Usage | null} */ usage: null };
+  /** @type {any} */ let aStart = null;
+  /** @type {any} */ let aOut = null;
+  /** @param {string} data */
+  const handle = (data) => {
+    if (!data || data === "[DONE]") return;
+    /** @type {any} */ let j;
+    try { j = JSON.parse(data); } catch { return; }
+    if (!j || typeof j !== "object") return;
+    let dt = "";
+    let dk = "";
+    if (protocol === "chat") {
+      const d = (Array.isArray(j.choices) && j.choices[0] && j.choices[0].delta) || {};
+      dt = contentText(d.content);
+      dk = typeof d.reasoning_content === "string" ? d.reasoning_content : typeof d.reasoning === "string" ? d.reasoning : "";
+      if (j.usage) out.usage = ADAPTERS.chat.usage(j);
+      if (j.usage && Number(j.usage.completion_tokens_details && j.usage.completion_tokens_details.reasoning_tokens) > 0) out.thinking = true;
+    } else if (protocol === "anthropic") {
+      if (j.type === "message_start" && j.message && j.message.usage) aStart = j.message.usage;
+      if (j.type === "message_delta" && j.usage) aOut = j.usage;
+      if (j.type === "content_block_start" && j.content_block && /thinking/.test(String(j.content_block.type))) out.thinking = true;
+      if (j.type === "content_block_delta" && j.delta) {
+        if (j.delta.type === "text_delta") dt = String(j.delta.text || "");
+        else if (j.delta.type === "thinking_delta") dk = String(j.delta.thinking || "");
+      }
+    } else {
+      if (j.type === "response.output_text.delta") dt = String(j.delta || "");
+      else if (/^response\.reasoning(_summary)?_text\.delta$/.test(String(j.type))) dk = String(j.delta || "");
+      else if (j.type === "response.completed" && j.response) {
+        out.usage = ADAPTERS.responses.usage(j.response);
+        if (Array.isArray(j.response.output) && j.response.output.some((/** @type {any} */ o) => o && o.type === "reasoning")) out.thinking = true;
+      }
+    }
+    if (dt) out.text += dt;
+    if (dk) { out.think += dk; out.thinking = true; }
+    if ((dt || dk) && onDelta) { try { onDelta({ text: out.text, think: out.think }); } catch { /* 进度回调失败不影响生成 */ } }
+  };
+  /** @param {string} s */
+  const feed = (s) => {
+    buf += s;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).replace(/\r$/, "");
+      buf = buf.slice(i + 1);
+      if (line.startsWith("data:")) handle(line.slice(5).trim());
+    }
+  };
+  return {
+    /** @param {Buffer} chunk */
+    push(chunk) { fed = true; feed(dec.write(chunk)); },
+    /** 结束：没收到增量（被压缩或宿主不支持 onChunk）时整体解析一遍 @param {string} raw */
+    finish(raw) {
+      if (!fed) feed(raw);
+      else feed(dec.end());
+      feed("\n");
+      if (protocol === "anthropic" && (aStart || aOut)) out.usage = ADAPTERS.anthropic.usage({ usage: { ...(aStart || {}), output_tokens: (aOut && aOut.output_tokens) || (aStart && aStart.output_tokens) || 0 } });
+      return out;
+    },
+  };
+}
+
+/** 响应是否为 SSE（服务端可能忽略 stream 参数直接回 JSON） @param {any} res @param {string} raw */
+function isSseResponse(res, raw) {
+  const ct = String((res && res.headers && res.headers["content-type"]) || "").toLowerCase();
+  return ct.includes("event-stream") || /^\s*(event|data):/.test(raw.slice(0, 200));
 }
 
 /** 回环地址不走代理（本机 Ollama / LM Studio 等） @param {string} url */
@@ -371,33 +528,61 @@ function isLoopbackUrl(url) {
 
 /**
  * 按指定协议与根地址发一次生成请求。
+ * 传入 onDelta 时走流式（SSE）并逐块回调累计的正文 / 思考；带了流式或思考参数而接口以 400 / 422 拒绝时，
+ * 去掉这些附加参数重试一次（中转不支持流式或思考参数时不卡流程）。
  * @param {{ protocol: string, root: string }} target
  * @param {CustomConfig} cfg
  * @param {GenPayload} payload
  * @param {CustomDeps} deps
- * @param {{ timeoutMs: number, signal?: AbortSignal }} opts
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void }} opts
  */
 async function customGenerate(target, cfg, payload, deps, opts) {
   const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
   if (!a) throw optError("badProtocol", target.protocol);
+  const stream = typeof opts.onDelta === "function";
+  try {
+    return await customOnce(target, cfg, { ...payload, stream }, deps, opts);
+  } catch (e) {
+    const status = /** @type {any} */ (e).status;
+    if (!(stream || payload.reasoning) || !(status === 400 || status === 422)) throw e;
+    return customOnce(target, cfg, { ...payload, stream: false, reasoning: null }, deps, { ...opts, onDelta: undefined });
+  }
+}
+
+/**
+ * 发一次请求并解析（流式 / 非流式）。
+ * @param {{ protocol: string, root: string }} target @param {CustomConfig} cfg @param {GenPayload} payload @param {CustomDeps} deps
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void }} opts
+ */
+async function customOnce(target, cfg, payload, deps, opts) {
+  const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
   const url = target.root + a.path;
+  const sse = payload.stream ? createSseReader(target.protocol, opts.onDelta) : null;
   let res;
   try {
     res = await deps.request(url, {
       method: "POST",
       body: JSON.stringify(a.body(payload)),
       headers: { "content-type": "application/json", ...a.headers(cfg.apiKey) },
-      accept: "application/json",
+      accept: sse ? "text/event-stream" : "application/json",
       proxy: isLoopbackUrl(url) ? null : deps.proxy,
       timeoutMs: opts.timeoutMs,
       allowHttp: true,
       maxBytes: MAX_HTTP_BYTES,
       signal: opts.signal,
+      // 流式：每收到一块就交给 SSE 解析（宿主 httpClient 支持 onChunk；不支持时在结束后整体解析）
+      ...(sse ? { onChunk: (/** @type {Buffer} */ c) => sse.push(c) } : {}),
     });
   } catch (e) {
     throw mapNetError(e, opts.signal);
   }
   const raw = res.body.toString("utf8");
+  if (sse && res.status < 400 && isSseResponse(res, raw)) {
+    const s = sse.finish(raw);
+    const r = stripThink({ text: s.text, thinking: s.thinking });
+    if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
+    return { ...r, usage: s.usage };
+  }
   let j = null;
   try { j = JSON.parse(raw); } catch { /* 非 JSON */ }
   if (res.status >= 400 || !j) throw httpError(res.status, j, raw);
@@ -447,19 +632,82 @@ function estimateUsage(prompt, reply) {
 }
 
 /**
- * 计量器：累计一个提供者的全部模型调用；只要有一次是估算的，整体就标记为估算。
- * @returns {{ calls: number, input: number, output: number, thinking: number, cache: number, estimated: boolean, add: (u: Usage | null, est: boolean) => void }}
+ * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, est: boolean }} ModelPart
+ * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, estimated: boolean, byModel: Record<string, ModelPart>, add: (u: Usage | null, est: boolean, model?: string) => void }} Meter
+ */
+/**
+ * 计量器：累计一次运行的全部模型调用；只要有一次是估算的，整体就标记为估算。
+ * byModel 按模型分开累计（降级回退时一次运行会用到多个模型，「模型消耗占比」按实际模型记账）。
+ * @returns {Meter}
  */
 function createMeter() {
   return {
     calls: 0, input: 0, output: 0, thinking: 0, cache: 0, estimated: false,
-    add(u, est) {
+    byModel: {},
+    add(u, est, model) {
       this.calls += 1;
+      const k = String(model || "").slice(0, 120);
+      const b = k ? (this.byModel[k] = this.byModel[k] || { calls: 0, input: 0, output: 0, thinking: 0, cache: 0, est: false }) : null;
+      if (b) b.calls += 1;
       if (!u) return;
       this.input += u.input; this.output += u.output; this.thinking += u.thinking; this.cache += u.cache;
-      if (est) this.estimated = true;
+      if (b) { b.input += u.input; b.output += u.output; b.thinking += u.thinking; b.cache += u.cache; }
+      if (est) { this.estimated = true; if (b) b.est = true; }
     },
   };
+}
+
+/**
+ * 按 models.dev 的模型能力与配置的思考等级，规划要发送的思考参数（第 2 条；规则与 promptfmt plan_reasoning 一致，只是默认档改为 high）。
+ * - 目录未收录或不是推理模型：不发送（严格接口遇到不认识的参数会 400）；
+ * - off：有开关 → 关闭；有档位 → 取最低档（none > minimal > low > 第一个）；只有预算 → 不发送；
+ * - 具体档位：目录列出了该档位才发送；
+ * - 默认（空）/ on：有档位以 high 为主（没有 high 取最高档）；只有开关 → 打开；只有预算 → 8192（受目录上下限约束）。
+ * @param {string} level @param {any} caps 精简后的模型能力（见 model-catalog.js）
+ * @returns {ReasoningPlan | null}
+ */
+function planReasoning(level, caps) {
+  if (!caps || !caps.reasoning) return null;
+  const effort = Array.isArray(caps.effort) && caps.effort.length ? caps.effort.map(String) : null;
+  const toggle = caps.toggle === true;
+  const budget = caps.budget && typeof caps.budget === "object" ? caps.budget : null;
+  const lv = String(level || "");
+  if (lv === "off") {
+    if (toggle) return { type: "toggle", on: false };
+    if (effort) return { type: "effort", value: ["none", "minimal", "low"].find((v) => effort.includes(v)) || effort[0] };
+    return null;
+  }
+  if (lv && lv !== "on") return effort && effort.includes(lv) ? { type: "effort", value: lv } : null;
+  if (effort) {
+    const real = effort.filter((v) => v !== "none");
+    return { type: "effort", value: effort.includes("high") ? "high" : (real[real.length - 1] || effort[effort.length - 1]) };
+  }
+  if (toggle) return { type: "toggle", on: true };
+  if (budget) {
+    const min = Number(budget.min) || 0;
+    const max = Number(budget.max) || Infinity;
+    return { type: "budget", value: Math.min(max, Math.max(8192, min)) };
+  }
+  return null;
+}
+
+/** 思考参数是否意味着“在思考” @param {ReasoningPlan | null} r */
+const planThinks = (r) => Boolean(r && (r.type === "toggle" ? r.on : r.type === "effort" ? r.value !== "none" : true));
+
+/**
+ * 内置接口只收一个 prompt：把同一会话的多轮往来按顺序序列化进去（第 8 条：语义上仍是同一会话，模型能看到自己之前的回复）。
+ * 只有一条消息时与旧版完全相同（系统提示词 + 空行 + 正文）。
+ * @param {string} system @param {ChatMessage[]} messages
+ */
+function serializeConversation(system, messages) {
+  const head = system ? `${system}\n\n` : "";
+  if (messages.length <= 1) return `${head}${messages[0] ? messages[0].content : ""}`;
+  let n = 0;
+  const turns = messages.map((m) => {
+    if (m.role === "user") n += 1;
+    return `<turn role="${m.role === "assistant" ? "assistant" : "user"}" n="${n}">\n${m.content}\n</turn>`;
+  });
+  return `${head}以下是本次优化会话的全部往来（按时间顺序，assistant 为你之前的回复）。基于全部往来，只回应最后一条 user 消息：\n\n${turns.join("\n\n")}`;
 }
 
 /**
@@ -494,7 +742,19 @@ async function listCustomModels(cfg, deps, opts = {}) {
 }
 
 /**
- * 创建模型提供者：connect 校验可用性（内置不调用模型、不耗额度；自定义优先用 /models 校验），generate 生成文本。
+ * @typedef {{ onDelta?: (s: { text: string, think: string }) => void }} CallOpts
+ * @typedef {{
+ *   kind: string,
+ *   meter: Meter,
+ *   label: () => string,
+ *   connect: () => Promise<{ label: string, thinking: boolean, protocol: string }>,
+ *   chat: (system: string, messages: ChatMessage[], o?: CallOpts) => Promise<string>,
+ *   generate: (system: string, prompt: string, o?: CallOpts) => Promise<string>,
+ * }} Provider
+ */
+
+/**
+ * 创建模型提供者：connect 校验可用性（内置不调用模型、不耗额度；自定义优先用 /models 校验），chat / generate 生成文本。
  * @param {any} cfg 完整优化配置（见 prompt-optimizer-core.js 的 DEFAULT_CONFIG）
  * @param {{
  *   home?: string,
@@ -506,7 +766,10 @@ async function listCustomModels(cfg, deps, opts = {}) {
  *   saveResolved?: (resolved: any) => void,
  *   saveBuiltinModel?: (modelId: string) => void,
  *   listHubs?: typeof listHubs,
+ *   meter?: Meter,
+ *   modelCaps?: (model: string) => any,
  * }} ctx
+ * @returns {Provider}
  */
 function createProvider(cfg, ctx) {
   const signal = ctx.signal;
@@ -516,11 +779,16 @@ function createProvider(cfg, ctx) {
     /** @type {{ protocol: string, root: string } | null} */
     let target = null;
     let thinking = false;
-    // 计量本次运行的全部模型调用（含首次连接时的自适应试探）
-    const meter = createMeter();
-    return {
+    /** @type {ReasoningPlan | null} 思考参数（第 2 条：按 models.dev 能力 + 配置的思考等级） */
+    let reasoning = null;
+    // 计量本次运行的全部模型调用（含首次连接时的自适应试探）；回退链共用同一个计量器
+    const meter = ctx.meter || createMeter();
+    const timeoutMs = () => Math.max(10, Number(c.timeoutSec) || 120) * 1000;
+    /** @type {Provider} */
+    const pv = {
       kind: "custom",
       meter,
+      label: () => c.model,
       async connect() {
         if (!c.url || !c.model) throw optError("notConfigured");
         if (!deps.request) throw optError("notConfigured", "request");
@@ -532,7 +800,7 @@ function createProvider(cfg, ctx) {
           thinking = cached.thinking === true;
         } else {
           const p = await probeCustom(c, deps, { signal });
-          for (const r of p.results) if (r.ok) meter.add(r.usage, r.est);
+          for (const r of p.results) if (r.ok) meter.add(r.usage, r.est, c.model);
           if (!p.best) {
             const first = p.results.find((r) => r.code === "auth") || p.results.find((r) => r.code === "notFound") || p.results[0];
             throw optError(first ? first.code : "network", first ? first.detail : "");
@@ -552,19 +820,26 @@ function createProvider(cfg, ctx) {
             if (code === "auth" || code === "modelMissing" || code === "cancelled") throw e;
           }
         }
+        // 思考参数：目录收录了该模型时按配置的思考等级发送（未收录不发）；能确定是否思考时以它为准
+        let caps = null;
+        try { caps = ctx.modelCaps ? ctx.modelCaps(c.model) : null; } catch { caps = null; }
+        reasoning = planReasoning(String(/** @type {any} */ (c).effort || ""), caps);
+        if (reasoning) thinking = planThinks(reasoning);
+        else if (caps && caps.reasoning) thinking = true;
         if (c.thinking === "on") thinking = true;
         else if (c.thinking === "off") thinking = false;
         return { label: c.model, thinking, protocol: target.protocol };
       },
-      /** @param {string} system @param {string} prompt */
-      async generate(system, prompt) {
+      async chat(system, messages, o = {}) {
         if (!target) throw optError("notConnected");
-        const r = await customGenerate(target, c, { model: c.model, system, prompt }, deps, { timeoutMs: Math.max(10, Number(c.timeoutSec) || 120) * 1000, signal });
+        const r = await customGenerate(target, c, { model: c.model, system, messages, reasoning }, deps, { timeoutMs: timeoutMs(), signal, onDelta: o.onDelta });
         // 接口没给 usage 时按字数估算
-        meter.add(r.usage || estimateUsage(`${system}\n\n${prompt}`, r.text), !r.usage);
+        meter.add(r.usage || estimateUsage(`${system}\n\n${messages.map((m) => m.content).join("\n\n")}`, r.text), !r.usage, c.model);
         return r.text;
       },
+      generate(system, prompt, o) { return pv.chat(system, [{ role: "user", content: prompt }], o); },
     };
+    return pv;
   }
 
   // 内置模型
@@ -572,11 +847,14 @@ function createProvider(cfg, ctx) {
   let hub = null;
   /** @type {any} */
   let level = null;
-  // 内置接口只返回正文，用量一律按字数估算
-  const meter = createMeter();
-  return {
+  // 内置接口只返回正文，用量一律按字数估算；回退链共用同一个计量器
+  const meter = ctx.meter || createMeter();
+  const builtinLabel = () => (level ? level.configLabel || level.modelId : String((cfg.builtin && cfg.builtin.modelId) || "builtin"));
+  /** @type {Provider} */
+  const bv = {
     kind: "builtin",
     meter,
+    label: builtinLabel,
     async connect() {
       hub = pickHub((ctx.listHubs || listHubs)({ home: ctx.home }), ctx.hubPort);
       if (!hub) throw optError("noHub");
@@ -591,23 +869,135 @@ function createProvider(cfg, ctx) {
       // 内置模型都带思考等级，一律视为思考模型
       return { label: level.configLabel || level.modelId, thinking: true, protocol: "builtin" };
     },
-    /** @param {string} system @param {string} prompt */
-    async generate(system, prompt) {
+    // 内置接口不流式（GetModelResponse 一次性返回），o.onDelta 不会被调用；进度由流程层按耗时显示
+    async chat(system, messages) {
       if (!hub || !level) throw optError("notConnected");
-      const full = system ? `${system}\n\n${prompt}` : prompt;
+      const full = serializeConversation(system, messages);
       const j = await lsCall(hub, "GetModelResponse", { prompt: full, model: level.model }, { timeoutMs: BUILTIN_TIMEOUT_MS, signal });
       const text = j && typeof j.response === "string" ? j.response : "";
-      meter.add(estimateUsage(full, text), true);
+      // 语言服务器给了真实用量就用真实值（界面不再标 ≈），否则按字数估算
+      const real = lsUsage(j && j.usage);
+      meter.add(real || estimateUsage(full, text), !real, builtinLabel());
       if (!text.trim()) throw optError("emptyResult");
       return text;
     },
+    generate(system, prompt, o) { return bv.chat(system, [{ role: "user", content: prompt }], o); },
   };
+  return bv;
 }
 
 /** @param {ReturnType<typeof parseBuiltinModels>} groups */
 function firstEnabled(groups) {
   for (const g of groups) for (const l of g.levels) if (!l.disabled) return { group: g, level: l };
   return null;
+}
+
+/** 降级回退不切换的错误：用户取消（其余错误——语言服务器不可用、模型下线、超时、网络、限流、HTTP 错误、空结果等——都换下一个模型） */
+const NO_FALLBACK = new Set(["cancelled"]);
+
+/**
+ * 回退链的各项配置：主模型在前，其后是 cfg.fallback（跳过与主模型相同的项）。
+ * 自定义项共用同一个接口地址 / Key / 协议，只换模型；已探测过协议时直接沿用（不再为换模型重复试探）。
+ * @param {any} cfg @returns {any[]}
+ */
+function chainConfigs(cfg) {
+  const out = [cfg];
+  const key = (/** @type {any} */ c) => (c.source === "custom" ? `c:${c.custom.model}` : `b:${c.builtin.modelId}`);
+  const seen = new Set([key(cfg)]);
+  for (const f of Array.isArray(cfg.fallback) ? cfg.fallback : []) {
+    /** @type {any} */
+    let c = null;
+    if (f && f.source === "builtin" && f.modelId) c = { ...cfg, source: "builtin", builtin: { modelId: String(f.modelId) } };
+    else if (f && f.source === "custom" && f.model && cfg.custom && cfg.custom.url) {
+      const custom = { ...cfg.custom, model: String(f.model) };
+      const res = cfg.custom.resolved;
+      custom.resolved = res && PROTOCOLS.includes(res.protocol) ? { ...res, fp: customFingerprint(custom) } : null;
+      c = { ...cfg, source: "custom", custom };
+    }
+    if (!c || seen.has(key(c))) continue;
+    seen.add(key(c));
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 模型降级回退（第 1 条）：按 [主模型, ...cfg.fallback] 依次尝试。连接失败或某次调用失败（取消除外）时切到下一个模型，
+ * 并用新模型重做这一次调用；之后的调用都用新模型（同一逻辑会话的消息链原样交给新模型，上下文不丢）。
+ * 计量器在各模型间共用，byModel 按实际模型分开累计。
+ * @param {any} cfg @param {Parameters<typeof createProvider>[1] & { onSwitch?: (ev: { from: string, to: string, code: string, info: any }) => void }} ctx
+ * @returns {Provider & { switches: { from: string, to: string, code: string }[] }}
+ */
+function createChainProvider(cfg, ctx) {
+  const meter = ctx.meter || createMeter();
+  const cfgs = chainConfigs(cfg);
+  let idx = 0;
+  /** @type {Provider | null} */
+  let cur = null;
+  /** @type {{ from: string, to: string, code: string }[]} */
+  const switches = [];
+  const make = (/** @type {number} */ i) => createProvider(cfgs[i], {
+    ...ctx, meter,
+    // 只有主模型首次使用时才写回默认模型 / 试探结果（回退项不改动用户配置）
+    ...(i === 0 ? {} : { saveBuiltinModel: undefined, saveResolved: undefined }),
+  });
+  /**
+   * 从第 i 个开始找能连上的模型；失败记一次切换。
+   * @param {number} i @param {any} [firstErr] 触发切换的错误（调用阶段失败时传入）
+   */
+  async function openFrom(i, firstErr) {
+    /** @type {any} */
+    let err = firstErr;
+    let from = cur ? cur.label() : "";
+    for (let k = i; k < cfgs.length; k++) {
+      if (err && (NO_FALLBACK.has(String(err.code)) || (ctx.signal && ctx.signal.aborted))) throw err;
+      const p = make(k);
+      try {
+        const info = await p.connect();
+        if (err) {
+          const sw = { from: from || chainLabel(cfgs[k - 1]), to: info.label, code: String(err.code || "internal") };
+          switches.push(sw);
+          if (ctx.onSwitch) { try { ctx.onSwitch({ ...sw, info }); } catch { /* 通知失败不影响切换 */ } }
+        }
+        idx = k;
+        cur = p;
+        return info;
+      } catch (e) {
+        // 最后一个也连不上：报它的错误
+        if (k === cfgs.length - 1) throw e;
+        err = e;
+        from = p.label();
+      }
+    }
+    throw err || optError("internal");
+  }
+  /** @type {Provider & { switches: typeof switches }} */
+  const chain = {
+    kind: cfg.source === "custom" ? "custom" : "builtin",
+    meter,
+    switches,
+    label: () => (cur ? cur.label() : chainLabel(cfgs[0])),
+    connect: () => openFrom(0),
+    async chat(system, messages, o) {
+      for (;;) {
+        if (!cur) throw optError("notConnected");
+        try {
+          return await cur.chat(system, messages, o);
+        } catch (e) {
+          const code = String(/** @type {any} */ (e).code || "");
+          if (NO_FALLBACK.has(code) || (ctx.signal && ctx.signal.aborted) || idx + 1 >= cfgs.length) throw e;
+          await openFrom(idx + 1, e);
+        }
+      }
+    },
+    generate(system, prompt, o) { return chain.chat(system, [{ role: "user", content: prompt }], o); },
+  };
+  return chain;
+}
+
+/** 回退链里某项的显示名（连接前） @param {any} c */
+function chainLabel(c) {
+  return c && c.source === "custom" ? String(c.custom && c.custom.model) : String((c && c.builtin && c.builtin.modelId) || "builtin");
 }
 
 module.exports = {
@@ -624,6 +1014,12 @@ module.exports = {
   normalizeRoot,
   rootVariants,
   ADAPTERS,
+  reasoningBody,
+  createSseReader,
+  planReasoning,
+  serializeConversation,
+  chainConfigs,
+  createChainProvider,
   customGenerate,
   customFingerprint,
   probeCustom,

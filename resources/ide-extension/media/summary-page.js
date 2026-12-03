@@ -392,6 +392,7 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-mrow-t .agp-nm{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--agp-fg)}
 .agp-mrow-t .agp-vl{flex:0 0 auto;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
 .agp-mrow-t .agp-vl b{font-weight:600;color:var(--agp-fg)}
+.agp-mrow-t .agp-opt-tag{flex:0 0 auto;font-size:9.5px;line-height:15px}
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
@@ -1494,7 +1495,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   let optSeq = 0;
   async function loadOptUsage() {
     const o = state.open;
-    if (!o || !(o.kind === "title" || mergedOf(o)) || o.editing || document.visibilityState !== "visible") return;
+    // 会话概览（语义优化区块）与额度与用量（模型消耗占比并入语义优化）都要用
+    if (!o || !(o.kind === "title" || o.kind === "usage" || mergedOf(o)) || o.editing || document.visibilityState !== "visible") return;
     const id = paneIsNew(o.pane) ? "" : (o.pane.id || "");
     // 去抖：同一会话 8 秒内只请求一次
     if (o.optKey === (id || "-") && Date.now() - o.optAt < 8000) return;
@@ -1510,11 +1512,24 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const u = o && o.optUsage;
     if (!u) return null;
     const pick = (/** @type {any} */ a) => (a ? [a.runs, a.total, a.cost, a.recent && a.recent[0] ? a.recent[0].at : 0] : null);
-    return [pick(u.session), pick(u.today)];
+    const r = u.ranges || {};
+    return [pick(u.session), pick(u.today), pick(r.d3), pick(r.d7), pick(r.d30)];
+  }
+
+  /**
+   * 额度与用量：当前区间的语义优化按模型分组（旧版数据桥没有 ranges / byModel 时为空数组）。
+   * 行上标 opt（显示「语义优化」标签）与 est（内置模型按字数估算，带 ≈）。
+   * @param {any} o @param {string} period
+   */
+  function optModelRows(o, period) {
+    const u = o && o.optUsage;
+    if (!u) return [];
+    const a = period === "session" ? u.session : period === "today" ? u.today : (u.ranges || {})[period];
+    return a && Array.isArray(a.byModel) ? a.byModel.filter((r) => r && r.total > 0).map((r) => ({ ...r, opt: true })) : [];
   }
   /**
    * 「语义优化」区块：本会话（scope = session）或今天（新对话的今日视图）有记录时才显示。
-   * 自定义接口的 Token 取自接口返回的用量；内置模型接口不返回用量，按字数估算，带 ≈；不计入会话 Token。
+   * 自定义接口与较新的语言服务器取接口返回的真实用量；旧版语言服务器不返回内置模型用量时按字数估算，带 ≈；不计入会话 Token。
    * @param {any} o @param {"session" | "today"} scope
    */
   function optUsageView(o, scope) {
@@ -1578,16 +1593,22 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
    */
   function modelShare(rows, empty) {
     const total = rows.reduce((a, r) => a + (r.total || 0), 0);
+    // 有语义优化的行时在区块下方说明：这些行不计入上方的合计（与会话概览「不计入会话 Token」口径一致）
+    const hasOpt = rows.some((r) => r.opt);
     const items = rows.map((r) => {
       const share = total > 0 ? ((r.total || 0) / total) * 100 : 0;
+      // 语义优化的行：模型名后带「语义优化」标签；按字数估算的（旧版语言服务器不返回内置模型用量）数值前加 ≈
+      const ap = r.est ? "≈" : "";
       return h("div", { class: "agp-mrow" },
-        h("div", { class: "agp-mrow-t" }, h("span", { class: "agp-nm", text: r.model, title: r.model }),
-          h("span", { class: "agp-vl" }, h("b", { text: `${Math.round(share)}%` }), ` · ${tok(r.total)}${isNum(r.costUsd) ? ` · ${Core.formatUsd(r.costUsd)}` : ""}`)),
+        h("div", { class: "agp-mrow-t" }, h("span", { class: "agp-nm", text: r.model, title: r.opt ? `${r.model} · ${L("optTitle")}` : r.model }),
+          r.opt ? h("span", { class: "agp-badge agp-opt-tag", text: L("optTag") }) : null,
+          h("span", { class: "agp-vl" }, h("b", { text: `${Math.round(share)}%` }), ` · ${ap}${tok(r.total)}${isNum(r.costUsd) ? ` · ${ap}${Core.formatUsd(r.costUsd)}` : ""}`)),
         h("div", { class: "agp-mbar", role: "img", "aria-label": `${r.model} ${Math.round(share)}%` }, h("i", { style: { width: `${share.toFixed(1)}%` } })),
         h("div", { class: "agp-mrow-s", text: `${L("input")} ${tok(r.input)} · ${L("cacheRead")} ${tok(r.cache)} · ${L("output")} ${tok(r.output)} · ${L("requests", { n: r.reqs })}` }));
     });
     return h("div", { class: "agp-sec" }, secH("chart", L("modelShare"), L("byToken")),
-      empty ? h("p", { class: "agp-note", text: L("noData") }) : h("div", { class: "agp-mlist", tabindex: "0", role: "group", "aria-label": L("modelShare") }, items));
+      empty ? h("p", { class: "agp-note", text: L("noData") }) : h("div", { class: "agp-mlist", tabindex: "0", role: "group", "aria-label": L("modelShare") }, items),
+      hasOpt && !empty ? h("p", { class: "agp-note", text: L("optShareNote") }) : null);
   }
 
   /**
@@ -1720,7 +1741,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(data.cost) : "—", sub: costOk ? L(data.costPartial ? "costPartial" : "costHint") : L("noPrice") })),
       composition(empty ? null : totals, L(periodTitleKey)));
 
-    const models = modelShare(rows, empty);
+    // 模型消耗占比并入语义优化（调用内置 AGY / 第三方模型）的消耗：会话数据与语义优化账本合并后按 Token 降序
+    const optRows = optModelRows(state.open, period);
+    const shareRows = optRows.length ? [...rows, ...optRows].sort((a, b) => ((b.total || 0) - (a.total || 0)) || ((b.reqs || 0) - (a.reqs || 0))) : rows;
+    const models = modelShare(shareRows, empty && !optRows.length);
 
     const last = sess && sess.last;
     const avg = sess && sess.avg;
@@ -1810,6 +1834,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       loadQuota().then(renderAll);
       loadToday().then(renderAll);
       loadPeriods().then(renderAll);
+      // 「模型消耗占比」并入语义优化（内置 / 第三方模型）的消耗：额度与用量打开时也取一次本机用量账本
+      if (kind === "usage") void loadOptUsage();
     }
     if (pane.id) loadSession(pane.id).then(renderAll);
   }

@@ -39,8 +39,15 @@ function startServer(handler) {
   });
 }
 
+// 测试结束时统一删除本文件创建的临时目录（以前每次运行都会在 %TEMP% 留下目录）
+const TMP_DIRS = [];
+process.on("exit", () => {
+  for (const d of TMP_DIRS) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* 被占用时忽略 */ } }
+});
 function tmpDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  TMP_DIRS.push(d);
+  return d;
 }
 
 function write(file, text = "") {
@@ -196,7 +203,8 @@ async function startFakeLs(opts = {}) {
     if (req.headers["x-codeium-csrf-token"] !== "tok") return { status: 403, json: { code: "permission_denied" } };
     const m = (req.url || "").split("/").pop();
     if (m === "GetCascadeModelConfigData") return { status: 200, json: LS_MODELS };
-    if (m === "GetModelResponse") return { status: 200, delayMs: opts.delayMs || 0, json: { response: opts.reply ? opts.reply(json) : `echo:${json.model}:${json.prompt.length}` } };
+    // opts.usage：模拟较新语言服务器在回复里附带的真实用量
+    if (m === "GetModelResponse") return { status: 200, delayMs: opts.delayMs || 0, json: { response: opts.reply ? opts.reply(json) : `echo:${json.model}:${json.prompt.length}`, ...(opts.usage ? { usage: opts.usage } : {}) } };
     if (m === "GetConversationMetadata") {
       const metadata = {};
       if (opts.workspace && json.conversationId === "sess-123456") metadata.workspaces = [{ workspaceFolderAbsoluteUri: opts.workspace }];
@@ -424,26 +432,44 @@ test("结果清洗与 JSON 宽松解析", () => {
 test("提示词：三套系统提示词结构完整", () => {
   for (const h of ["## 目标", "## 背景", "## 相关代码", "## 要求", "## 约束", "## 输出与验收", "[待确认", "<code_context>", "只输出提示词正文"]) assert.ok(Core.PROMPTS.final.includes(h), h);
   assert.ok(Core.PROMPTS.keywords.includes('{"keywords"'));
-  assert.ok(Core.PROMPTS.judge.includes('"sufficient"') && Core.PROMPTS.judge.includes("<used_keywords>"));
+  // 第 7 条：判断改为结构化理解度自评，核心准则写进提示词；不写“最多 N 轮”
+  for (const k of ['"confidence"', '"coverage"', '"gaps"', '"searchable"', "<used_keywords>", "95% 的信心完全理解"]) assert.ok(Core.PROMPTS.judge.includes(k), k);
+  assert.ok(!/最多\s*\d+\s*轮/.test(Core.PROMPTS.judge) && Core.PROMPTS.judge.includes("不要为了用满轮数"));
+  // 第 8 条：深层流程共用的会话系统提示词
+  assert.ok(Core.PROMPTS.session.includes("同一个会话") && Core.PROMPTS.session.includes("95% 的信心"));
   const msg = Core.buildUserMessage({ root: "R", tree: "T", input: "I", context: "C", used: ["k"] });
   assert.ok(msg.indexOf("<project_root>") < msg.indexOf("<code_context>") && msg.indexOf("<code_context>") < msg.indexOf("<user_input>"));
 });
 
-/** 假模型：按系统提示词区分步骤，记录调用 */
+/** 本轮任务 → 步骤（深层流程在同一会话里，按最后一条用户消息里的「本轮任务」区分） */
+function kindOf(system, last) {
+  if (system === Core.PROMPTS.final) return "final";
+  if (last.includes("本轮任务：提取检索关键字")) return "keywords";
+  if (last.includes("本轮任务：判断是否已理解需求")) return "judge";
+  return "final";
+}
+
+/** 假模型（支持多轮 chat）：记录每次调用的步骤与收到的完整消息链 */
 function fakeProvider(script = {}) {
   const calls = [];
-  return {
+  const convs = [];
+  const pv = {
     calls,
+    convs,
     async connect() { calls.push("connect"); return { label: "fake", thinking: Boolean(script.thinking), protocol: "chat" }; },
-    async generate(system, prompt) {
-      const kind = system === Core.PROMPTS.keywords ? "keywords" : system === Core.PROMPTS.judge ? "judge" : "final";
+    async chat(system, messages) {
+      const last = messages[messages.length - 1].content;
+      const kind = kindOf(system, last);
       calls.push(kind);
-      if (script[kind]) return script[kind](prompt, calls.filter((c) => c === kind).length);
+      convs.push({ system, messages: messages.map((m) => ({ ...m })) });
+      if (script[kind]) return script[kind](last, calls.filter((c) => c === kind).length, messages);
       if (kind === "keywords") return '{"keywords":["user_name"]}';
-      if (kind === "judge") return '{"sufficient":true,"understanding":"ok","keywords":[]}';
+      if (kind === "judge") return '{"confidence":97,"understanding":"ok","coverage":{"goal":"g","scope":"s","constraints":"c","acceptance":"a"},"gaps":[],"keywords":[]}';
       return "以下是优化后的提示词：\n## 目标\n完成";
     },
+    async generate(system, prompt) { return pv.chat(system, [{ role: "user", content: prompt }]); },
   };
+  return pv;
 }
 
 test("普通优化：连接 → 结构 → 思考生成，结果已清洗", async () => {
@@ -457,13 +483,15 @@ test("普通优化：连接 → 结构 → 思考生成，结果已清洗", asyn
   assert.deepEqual(pv.calls, ["connect", "final"]);
 });
 
-test("深层优化：关键字 → 多轮检索，判断不足时用新关键字继续，充分即停", async () => {
+test("深层优化：关键字 → 多轮检索，理解度不足时用新关键字继续，达标即停；全部调用在同一会话里", async () => {
   const root = makeProject();
   const events = [];
-  let finalPrompt = "";
+  let finalMsgs = [];
   const pv = fakeProvider({
-    judge: (_p, n) => (n === 1 ? '{"sufficient":false,"understanding":"…","keywords":["user_name","Session Summary"]}' : '{"sufficient":true}'),
-    final: (p) => { finalPrompt = p; return "## 目标\nOK"; },
+    judge: (_p, n) => (n === 1
+      ? '{"confidence":60,"understanding":"…","coverage":{"goal":"g","scope":"","constraints":"","acceptance":""},"gaps":[{"q":"面板怎么显示","searchable":true}],"keywords":["user_name","Session Summary"]}'
+      : '{"confidence":96,"understanding":"清楚了","coverage":{"goal":"g","scope":"s","constraints":"c","acceptance":"a"},"gaps":[],"keywords":[]}'),
+    final: (_p, _n, msgs) => { finalMsgs = msgs; return "## 目标\nOK"; },
   });
   const r = await Core.runOptimize({ mode: "deep", input: "改用户名", root, provider: pv, maxRounds: 5, emit: (e) => events.push(e), listFiles: (r2) => Project.listProjectFiles(r2, { useGit: false }) });
   assert.equal(r.rounds, 2);
@@ -471,8 +499,60 @@ test("深层优化：关键字 → 多轮检索，判断不足时用新关键字
   assert.deepEqual(searches.map((e) => [e.round, e.total]), [[1, 5], [2, 5]]);
   // 第二轮只用新关键字（user_name 已用过被过滤）
   assert.deepEqual(searches[1].keywords, ["Session Summary"]);
-  assert.ok(finalPrompt.includes("<code_context>") && finalPrompt.includes("src/userService.js:") && finalPrompt.includes("src/ui/panel.js:1"));
   assert.deepEqual(pv.calls, ["connect", "keywords", "judge", "judge", "final"]);
+  // 第 7 条：每轮判断把理解度推给页面，达标的那轮带停止原因
+  const judged = events.filter((e) => e.type === "info" && e.step === "search" && "confidence" in e);
+  assert.deepEqual(judged.map((e) => [e.round, e.confidence, e.stop]), [[1, 60, ""], [2, 96, "confident"]]);
+  // 第 8 条：同一会话——每次调用的消息链都以上一次的消息链 + 上一次的回复开头；代码片段在会话里，最终生成能看到
+  for (let i = 1; i < pv.convs.length; i++) {
+    const prev = pv.convs[i - 1].messages;
+    const cur = pv.convs[i].messages;
+    assert.equal(cur.length, prev.length + 2, `第 ${i + 1} 次调用`);
+    assert.deepEqual(cur.slice(0, prev.length), prev);
+    assert.equal(cur[prev.length].role, "assistant");
+    assert.equal(pv.convs[i].system, Core.PROMPTS.session);
+  }
+  const all = finalMsgs.map((m) => m.content).join("\n");
+  assert.ok(all.includes("<code_context") && all.includes("src/userService.js:") && all.includes("src/ui/panel.js:1"));
+  // 片段每轮只发新的：第 1 轮的命中只出现一次
+  assert.equal(all.split("## 第 1 轮").length - 1, 1);
+  assert.ok(/^[0-9a-f]{12}$/.test(r.conv));
+});
+
+test("深层优化：最大轮数只是上限——第 1 轮理解度达标即停；只剩需问开发者的缺口也停；无新命中停", async () => {
+  const root = makeProject();
+  const ls = (r2) => Project.listProjectFiles(r2, { useGit: false });
+  const run = (judge) => { const pv = fakeProvider({ judge }); return Core.runOptimize({ mode: "deep", input: "改用户名", root, provider: pv, maxRounds: 5, listFiles: ls }).then((r) => ({ r, pv })); };
+  let x = await run(() => '{"confidence":95,"coverage":{"goal":"g","scope":"s","constraints":"c","acceptance":"a"},"gaps":[{"q":"要不要兼容旧版？","searchable":false}],"keywords":["more"]}');
+  assert.equal(x.r.rounds, 1);
+  assert.deepEqual(x.pv.calls, ["connect", "keywords", "judge", "final"]);
+  // 理解度 70，但缺口都只能问开发者：继续检索没有意义
+  x = await run(() => '{"confidence":70,"coverage":{"goal":"g","scope":"","constraints":"","acceptance":""},"gaps":[{"q":"按哪个口径统计？","searchable":false}],"keywords":["user_name2"]}');
+  assert.equal(x.r.rounds, 1);
+  // 第 2 轮新关键字检索不到任何东西：不再判断，直接生成
+  x = await run(() => '{"confidence":50,"coverage":{},"gaps":[{"q":"x","searchable":true}],"keywords":["zzzNotExist"]}');
+  assert.equal(x.r.rounds, 2);
+  assert.deepEqual(x.pv.calls, ["connect", "keywords", "judge", "final"]);
+});
+
+test("judgeDecision：95% 判定依据（数字 + 四项覆盖 + 无可检索缺口），不只信模型自报", () => {
+  const used = new Set(["a"]);
+  const full = { goal: "g", scope: "s", constraints: "c", acceptance: "v" };
+  assert.equal(Core.judgeDecision({ confidence: 96, coverage: full, gaps: [], keywords: [] }, used).stop, "confident");
+  // 数字够但覆盖不全：继续
+  assert.equal(Core.judgeDecision({ confidence: 99, coverage: { ...full, acceptance: "" }, gaps: [], keywords: ["b"] }, used).stop, "");
+  // 数字够但还有可检索缺口：继续
+  assert.equal(Core.judgeDecision({ confidence: 97, coverage: full, gaps: [{ q: "q", searchable: true }], keywords: ["b"] }, used).stop, "");
+  assert.equal(Core.judgeDecision({ confidence: 94, coverage: full, gaps: [], keywords: ["b"] }, used).stop, "");
+  assert.equal(Core.judgeDecision({ confidence: 40, gaps: [{ q: "q", searchable: false }], keywords: ["b"] }, used).stop, "userOnly");
+  // 新关键字都用过：没有检索方向
+  assert.equal(Core.judgeDecision({ confidence: 40, keywords: ["A"] }, used).stop, "noKeywords");
+  // 旧格式
+  assert.equal(Core.judgeDecision({ sufficient: true }, used).stop, "confident");
+  const d = Core.judgeDecision({ confidence: "88.6", coverage: full, gaps: ["字符串缺口"], keywords: ["b", "a"] }, used);
+  assert.equal(d.confidence, 89);
+  assert.deepEqual(d.gaps, [{ q: "字符串缺口", searchable: true }]);
+  assert.deepEqual(d.keywords, ["b"]);
 });
 
 test("深层优化：达到轮数上限不再判断；关键字 JSON 两次失败时用输入兜底", async () => {
@@ -725,6 +805,20 @@ test("内置提供者计量：接口不返回用量，每次调用按字数估�
   } finally { await ls.close(); }
 });
 
+test("内置提供者计量：语言服务器附带 usage 时用真实值（不标 ≈；输出与正文之差记为思考）", async () => {
+  // 字段与 2026-12 实测一致：数字是字符串，0 值省略
+  const ls = await startFakeLs({ reply: () => "结果文本", usage: { model: "MODEL_PLACEHOLDER_M1", inputTokens: "120", outputTokens: "50", responseOutputTokens: "30", cacheReadTokens: "64" } });
+  try {
+    const pv = Llm.createProvider({ source: "builtin", builtin: { modelId: "gemini-4-neon-high" } }, { home: ls.home });
+    await pv.connect();
+    await pv.generate("系统", "用户输入");
+    assert.equal(pv.meter.estimated, false);
+    assert.deepEqual([pv.meter.input, pv.meter.output, pv.meter.thinking, pv.meter.cache], [120, 50, 20, 64]);
+    const part = Object.values(pv.meter.byModel)[0];
+    assert.equal(part.est, false);
+  } finally { await ls.close(); }
+});
+
 test("用量账本：记录与聚合（来源分布 / 今日 / 估算 / 费用）、只给空白记录归属、超限截断", () => {
   const home = tmpDir("agp-opt-usage-");
   let clock = new Date(2026, 11, 3, 15, 0, 0).getTime();
@@ -966,9 +1060,12 @@ test("服务历史：完整记录深层流程（步骤耗时、关键字、每�
   const root = makeProject();
   const rootUri = new URL(`file:///${root.replace(/\\/g, "/")}`).href;
   let judged = 0;
+  // 内置接口只收一个 prompt：同一会话的多轮往来被序列化进去，按最后一条用户消息的「本轮任务」区分步骤
+  const lastTurn = (/** @type {string} */ p) => { const i = p.lastIndexOf('<turn role="user"'); return i >= 0 ? p.slice(i) : p; };
   const ls = await startFakeLs({ reply: (j) => {
-    if (j.prompt.includes(Core.PROMPTS.keywords.slice(0, 60))) return '{"keywords":["user_name"]}';
-    if (j.prompt.includes(Core.PROMPTS.judge.slice(0, 60))) return ++judged === 1 ? '{"sufficient":false,"understanding":"还不够","keywords":["Session Summary"]}' : '{"sufficient":true,"understanding":"够了"}';
+    const t = lastTurn(j.prompt);
+    if (t.includes("本轮任务：提取检索关键字")) return '{"keywords":["user_name"]}';
+    if (t.includes("本轮任务：判断是否已理解需求")) return ++judged === 1 ? '{"sufficient":false,"understanding":"还不够","keywords":["Session Summary"]}' : '{"sufficient":true,"understanding":"够了"}';
     return "## 目标\n历史";
   } });
   try {
@@ -995,10 +1092,16 @@ test("服务历史：完整记录深层流程（步骤耗时、关键字、每�
     const s1 = rec.steps[4];
     assert.equal(s1.round, 1);
     assert.ok(s1.info.hits.length >= 1 && s1.info.hits.some((x) => x.file === "src/userService.js" && x.line > 0 && x.snippet.includes("user_name")));
-    assert.deepEqual(s1.info.judge, { parsed: true, sufficient: false, understanding: "还不够", keywords: ["Session Summary"] });
+    assert.deepEqual(s1.info.judge, { parsed: true, sufficient: false, stop: "", confidence: null, coverage: { goal: "", scope: "", constraints: "", acceptance: "" }, gaps: [], understanding: "还不够", keywords: ["Session Summary"] });
     assert.equal(rec.steps[5].info.judge.sufficient, true);
+    assert.equal(rec.steps[5].info.judge.stop, "confident");
     assert.deepEqual(rec.calls.map((c) => c.purpose), ["keywords", "judge", "judge", "final"]);
     assert.ok(rec.calls.every((c) => c.system && c.prompt && typeof c.response === "string" && c.usage && c.usage.input > 0 && c.usage.output > 0));
+    // 第 8 条：全部调用属于同一逻辑会话，轮次递增；历史记下会话 ID 与停止原因；按模型分开计量
+    assert.ok(rec.calls.every((c) => c.conv === rec.conv.id && c.model === "Gemini 4 Neon (High)"));
+    assert.deepEqual(rec.calls.map((c) => c.turn), [1, 2, 3, 4]);
+    assert.equal(rec.conv.stop, "confident");
+    assert.equal(rec.usage.byModel["Gemini 4 Neon (High)"].calls, 4);
     assert.equal(rec.calls[3].response, "## 目标\n历史");
     assert.equal(rec.usage.calls, 4);
     assert.equal(rec.usage.estimated, true);
@@ -1080,4 +1183,333 @@ test("页面词条：设置与历史页用到的文案键在中 / 英 / 俄三�
   }
   // 历史页用到的错误码有文案
   for (const code of ["notFound", "noHistoryDir", "unsupported"]) for (const lang of ["zh", "en", "ru"]) assert.ok(STR[lang][`err.${code}`], `${lang}.err.${code}`);
+});
+
+// ============================================================
+// 语义优化升级（2026-12-03）：思考参数 / 多轮会话 / 流式 / 降级回退 / models.dev 目录 / 写入回报 / 礼物 / 按模型记账
+// ============================================================
+
+test("思考参数（第 2 条）：按 models.dev 能力规划（默认以 high 为主、关闭、具体档位、未收录不发），并按协议编码", () => {
+  const ds = { reasoning: true, effort: ["low", "high", "max"], toggle: true, budget: null };
+  assert.deepEqual(Llm.planReasoning("", ds), { type: "effort", value: "high" });
+  assert.deepEqual(Llm.planReasoning("off", ds), { type: "toggle", on: false });
+  assert.deepEqual(Llm.planReasoning("max", ds), { type: "effort", value: "max" });
+  // 目录没有这一档：不发（严格接口遇到不认识的值会 400）
+  assert.equal(Llm.planReasoning("medium", ds), null);
+  assert.deepEqual(Llm.planReasoning("off", { reasoning: true, effort: ["none", "low", "medium", "high"], toggle: false }), { type: "effort", value: "none" });
+  assert.deepEqual(Llm.planReasoning("", { reasoning: true, effort: ["low", "medium"], toggle: false }), { type: "effort", value: "medium" });
+  assert.deepEqual(Llm.planReasoning("", { reasoning: true, effort: [], toggle: true, budget: { min: 1024, max: 63999 } }), { type: "toggle", on: true });
+  assert.deepEqual(Llm.planReasoning("", { reasoning: true, effort: [], toggle: false, budget: { min: 1024, max: 4000 } }), { type: "budget", value: 4000 });
+  assert.equal(Llm.planReasoning("", null), null);
+  assert.equal(Llm.planReasoning("high", { reasoning: false, effort: ["high"] }), null);
+  // 编码：chat 发 thinking / reasoning_effort；anthropic 只发预算型（并放大 max_tokens）；responses 发 reasoning.effort
+  assert.deepEqual(Llm.reasoningBody("chat", { type: "toggle", on: false }), { thinking: { type: "disabled" } });
+  assert.deepEqual(Llm.reasoningBody("chat", { type: "effort", value: "high" }), { reasoning_effort: "high" });
+  assert.deepEqual(Llm.reasoningBody("anthropic", { type: "effort", value: "high" }), {});
+  assert.deepEqual(Llm.reasoningBody("responses", { type: "effort", value: "low" }), { reasoning: { effort: "low" } });
+  const ab = Llm.ADAPTERS.anthropic.body({ model: "m", system: "", prompt: "p", reasoning: { type: "budget", value: 8192 } });
+  assert.equal(ab.max_tokens, 8192 + 8192);
+  assert.deepEqual(ab.thinking, { type: "enabled", budget_tokens: 8192 });
+  // 没有思考参数时请求体与旧版一致
+  assert.deepEqual(Llm.ADAPTERS.chat.body({ model: "m", system: "S", prompt: "p" }), { model: "m", messages: [{ role: "system", content: "S" }, { role: "user", content: "p" }], stream: false });
+});
+
+test("多轮会话（第 8 条）：三种协议的请求体带完整消息链；内置接口序列化为单个 prompt（单条时与旧版一致）", () => {
+  const msgs = [{ role: "user", content: "u1" }, { role: "assistant", content: "a1" }, { role: "user", content: "u2" }];
+  assert.deepEqual(Llm.ADAPTERS.chat.body({ model: "m", system: "S", messages: msgs, stream: true }).messages, [{ role: "system", content: "S" }, ...msgs]);
+  assert.equal(Llm.ADAPTERS.chat.body({ model: "m", system: "", messages: msgs, stream: true }).stream_options.include_usage, true);
+  assert.deepEqual(Llm.ADAPTERS.anthropic.body({ model: "m", system: "S", messages: msgs }).messages, msgs);
+  assert.deepEqual(Llm.ADAPTERS.responses.body({ model: "m", system: "S", messages: msgs }).input, msgs);
+  assert.equal(Llm.ADAPTERS.responses.body({ model: "m", system: "S", prompt: "p" }).input, "p");
+  assert.equal(Llm.serializeConversation("S", [{ role: "user", content: "only" }]), "S\n\nonly");
+  const s = Llm.serializeConversation("S", msgs);
+  const i1 = s.indexOf('<turn role="user" n="1">\nu1');
+  const i2 = s.indexOf('<turn role="assistant" n="1">\na1');
+  const i3 = s.indexOf('<turn role="user" n="2">\nu2');
+  assert.ok(s.startsWith("S\n\n") && i1 > 0 && i1 < i2 && i2 < i3, s);
+});
+
+test("SSE（第 6 条）：三种协议的正文 / 思考增量与用量；分块边界切开多字节字符也能正确拼接", () => {
+  const feed = (/** @type {string} */ proto, /** @type {string} */ text) => {
+    const ticks = [];
+    const r = Llm.createSseReader(proto, (s) => ticks.push({ ...s }));
+    const buf = Buffer.from(text, "utf8");
+    for (let i = 0; i < buf.length; i += 7) r.push(buf.subarray(i, i + 7));
+    return { out: r.finish(text), ticks };
+  };
+  const chat = feed("chat", ['data: {"choices":[{"delta":{"reasoning_content":"想一想"}}]}', 'data: {"choices":[{"delta":{"content":"你好"}}]}',
+    'data: {"choices":[{"delta":{"content":"世界"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":3}}}', "data: [DONE]", ""].join("\n\n"));
+  assert.equal(chat.out.text, "你好世界");
+  assert.equal(chat.out.think, "想一想");
+  assert.equal(chat.out.thinking, true);
+  assert.deepEqual(chat.out.usage, { input: 10, output: 5, thinking: 3, cache: 0 });
+  assert.ok(chat.ticks.length >= 3 && chat.ticks[chat.ticks.length - 1].text === "你好世界");
+  const an = feed("anthropic", [
+    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":4,"output_tokens":1}}}',
+    'event: content_block_start\ndata: {"type":"content_block_start","content_block":{"type":"thinking"}}',
+    'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"嗯"}}',
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}',
+    'data: {"type":"message_delta","usage":{"output_tokens":9}}', ""].join("\n\n"));
+  assert.equal(an.out.text, "OK");
+  assert.equal(an.out.think, "嗯");
+  assert.deepEqual(an.out.usage, { input: 20, output: 9, thinking: 0, cache: 4 });
+  const rs = feed("responses", ['data: {"type":"response.reasoning_summary_text.delta","delta":"思"}', 'data: {"type":"response.output_text.delta","delta":"答"}',
+    'data: {"type":"response.completed","response":{"usage":{"input_tokens":7,"output_tokens":2}}}', ""].join("\n\n"));
+  assert.equal(rs.out.text, "答");
+  assert.equal(rs.out.think, "思");
+  assert.deepEqual(rs.out.usage, { input: 7, output: 2, thinking: 0, cache: 0 });
+});
+
+/** 流式假接口：body.stream 为真时按 SSE 分块推送（块间隔 30 ms），否则回普通 JSON；reject 时对流式 / 思考参数回 400 */
+function startSseServer(opts = {}) {
+  return new Promise((resolve) => {
+    const calls = [];
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", async () => {
+        const json = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        calls.push(json);
+        if (opts.reject && (json.stream || json.reasoning_effort || json.thinking)) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "unknown parameter" } }));
+          return;
+        }
+        if (!json.stream) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ choices: [{ message: { content: "plain" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        for (const p of ['{"choices":[{"delta":{"reasoning_content":"aaaa"}}]}', '{"choices":[{"delta":{"reasoning_content":"bbbb"}}]}', '{"choices":[{"delta":{"content":"结果"}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}']) {
+          res.write(`data: ${p}\n\n`);
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        res.end("data: [DONE]\n\n");
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resolve({ port: server.address().port, calls, close: () => new Promise((r) => server.close(r)) }));
+  });
+}
+
+test("流式生成（第 6 条）：httpClient 逐块回调，生成过程中就能拿到思考字数；接口拒绝流式 / 思考参数（400）时去掉后重试一次", async () => {
+  const srv = await startSseServer();
+  try {
+    const ticks = [];
+    const r = await Llm.customGenerate({ protocol: "chat", root: `http://127.0.0.1:${srv.port}/v1` }, /** @type {any} */ ({ apiKey: "k" }),
+      { model: "m", system: "", messages: [{ role: "user", content: "hi" }], reasoning: { type: "effort", value: "high" } }, deps(), { timeoutMs: 5000, onDelta: (s) => ticks.push(s.think.length) });
+    assert.equal(r.text, "结果");
+    assert.deepEqual(r.usage, { input: 4, output: 2, thinking: 0, cache: 0 });
+    assert.ok(ticks.includes(4) && ticks.includes(8), JSON.stringify(ticks));
+    assert.equal(srv.calls[0].stream, true);
+    assert.equal(srv.calls[0].reasoning_effort, "high");
+  } finally { await srv.close(); }
+  const strict = await startSseServer({ reject: true });
+  try {
+    const r = await Llm.customGenerate({ protocol: "chat", root: `http://127.0.0.1:${strict.port}/v1` }, /** @type {any} */ ({ apiKey: "k" }),
+      { model: "m", system: "", prompt: "hi", reasoning: { type: "toggle", on: false } }, deps(), { timeoutMs: 5000, onDelta: () => {} });
+    assert.equal(r.text, "plain");
+    assert.equal(strict.calls.length, 2);
+    assert.equal(strict.calls[1].stream, false);
+    assert.equal(strict.calls[1].thinking, undefined);
+  } finally { await strict.close(); }
+});
+
+test("降级回退（第 1 条）：主模型连不上时依次改用；调用失败时换下一个模型重做这次调用；取消不回退；按实际模型计量", async () => {
+  const srv = await startServer((req, json) => {
+    if (String(req.url).endsWith("/models")) return { status: 200, json: { data: [{ id: "good" }, { id: "bad" }] } };
+    if (json && json.model === "bad") return { status: 500, json: { error: { message: "boom" } } };
+    return { status: 200, json: { choices: [{ message: { content: `ok:${json.model}` } }], usage: { prompt_tokens: 5, completion_tokens: 2 } } };
+  });
+  const url = `http://127.0.0.1:${srv.port}/v1`;
+  try {
+    // 连接阶段：内置（找不到语言服务器）→ 自定义 bad（试探 500）→ 自定义 good
+    const c1 = Core.sanitizeConfig({ source: "builtin", builtin: { modelId: "gemini-4-neon-high" }, custom: { url, apiKey: "k", protocol: "chat", model: "bad" },
+      fallback: [{ source: "custom", model: "bad" }, { source: "custom", model: "good" }] });
+    const sw1 = [];
+    const pv1 = Llm.createChainProvider(c1, { home: tmpDir("agp-chain-"), request, listHubs: () => [], onSwitch: (s) => sw1.push(s) });
+    assert.equal((await pv1.connect()).label, "good");
+    assert.deepEqual(sw1.map((s) => [s.from, s.to, s.code]), [["bad", "good", "http"]]);
+    // 调用阶段：主模型能连上（已缓存协议）但生成时 500 → 换下一个重做这次调用，之后都用新模型
+    const c2 = Core.sanitizeConfig({ source: "custom", custom: { url, apiKey: "k", protocol: "chat", model: "bad" }, fallback: [{ source: "custom", model: "good" }] });
+    c2.custom.resolved = { fp: Llm.customFingerprint(c2.custom), protocol: "chat", root: url, latencyMs: 1, thinking: false, at: 1 };
+    const sw2 = [];
+    const pv2 = Llm.createChainProvider(c2, { request, onSwitch: (s) => sw2.push(s) });
+    assert.equal((await pv2.connect()).label, "bad");
+    assert.equal(await pv2.chat("S", [{ role: "user", content: "x" }]), "ok:good");
+    assert.equal(await pv2.generate("S", "y"), "ok:good");
+    assert.deepEqual(sw2.map((s) => [s.from, s.to, s.code]), [["bad", "good", "http"]]);
+    assert.equal(pv2.label(), "good");
+    assert.deepEqual(Object.keys(pv2.meter.byModel), ["good"]);
+    assert.equal(pv2.meter.byModel.good.calls, 2);
+    // 回退链会跳过与主模型相同的项
+    assert.equal(Llm.chainConfigs(Core.sanitizeConfig({ source: "custom", custom: { url, model: "good" }, fallback: [{ source: "custom", model: "good" }] })).length, 1);
+    // 取消不回退
+    const ac = new AbortController();
+    ac.abort();
+    const pv3 = Llm.createChainProvider(c2, { request, signal: ac.signal });
+    await assert.rejects(pv3.connect(), (e) => e.code === "cancelled");
+  } finally { await srv.close(); }
+});
+
+test("models.dev 目录（第 2 条）：精简索引（官方条目优先、转售条目解析到官方）、查询（厂商前缀 / 日期后缀 / 近似版本）、72 小时刷新、异常下载不覆盖", async () => {
+  const M = require("../../shared/model-catalog.js");
+  const cat = {
+    deepseek: { models: { "deepseek-v4-flash": { reasoning: true, reasoning_options: [{ type: "toggle" }, { type: "effort", values: ["low", "high", "max"] }], limit: { context: 1048576, output: 393216 } } } },
+    relay: { models: {
+      "deepseek-v4-flash": { canonical_model_id: "deepseek/deepseek-v4-flash", reasoning: true, reasoning_options: [{ type: "effort", values: ["none", "low"] }], limit: { context: 1 } },
+      "gpt-x": { canonical_model_id: "openai/gpt-x", reasoning: true, reasoning_options: [{ type: "effort", values: ["low", "high"] }], limit: { context: 1 } },
+    } },
+    openai: { models: { "gpt-x": { reasoning: true, reasoning_options: [{ type: "effort", values: ["none", "low", "medium", "high"] }], limit: { context: 400000 } } } },
+  };
+  const idx = M.extractCatalog(cat);
+  assert.equal(idx.count, 4);
+  assert.deepEqual(idx.models["deepseek-v4-flash"].effort, ["low", "high", "max"]);
+  assert.equal(idx.models["deepseek-v4-flash"].toggle, true);
+  assert.equal(idx.models["deepseek-v4-flash"].context, 1048576);
+  assert.deepEqual(idx.models["gpt-x"].effort, ["none", "low", "medium", "high"]);
+  assert.equal(M.lookup(idx.models, "deepseek-ai/DeepSeek-V4-Flash").approx, false);
+  const near = M.lookup(idx.models, "deepseek-v4.1-flash-1017");
+  assert.equal(near.key, "deepseek-v4-flash");
+  assert.equal(near.approx, true);
+  assert.equal(M.lookup(idx.models, "gpt-x-2025-11-13").key, "gpt-x");
+  assert.equal(M.lookup(idx.models, "openrouter/gpt-x:free").key, "gpt-x");
+  assert.equal(M.lookup(idx.models, "totally-unknown"), null);
+  assert.equal(M.REFRESH_MS, 72 * 3600000);
+  // 刷新：到期才请求；少于 1000 个模型视为异常（如被拦截页替换），保留旧缓存；失败 1 小时内不再重试
+  const big = { p: { models: Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`m-${i}`, { reasoning: false }])) } };
+  const file = path.join(tmpDir("agp-cat-"), "model-catalog.json");
+  let t = 1_000_000_000;
+  let calls = 0;
+  let payload = big;
+  const c = M.createCatalog({ file, fetcher: async () => { calls += 1; return { status: 200, body: Buffer.from(JSON.stringify(payload)) }; }, now: () => t });
+  assert.equal(await c.refresh(), "updated");
+  assert.equal(await c.refresh(), "fresh");
+  assert.equal(calls, 1);
+  t += 72 * 3600000;
+  payload = cat;
+  assert.equal(await c.refresh(), "failed");
+  assert.equal(c.status().models, 1000);
+  t += 10 * 60000;
+  assert.equal(await c.refresh(), "fresh");
+  assert.equal(calls, 2);
+  // 新实例读缓存文件
+  assert.equal(M.createCatalog({ file, now: () => t }).status().models, 1000);
+});
+
+test("配置（第 1/2 条）：回退链与思考等级走集中校验（非法整笔拒绝、去重、读文件时宽松丢弃）", () => {
+  const cfg = Core.sanitizeConfig({});
+  assert.deepEqual(cfg.fallback, []);
+  assert.equal(cfg.custom.effort, "");
+  const next = Core.applyPatch(cfg, { fallback: [{ source: "builtin", modelId: "gemini-4-neon-high" }, { source: "custom", model: " m1 " }, { source: "custom", model: "m1" }], custom: { effort: "high" } });
+  assert.deepEqual(next.fallback, [{ source: "builtin", modelId: "gemini-4-neon-high" }, { source: "custom", model: "m1" }]);
+  assert.equal(next.custom.effort, "high");
+  for (const bad of [{ fallback: "x" }, { fallback: [{ source: "x" }] }, { fallback: [{ source: "builtin", modelId: "../x" }] },
+    { fallback: Array.from({ length: Core.MAX_FALLBACK + 1 }, (_, i) => ({ source: "custom", model: `m${i}` })) }, { custom: { effort: "ultra" } }]) {
+    assert.throws(() => Core.applyPatch(cfg, bad), (e) => e.code === "badConfig", JSON.stringify(bad).slice(0, 80));
+  }
+  assert.deepEqual(Core.sanitizeConfig({ fallback: [{ source: "custom", model: "ok" }, { junk: 1 }, null] }).fallback, [{ source: "custom", model: "ok" }]);
+  // 打码配置里带回退链（页面据此渲染列表）
+  assert.deepEqual(Core.maskConfig(next).fallback, next.fallback);
+});
+
+test("写入回报（第 4/5 条）：页面声明 applyReport 时历史等回报到达再落盘（带写入方式与每次尝试，字段白名单）；不声明时立即落盘", async () => {
+  const root = makeProject();
+  const rootUri = new URL(`file:///${root.replace(/\\/g, "/")}`).href;
+  const ls = await startFakeLs({ reply: () => "## 目标\nX" });
+  try {
+    const own = tmpDir("agp-opt-apply-");
+    const svc = Core.createOptimizerService({ home: ls.home, source: "ide", historyDirs: { own: () => [own] }, listFiles: (r2) => Project.listProjectFiles(r2, { useGit: false }) });
+    svc.saveConfig({ builtin: { modelId: "gemini-4-neon-high" } });
+    const r = await svc.run({ mode: "normal", input: "写入回报", sessionId: "", hubPort: ls.port, pageRoots: [rootUri], applyReport: true }, () => {});
+    assert.equal(svc.historyDays().days.length, 0, "回报到达前不落盘");
+    assert.deepEqual(svc.applied(r.runId, { ok: false, how: "", tries: [{ m: "beforeinput", r: "caret", b: 10, a: 30 }, { m: "hack", r: "ok" }], restored: true, junk: "x".repeat(100) }), { recorded: true });
+    const days = svc.historyDays();
+    const page = svc.historyPage(days.days[0].date, 0);
+    const rec = svc.historyItem(page.items[0].ref, r.runId);
+    assert.equal(rec.apply.ok, false);
+    assert.deepEqual(rec.apply.tries, [{ m: "beforeinput", r: "caret", b: 10, a: 30 }]);
+    assert.equal(rec.apply.restored, true);
+    assert.equal(rec.apply.junk, undefined);
+    // 已落盘：再回报忽略
+    assert.equal(svc.applied(r.runId, { ok: true }).recorded, false);
+    await svc.run({ mode: "normal", input: "立即写", sessionId: "", hubPort: ls.port, pageRoots: [rootUri] }, () => {});
+    assert.equal(svc.historyPage(days.days[0].date, 0).items.length, 2);
+  } finally { await ls.close(); }
+});
+
+test("礼物活动（第 3 条）：在线内容校验（只认 v1、https 链接、过期隐藏、未知字段丢弃）；取不到用内置默认；只打开宿主校验过的链接", async () => {
+  assert.equal(Core.sanitizePromo({ v: 2 }), null);
+  const p = Core.sanitizePromo({ v: 1, enabled: true, platform: "P", package: "10 元", url: "http://x.com", title: { zh: "免费 {platform}", fr: "x" }, hack: 1 });
+  assert.equal(p.url, "");
+  assert.deepEqual(p.title, { zh: "免费 {platform}" });
+  assert.equal(p.hack, undefined);
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, url: "https://u:p@x.com" }).url, "");
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, url: "https://x.com/a" }).url, "https://x.com/a");
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, until: "2000-01-01" }).enabled, false);
+  // 仓库里的在线 JSON 与内置默认都合法
+  const repo = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "promo", "gift.json"), "utf8"));
+  assert.ok(Core.sanitizePromo(repo) && Core.sanitizePromo(Core.DEFAULT_PROMO));
+  assert.ok(Core.PROMO_URLS[0].endsWith("/main/resources/promo/gift.json"));
+  const opened = [];
+  const svc = Core.createOptimizerService({ home: tmpDir("agp-promo-"), request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ v: 1, enabled: true, id: "g2", platform: "Q", url: "https://example.com/claim" })) }), openUrl: (u) => { opened.push(u); } });
+  assert.equal((await svc.promo()).id, "g2");
+  await svc.promoOpen();
+  assert.deepEqual(opened, ["https://example.com/claim"]);
+  const svc2 = Core.createOptimizerService({ home: tmpDir("agp-promo2-"), request: async () => { throw new Error("offline"); } });
+  assert.equal((await svc2.promo()).id, "default");
+  await assert.rejects(svc2.promoOpen(), (e) => e.code === "noPromoUrl");
+});
+
+test("用量账本（额度与用量）：回退时按模型拆账；byModel 合并各次运行（估算标记、按 Token 降序）；近 3 / 7 / 30 天区间", () => {
+  const Usage = require("../../shared/optimizer-usage.js");
+  const home = tmpDir("agp-usage-parts-");
+  let now = new Date(2026, 11, 3, 12).getTime();
+  const book = Usage.createUsageBook({ home, now: () => now });
+  const m1 = Llm.createMeter();
+  m1.add({ input: 100, output: 10, thinking: 0, cache: 0 }, true, "Gemini 4 Neon (High)");
+  m1.add({ input: 50, output: 5, thinking: 0, cache: 5 }, false, "good");
+  book.record({ id: "0123456789abcdef", source: "ide", mode: "deep", provider: "builtin", model: "good", meter: m1, ms: 10, result: "ok" });
+  now -= 5 * 86400000;
+  const m2 = Llm.createMeter();
+  m2.add({ input: 1000, output: 0, thinking: 0, cache: 0 }, false, "old");
+  book.record({ id: "1123456789abcdef", source: "client", mode: "normal", provider: "custom", model: "old", meter: m2, ms: 10, result: "ok" });
+  now += 5 * 86400000;
+  const s = book.summary({});
+  assert.deepEqual(s.today.byModel.map((r) => [r.model, r.total, r.est, r.reqs]), [["Gemini 4 Neon (High)", 110, true, 1], ["good", 60, false, 1]]);
+  assert.equal(s.ranges.d3.byModel.length, 2);
+  assert.deepEqual(s.ranges.d7.byModel.map((r) => r.model), ["old", "Gemini 4 Neon (High)", "good"]);
+  assert.equal(s.ranges.d30.runs, 2);
+});
+
+test("数据桥：写入回报 / 模型能力 / 礼物活动路由；旧宿主没有对应方法时 404", async () => {
+  const seen = {};
+  const base = { getConfig: () => ({}), saveConfig: () => ({}), listModels: async () => ({}), probe: async () => ({}), test: async () => ({}), testProxy: async () => ({}), run: async () => ({}),
+    usageSummary: () => ({}), linkUsage: async () => 0, historyDays: () => ({}), historyPage: () => ({}), historyItem: () => null, historyOpen: async () => ({}) };
+  const service = { ...base,
+    applied: (id, rep) => { seen.applied = [id, rep.ok]; return { recorded: true }; },
+    modelInfo: async (o) => { seen.info = o; return { model: o.model, found: true }; },
+    promo: async () => ({ v: 1, enabled: true, id: "x" }),
+    promoOpen: async () => { seen.open = true; return { opened: true }; } };
+  const a = await startOptimizerBridge(service);
+  try {
+    let r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/applied", headers: a.ok, body: { runId: "0123456789abcdef", ok: true } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.recorded, true);
+    assert.deepEqual(seen.applied, ["0123456789abcdef", true]);
+    r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/model-info", headers: a.ok, body: { model: "m".repeat(300), refresh: true } });
+    assert.equal(r.json.info.model.length, 200);
+    assert.equal(seen.info.refresh, true);
+    r = await rawRequest(a.port, { path: "/v1/optimizer/promo", headers: { host: a.host, "x-agp-token": a.bridge.token } });
+    assert.equal(r.json.promo.id, "x");
+    r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/promo/open", headers: a.ok, body: {} });
+    assert.equal(r.status, 200);
+    assert.equal(seen.open, true);
+    // run 透传 applyReport（只认布尔 true）
+  } finally { a.bridge.dispose(); }
+  const b = await startOptimizerBridge(base);
+  try {
+    assert.equal((await rawRequest(b.port, { method: "POST", path: "/v1/optimizer/applied", headers: b.ok, body: { runId: "x" } })).status, 404);
+    assert.equal((await rawRequest(b.port, { path: "/v1/optimizer/promo", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
+  } finally { b.bridge.dispose(); }
 });

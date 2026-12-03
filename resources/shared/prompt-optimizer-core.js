@@ -21,6 +21,7 @@ const Llm = require("./optimizer-llm");
 const Project = require("./optimizer-project");
 const Usage = require("./optimizer-usage");
 const History = require("./optimizer-history");
+const Catalog = require("./model-catalog");
 
 const { optError } = Llm;
 
@@ -33,25 +34,63 @@ const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
   source: "builtin",
   builtin: Object.freeze({ modelId: "" }),
-  custom: Object.freeze({ url: "", apiKey: "", protocol: "auto", model: "", thinking: "auto", timeoutSec: 120, resolved: null }),
+  // effort：第三方模型的思考等级（第 2 条）。"" = 按 models.dev 目录默认（有档位以 high 为主），off = 关闭思考，其余为具体档位
+  custom: Object.freeze({ url: "", apiKey: "", protocol: "auto", model: "", thinking: "auto", effort: "", timeoutSec: 120, resolved: null }),
   proxy: Object.freeze({ mode: "follow", url: "" }),
   defaultMode: "normal",
   deepMaxRounds: 5,
   animation: "auto",
   // 优化历史：完整记录每次流程（写在 DLL 日志目录下，默认保留 7 天）
   history: Object.freeze({ enabled: true, keepDays: 7 }),
+  // 模型降级回退（第 1 条）：主模型失败时依次改用；每项为内置 { source:"builtin", modelId } 或同一自定义接口下的 { source:"custom", model }
+  fallback: Object.freeze([]),
 });
 
 const ENUMS = Object.freeze({
   source: ["builtin", "custom"],
   protocol: ["auto", ...Llm.PROTOCOLS],
   thinking: ["auto", "on", "off"],
+  // 第三方思考等级：models.dev 的 reasoning_options 档位（实测出现过的全部值）+ 默认 / 开 / 关
+  effort: ["", "off", "on", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
   proxyMode: ["follow", "custom", "direct"],
   defaultMode: ["normal", "deep"],
   // 进度动画：auto（普通 = 环形，深层 = 步进）、random（每次随机一套），其余为具体风格（数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志）
   animation: ["auto", "random", "ring", "steps", "fill", "matrix", "cyber", "hud", "stars", "term"],
 });
 const MAX_INPUT_CHARS = 32000;
+/**
+ * 回退链长度的硬上限（配置校验用）。界面按“内置模型数 + 第三方模型数”限制可添加的数量（第 1 条），
+ * 这两个数取决于运行时拉到的清单，校验层只兜一个足够大的上限，防止配置文件被写入异常长的列表。
+ */
+const MAX_FALLBACK = 50;
+const MODEL_ID_RE = /^[a-z0-9][a-z0-9._-]{0,119}$/i;
+
+/**
+ * 回退链规整：只接受两种形状、去重（与主模型相同的项在运行时跳过）、最多 MAX_FALLBACK 项。
+ * strict 为真时遇到非法项返回 null（页面提交整笔拒绝），否则丢弃非法项（读配置文件时宽松）。
+ * @param {any} list @param {boolean} [strict]
+ * @returns {({ source: "builtin", modelId: string } | { source: "custom", model: string })[] | null}
+ */
+function cleanFallback(list, strict) {
+  if (!Array.isArray(list)) return strict ? null : [];
+  if (strict && list.length > MAX_FALLBACK) return null;
+  /** @type {any[]} */
+  const out = [];
+  const seen = new Set();
+  for (const f of list) {
+    /** @type {any} */
+    let e = null;
+    if (f && typeof f === "object" && f.source === "builtin" && typeof f.modelId === "string" && MODEL_ID_RE.test(f.modelId)) e = { source: "builtin", modelId: f.modelId };
+    else if (f && typeof f === "object" && f.source === "custom" && typeof f.model === "string" && f.model.trim() && f.model.length <= 200 && !/[\r\n\0]/.test(f.model)) e = { source: "custom", model: f.model.trim() };
+    if (!e) { if (strict) return null; continue; }
+    const k = e.source === "builtin" ? `b:${e.modelId}` : `c:${e.model}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(e);
+    if (out.length >= MAX_FALLBACK) break;
+  }
+  return out;
+}
 
 /** @param {string} home */
 function configPath(home = os.homedir()) {
@@ -76,13 +115,14 @@ function sanitizeConfig(raw) {
     v: 1,
     enabled: r.enabled !== false,
     source: pick(r.source, ENUMS.source, DEFAULT_CONFIG.source),
-    builtin: { modelId: /^[a-z0-9][a-z0-9._-]{0,119}$/i.test(String(b.modelId || "")) ? String(b.modelId) : "" },
+    builtin: { modelId: MODEL_ID_RE.test(String(b.modelId || "")) ? String(b.modelId) : "" },
     custom: {
       url: str(c.url, 500),
       apiKey: str(c.apiKey, 500),
       protocol: pick(c.protocol, ENUMS.protocol, "auto"),
       model: str(c.model, 200),
       thinking: pick(c.thinking, ENUMS.thinking, "auto"),
+      effort: pick(c.effort, ENUMS.effort, ""),
       timeoutSec: int(c.timeoutSec, 10, 600, 120),
       resolved: res,
     },
@@ -91,6 +131,7 @@ function sanitizeConfig(raw) {
     deepMaxRounds: int(r.deepMaxRounds, 1, 10, 5),
     animation: pick(r.animation, ENUMS.animation, "auto"),
     history: { enabled: hi.enabled !== false, keepDays: int(hi.keepDays, 1, 30, 7) },
+    fallback: /** @type {any[]} */ (cleanFallback(r.fallback)),
   };
 }
 
@@ -127,7 +168,7 @@ function applyPatch(cfg, patch) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw optError("badConfig", "patch");
   const next = JSON.parse(JSON.stringify(cfg));
   const bad = (/** @type {string} */ k) => { throw optError("badConfig", k); };
-  const allowed = { enabled: 1, source: 1, builtin: 1, custom: 1, proxy: 1, defaultMode: 1, deepMaxRounds: 1, animation: 1, history: 1 };
+  const allowed = { enabled: 1, source: 1, builtin: 1, custom: 1, proxy: 1, defaultMode: 1, deepMaxRounds: 1, animation: 1, history: 1, fallback: 1 };
   for (const k of Object.keys(patch)) if (!(k in allowed)) bad(k);
   if ("enabled" in patch) { if (typeof patch.enabled !== "boolean") bad("enabled"); next.enabled = patch.enabled; }
   if ("source" in patch) { if (!ENUMS.source.includes(patch.source)) bad("source"); next.source = patch.source; }
@@ -141,7 +182,7 @@ function applyPatch(cfg, patch) {
   }
   if ("custom" in patch) {
     const c = patch.custom;
-    const keys = ["url", "apiKey", "protocol", "model", "thinking", "timeoutSec"];
+    const keys = ["url", "apiKey", "protocol", "model", "thinking", "effort", "timeoutSec"];
     if (!c || typeof c !== "object" || Object.keys(c).some((k) => !keys.includes(k))) bad("custom");
     let reset = false;
     if ("url" in c) {
@@ -163,6 +204,8 @@ function applyPatch(cfg, patch) {
       next.custom.model = c.model.trim();
     }
     if ("thinking" in c) { if (!ENUMS.thinking.includes(c.thinking)) bad("custom.thinking"); next.custom.thinking = c.thinking; }
+    // 思考等级（第 2 条）：只接受 models.dev 出现过的档位与默认 / 开 / 关
+    if ("effort" in c) { if (!ENUMS.effort.includes(c.effort)) bad("custom.effort"); next.custom.effort = c.effort; }
     if ("timeoutSec" in c) { if (!Number.isInteger(c.timeoutSec) || c.timeoutSec < 10 || c.timeoutSec > 600) bad("custom.timeoutSec"); next.custom.timeoutSec = c.timeoutSec; }
     if (reset) next.custom.resolved = null;
   }
@@ -182,6 +225,12 @@ function applyPatch(cfg, patch) {
     if (!hi || typeof hi !== "object" || Object.keys(hi).some((k) => k !== "enabled" && k !== "keepDays")) bad("history");
     if ("enabled" in hi) { if (typeof hi.enabled !== "boolean") bad("history.enabled"); next.history.enabled = hi.enabled; }
     if ("keepDays" in hi) { if (!Number.isInteger(hi.keepDays) || hi.keepDays < 1 || hi.keepDays > 30) bad("history.keepDays"); next.history.keepDays = hi.keepDays; }
+  }
+  if ("fallback" in patch) {
+    // 回退链（第 1 条）：整表替换；任何一项不合法整笔拒绝
+    const list = cleanFallback(patch.fallback, true);
+    if (!list) bad("fallback");
+    next.fallback = list;
   }
   return sanitizeConfig(next);
 }
@@ -274,21 +323,74 @@ const PROMPTS = Object.freeze({
     "{\"keywords\":[\"关键字1\",\"关键字2\"],\"reason\":\"一句话说明选择理由\"}",
   ].join("\n"),
 
-  /** 深层：判断检索结果是否足够，不足则给新关键字 */
+  /**
+   * 深层：判断是否已理解需求（第 7 条）。旧版只问“代码上下文是否充分”（改哪些文件 / 现在怎么实现 / 约束三点都明确），
+   * 片段级检索对大需求永远凑不齐，日志里 3 次运行 4 次判断全是“不充分”、全部跑满 5 轮。
+   * 现在改为结构化的理解度自评，是否停止由宿主代码按 judgeDecision 的规则判定（不只信模型报的数字）。
+   */
   judge: [
-    "你在判断已检索到的代码上下文是否足以把开发者的需求改写成精确、可执行的提示词。",
+    "你在判断：结合本会话里到目前为止检索到的全部 <code_context>，你是否已经完全理解开发者的真实需求和目标，足以把它改写成精确、可执行的提示词。",
     "",
-    "判断标准——以下三点都基本明确即为“充分”：",
-    "1. 需要修改或新增哪些文件 / 函数；",
-    "2. 相关功能现在是怎么实现的；",
-    "3. 需要遵守的约束（接口、数据格式、调用方、配置等）。",
+    "核心准则：直到你有 95% 的信心完全理解开发者的真实需求和目标。通常 1~2 轮检索就够；信心够了就停止，不要为了用满轮数而继续检索。",
     "",
-    "如果不充分，给出 1 到 5 个新的检索关键字用来补齐缺失的信息：不得与 <used_keywords> 重复，优先选择在已有片段中出现、但还没有展开查看的标识符。",
+    "逐项写出你的理解（每项一句话；还说不清的留空字符串）：",
+    "- goal：开发者最终要达成什么结果；",
+    "- scope：需要修改或新增的文件 / 函数 / 模块；",
+    "- constraints：必须遵守的接口、数据格式、调用方、配置与兼容性约束；",
+    "- acceptance：怎样验证做对了。",
+    "",
+    "gaps 列出仍不清楚的点：能通过检索代码补齐的标 \"searchable\":true；只能由开发者本人回答的（业务取舍、偏好、外部信息）标 false——这类缺口不必再检索，最终提示词里会写成「[待确认：…]」。",
+    "需要继续检索时，给出 1 到 5 个新关键字来补齐 searchable 的缺口：不得与 <used_keywords> 重复，优先选择在已有片段中出现、但还没有展开查看的标识符。",
+    "confidence 是你对“已完全理解真实需求和目标”的把握（0 到 100 的整数），不是代码覆盖率。",
     "",
     "只输出一个 JSON 对象，不要任何其它文字：",
-    "{\"sufficient\":true,\"understanding\":\"目前对需求与相关代码的理解，不超过 200 字\",\"keywords\":[]}",
+    "{\"confidence\":80,\"understanding\":\"目前对需求与相关代码的理解，不超过 200 字\",\"coverage\":{\"goal\":\"\",\"scope\":\"\",\"constraints\":\"\",\"acceptance\":\"\"},\"gaps\":[{\"q\":\"\",\"searchable\":true}],\"keywords\":[]}",
+  ].join("\n"),
+
+  /**
+   * 深层：整个流程共用的系统提示词（第 8 条：关键字 → 各轮判断 → 最终生成在同一个会话里进行，各阶段的具体要求放在当轮消息里）。
+   */
+  session: [
+    "你是资深提示词工程师，正在帮开发者把 IDE 对话框里随手写下的口语化需求，改写成编程 AI 智能体可以直接执行的结构化提示词。",
+    "整个过程在同一个会话里分阶段进行：① 提取检索关键字；② 每轮检索后判断是否已理解需求（可能多轮）；③ 输出最终提示词。",
+    "第一条消息给出 <project_root>、<project_tree> 与 <user_input>；之后每轮消息附上新检索到的 <code_context>（格式为“文件:行号”加片段）。",
+    "每个阶段的具体要求写在当轮消息的「本轮任务」里，严格按当轮要求的格式输出；你在前面各轮写下的理解与缺口在后续阶段继续有效。",
+    "核心准则：直到你有 95% 的信心完全理解开发者的真实需求和目标。",
   ].join("\n"),
 });
+
+/** 理解度达到该值（且覆盖完整、没有可检索的缺口）即停止检索 */
+const CONFIDENT = 95;
+/** 剩余上下文预算不足一轮检索的量时不再检索（旧版阈值 500，第 5 轮只剩约 1.1k 字，检索直接 0 命中，日志实测） */
+const MIN_ROUND_CHARS = 4000;
+
+/**
+ * 判断结果 → 是否停止检索（第 7 条）。“已理解 95%”的依据由代码判定，不只信模型自报的数字：
+ * - confident：confidence ≥ 95，且 coverage 四项（goal / scope / constraints / acceptance）都写出了理解，且没有能靠检索补齐的缺口；
+ * - userOnly：剩下的缺口都只能问开发者，继续检索补不齐（这些缺口会在最终提示词里写成「[待确认：…]」）；
+ * - noKeywords：没有新的检索方向；
+ * - 旧格式 {sufficient:true}（无 confidence）视为 confident。
+ * @param {any} j 模型返回的 JSON @param {Set<string>} used 已用过的关键字（小写）
+ */
+function judgeDecision(j, used) {
+  const text = (/** @type {any} */ v, /** @type {number} */ max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const raw = Number(j && j.confidence);
+  const confidence = j && j.confidence !== undefined && j.confidence !== null && Number.isFinite(raw) ? Math.max(0, Math.min(100, Math.round(raw))) : null;
+  const cov = j && j.coverage && typeof j.coverage === "object" ? j.coverage : {};
+  const coverage = { goal: text(cov.goal, 200), scope: text(cov.scope, 200), constraints: text(cov.constraints, 200), acceptance: text(cov.acceptance, 200) };
+  const covered = Object.values(coverage).every(Boolean);
+  const gaps = (Array.isArray(j && j.gaps) ? j.gaps : []).slice(0, 8)
+    .map((/** @type {any} */ g) => (typeof g === "string" ? { q: text(g, 200), searchable: true } : { q: text(g && g.q, 200), searchable: !(g && g.searchable === false) }))
+    .filter((g) => g.q);
+  const searchable = gaps.filter((g) => g.searchable);
+  const keywords = sanitizeKeywords(j && j.keywords).filter((k) => !used.has(k.toLowerCase()));
+  let stop = "";
+  if (confidence === null && j && j.sufficient === true) stop = "confident";
+  else if (confidence !== null && confidence >= CONFIDENT && covered && !searchable.length) stop = "confident";
+  else if (gaps.length && !searchable.length) stop = "userOnly";
+  else if (!keywords.length) stop = "noKeywords";
+  return { stop, confidence, coverage, gaps, keywords };
+}
 
 /**
  * 组装用户消息（各段用标签包住，便于模型区分）。
@@ -369,17 +471,19 @@ const CONTEXT_MAX_CHARS = 40000;
 
 /**
  * 执行一次优化（项目路径已由调用方确认）。
- * 事件：{type:"step", step:"connect"|"tree"|"keywords"|"search"|"thinking", round?, total?}、{type:"info", …}、{type:"done", result, …}
+ * 事件：{type:"step", step:"connect"|"tree"|"keywords"|"search"|"thinking", round?, total?}、{type:"info", …}、
+ *   {type:"progress", purpose, phase:"start"|"stream"|"done", sent?, think?, text?}（第 6 条：发送量 / 已思考 / 已生成字数）、{type:"done", result, conv, …}
+ * 深层流程（第 7/8 条）：同一逻辑会话里 关键字 → 检索 + 理解度判断（理解度达标 / 无新命中 / 预算不足 / 只剩需问开发者的缺口 即停，最大轮数只是上限）→ 最终生成。
  * @param {{
  *   mode: "normal" | "deep",
  *   input: string,
  *   root: string,
- *   provider: { connect: () => Promise<{ label: string, thinking: boolean, protocol: string }>, generate: (system: string, prompt: string) => Promise<string> },
+ *   provider: { connect: () => Promise<{ label: string, thinking: boolean, protocol: string }>, generate: (system: string, prompt: string, o?: any) => Promise<string>, chat?: (system: string, messages: { role: "user" | "assistant", content: string }[], o?: any) => Promise<string>, label?: () => string, meter?: any },
  *   maxRounds?: number,
  *   signal?: AbortSignal,
  *   emit?: (ev: any) => void,
  *   listFiles?: typeof Project.listProjectFiles,
- *   trace?: (ev: { kind: "call" | "tree" | "keywords" | "search" | "judge", [k: string]: any }) => void,
+ *   trace?: (ev: { kind: "call" | "tree" | "keywords" | "search" | "judge" | "conv", [k: string]: any }) => void,
  * }} p
  */
 async function runOptimize(p) {
@@ -390,31 +494,75 @@ async function runOptimize(p) {
   const check = () => { if (p.signal && p.signal.aborted) throw optError("cancelled"); };
   const deep = p.mode === "deep";
   const maxRounds = Math.min(10, Math.max(1, Number(p.maxRounds) || 5));
+  const pv = /** @type {any} */ (p.provider);
   /**
-   * 带记录的模型调用：用途、完整系统提示词与用户消息、原始回复、耗时、本次用量（计量器前后差值）。
-   * @param {"keywords" | "judge" | "final"} purpose
+   * 逻辑会话（第 8 条）：一次优化的全部模型调用共用一个会话 ID 与一条消息链。
+   * 旧版每次调用都是全新的 [system, user]，关键字阶段的理由、上一轮的理解都不会传给下一轮，最终生成也看不到；
+   * 现在关键字 → 各轮判断 → 最终生成依次追加在同一条链上（上一轮回复原样回传），代码片段每轮只追加新的部分。
    */
-  const caller = (purpose) => ({
-    /** @param {string} system @param {string} user */
-    async generate(system, user) {
-      const t0 = Date.now();
-      const m = /** @type {any} */ (p.provider).meter;
-      const before = m ? { input: m.input, output: m.output, thinking: m.thinking, cache: m.cache } : null;
-      const usage = () => (m && before ? { input: m.input - before.input, output: m.output - before.output, thinking: m.thinking - before.thinking, cache: m.cache - before.cache } : null);
-      try {
-        const out = await p.provider.generate(system, user);
-        trace({ kind: "call", purpose, system, prompt: user, response: out, ms: Date.now() - t0, usage: usage() });
-        return out;
-      } catch (e) {
-        const err = /** @type {any} */ (e);
-        trace({ kind: "call", purpose, system, prompt: user, response: "", ms: Date.now() - t0, usage: usage(), error: String(err.code || "internal"), detail: String(err.detail || "").slice(0, 300) });
-        throw e;
+  const conv = { id: crypto.randomBytes(6).toString("hex"), /** @type {{ role: "user" | "assistant", content: string }[]} */ messages: [] };
+
+  /**
+   * 带记录的模型调用：用途、会话 ID 与轮次、系统提示词、本轮用户消息、原始回复、耗时、本次用量（计量器前后差值）、实际模型。
+   * 进度（第 6 条）：自定义接口流式时每 250 ms 推送一次已思考 / 已生成字数；调用开始时推送本次发送量（内置接口不流式，页面按耗时显示）。
+   * @param {"keywords" | "judge" | "final"} purpose @param {string} system @param {{ role: "user" | "assistant", content: string }[]} messages
+   */
+  const call = async (purpose, system, messages) => {
+    const t0 = Date.now();
+    const m = pv.meter;
+    const before = m ? { input: m.input, output: m.output, thinking: m.thinking, cache: m.cache } : null;
+    const usage = () => (m && before ? { input: m.input - before.input, output: m.output - before.output, thinking: m.thinking - before.thinking, cache: m.cache - before.cache } : null);
+    const last = messages[messages.length - 1];
+    const sentChars = system.length + messages.reduce((a, x) => a + x.content.length, 0);
+    const turn = messages.filter((x) => x.role === "user").length;
+    emit({ type: "progress", purpose, phase: "start", sent: Llm.estimateTokens(system) + messages.reduce((a, x) => a + Llm.estimateTokens(x.content), 0), think: 0, text: 0 });
+    let lastAt = 0;
+    const onDelta = (/** @type {{ text: string, think: string }} */ s) => {
+      const now = Date.now();
+      if (now - lastAt < 250) return;
+      lastAt = now;
+      emit({ type: "progress", purpose, phase: "stream", think: s.think.length, text: s.text.length });
+    };
+    const model = () => (typeof pv.label === "function" ? String(pv.label()) : "");
+    try {
+      const out = typeof pv.chat === "function" ? await pv.chat(system, messages, { onDelta }) : await pv.generate(system, last.content);
+      emit({ type: "progress", purpose, phase: "done", text: out.length });
+      trace({ kind: "call", purpose, conv: conv.id, turn, model: model(), system, prompt: last.content, sent: sentChars, response: out, ms: Date.now() - t0, usage: usage() });
+      return out;
+    } catch (e) {
+      const err = /** @type {any} */ (e);
+      trace({ kind: "call", purpose, conv: conv.id, turn, model: model(), system, prompt: last.content, sent: sentChars, response: "", ms: Date.now() - t0, usage: usage(), error: String(err.code || "internal"), detail: String(err.detail || "").slice(0, 300) });
+      throw e;
+    }
+  };
+  /** 在会话里发一轮：用户消息与回复都追加到消息链 @param {"keywords" | "judge" | "final"} purpose @param {string} content */
+  const turnText = async (purpose, content) => {
+    const msgs = [...conv.messages, { role: /** @type {"user"} */ ("user"), content }];
+    const out = await call(purpose, PROMPTS.session, msgs);
+    conv.messages = [...msgs, { role: "assistant", content: out }];
+    return out;
+  };
+  /**
+   * 在会话里要一个 JSON：解析失败带提醒重试一次；无论成败，本轮消息（含项目结构或新片段）都留在消息链里，后续轮次仍能看到。
+   * @param {"keywords" | "judge"} purpose @param {string} content @param {(j: any) => boolean} valid
+   */
+  const turnJson = async (purpose, content, valid) => {
+    for (let i = 0; i < 2; i++) {
+      const msgs = [...conv.messages, { role: /** @type {"user"} */ ("user"), content: i ? `${content}\n\n只输出一个 JSON 对象。` : content }];
+      const out = await call(purpose, PROMPTS.session, msgs);
+      const j = parseJsonLoose(out);
+      const ok = Boolean(j && valid(j));
+      if (ok || i === 1) {
+        conv.messages = [...msgs, { role: "assistant", content: out }];
+        return ok ? j : null;
       }
-    },
-  });
+    }
+    return null;
+  };
+  const task = (/** @type {string} */ title, /** @type {string} */ body) => `## 本轮任务：${title}\n${body}`;
 
   emit({ type: "step", step: "connect" });
-  const info = await p.provider.connect();
+  const info = await pv.connect();
   emit({ type: "info", step: "connect", model: info.label, thinking: info.thinking, protocol: info.protocol });
 
   check();
@@ -424,13 +572,18 @@ async function runOptimize(p) {
   emit({ type: "info", step: "tree", files: list.total, source: list.source, truncated: list.truncated });
   trace({ kind: "tree", files: list.total, source: list.source, truncated: list.truncated, chars: tree.length });
 
-  let context = "";
   let rounds = 0;
   let hits = 0;
-  if (deep) {
+  let result = "";
+  if (!deep) {
+    // 普通优化：单次调用（与旧版相同）
+    check();
+    emit({ type: "step", step: "thinking", thinking: info.thinking });
+    result = cleanResult(await call("final", PROMPTS.final, [{ role: "user", content: buildUserMessage({ root: p.root, tree, input: p.input }) }]));
+  } else {
     check();
     emit({ type: "step", step: "keywords" });
-    const kj = await askJson(caller("keywords"), PROMPTS.keywords, buildUserMessage({ root: p.root, tree, input: p.input }), (j) => Array.isArray(j.keywords));
+    const kj = await turnJson("keywords", `${buildUserMessage({ root: p.root, tree, input: p.input })}\n\n${task("提取检索关键字", PROMPTS.keywords)}`, (j) => Array.isArray(j.keywords));
     let keywords = sanitizeKeywords(kj && kj.keywords);
     const fellBack = !keywords.length;
     if (fellBack) keywords = fallbackKeywords(p.input);
@@ -440,8 +593,10 @@ async function runOptimize(p) {
     const used = new Set();
     const seen = new Set();
     const cache = Project.createFileCache(p.root);
-    const sections = [];
     let chars = 0;
+    /** 本轮新检索到、还没发给模型的片段（判断时随消息发出；没判断就结束时随最终生成发出） */
+    let pending = "";
+    let stop = keywords.length ? "" : "noKeywords";
     for (let round = 1; round <= maxRounds && keywords.length; round++) {
       check();
       rounds = round;
@@ -451,33 +606,48 @@ async function runOptimize(p) {
       hits += r.count;
       if (r.text) {
         const sec = `## 第 ${round} 轮（${keywords.join(", ")}）\n${r.text}`;
-        sections.push(sec);
+        pending = pending ? `${pending}\n\n${sec}` : sec;
         chars += sec.length;
       }
       emit({ type: "info", step: "search", round, hits: r.count, totalHits: hits });
       // 历史里保存本轮命中的文件、行号与代码片段
       trace({ kind: "search", round, keywords, count: r.count, partial: r.partial, hits: r.hits });
-      // 最后一轮或上下文预算已满：不再判断，直接进入生成
-      if (round === maxRounds || chars >= CONTEXT_MAX_CHARS - 500) break;
-      check();
-      const jj = await askJson(caller("judge"), PROMPTS.judge, buildUserMessage({ root: p.root, tree, input: p.input, used: [...used], context: sections.join("\n\n") }), (j) => typeof j.sufficient === "boolean");
-      // 判断失败按“充分”处理，避免卡在检索环节
-      if (!jj || jj.sufficient) {
-        trace({ kind: "judge", round, parsed: Boolean(jj), sufficient: true, understanding: jj ? String(jj.understanding || "").slice(0, 600) : "", keywords: [] });
-        emit({ type: "info", step: "search", round, sufficient: true, understanding: jj ? String(jj.understanding || "").slice(0, 300) : "" });
+      // 停止条件（第 7 条）：最大轮数只是上限；本轮没有新命中、上下文预算不够再检索一轮时不再判断，直接生成
+      if (round > 1 && r.count === 0) stop = "noHits";
+      else if (round === maxRounds) stop = "maxRounds";
+      else if (CONTEXT_MAX_CHARS - chars < MIN_ROUND_CHARS) stop = "budget";
+      if (stop) {
+        emit({ type: "info", step: "search", round, stop });
+        trace({ kind: "judge", round, parsed: false, sufficient: true, stop, understanding: "", keywords: [] });
         break;
       }
-      keywords = sanitizeKeywords(jj.keywords).filter((k) => !used.has(k.toLowerCase()));
-      trace({ kind: "judge", round, parsed: true, sufficient: false, understanding: String(jj.understanding || "").slice(0, 600), keywords });
+      check();
+      const ctx = pending ? `<code_context round="${round}">\n${pending}\n</code_context>\n\n` : `<code_context round="${round}">\n（本轮没有新的命中）\n</code_context>\n\n`;
+      pending = "";
+      const judgeAsk = `${ctx}<used_keywords>\n${[...used].join(", ")}\n</used_keywords>\n\n${task(`判断是否已理解需求（第 ${round} 轮检索后）`, PROMPTS.judge)}`;
+      const jj = await turnJson("judge", judgeAsk, (j) => typeof j.confidence === "number" || typeof j.confidence === "string" || typeof j.sufficient === "boolean");
+      // 判断失败按“已理解”处理，避免卡在检索环节
+      const d = jj ? judgeDecision(jj, used) : { stop: "judgeFail", confidence: null, coverage: null, gaps: [], keywords: [] };
+      const understanding = jj ? String(jj.understanding || "").slice(0, 600) : "";
+      emit({ type: "info", step: "search", round, confidence: d.confidence, understanding: understanding.slice(0, 300), stop: d.stop, sufficient: Boolean(d.stop) });
+      trace({ kind: "judge", round, parsed: Boolean(jj), sufficient: Boolean(d.stop), stop: d.stop, confidence: d.confidence, coverage: d.coverage, gaps: d.gaps, understanding, keywords: d.stop ? [] : d.keywords });
+      if (d.stop) { stop = d.stop; break; }
+      keywords = d.keywords;
     }
-    context = sections.join("\n\n");
-  }
 
-  check();
-  emit({ type: "step", step: "thinking", thinking: info.thinking });
-  const result = cleanResult(await caller("final").generate(PROMPTS.final, buildUserMessage({ root: p.root, tree, input: p.input, context })));
+    check();
+    emit({ type: "step", step: "thinking", thinking: info.thinking });
+    const ctx = pending ? `<code_context round="${rounds}">\n${pending}\n</code_context>\n\n` : "";
+    const finalAsk = `${ctx}${task("输出最终提示词", [
+      "本会话前面各轮消息里的 <project_root>、<project_tree>、<user_input> 与各轮 <code_context> 都是输入；你在各轮判断里写下的理解、覆盖与缺口也要用上，仍无法确认的写成「[待确认：具体问题]」。",
+      "",
+      PROMPTS.final,
+    ].join("\n"))}`;
+    result = cleanResult(await turnText("final", finalAsk));
+    trace({ kind: "conv", id: conv.id, turns: conv.messages.length / 2, stop });
+  }
   if (!result) throw optError("emptyResult");
-  const done = { type: "done", result, model: info.label, elapsedMs: Date.now() - started, rounds, hits };
+  const done = { type: "done", result, model: typeof pv.label === "function" ? String(pv.label()) || info.label : info.label, elapsedMs: Date.now() - started, rounds, hits, conv: conv.id };
   emit(done);
   return done;
 }
@@ -485,6 +655,85 @@ async function runOptimize(p) {
 // ============================================================
 // 服务门面（数据桥调用）
 // ============================================================
+
+// ============================================================
+// 礼物入口（第 3 条）：设置面板角落的赠送活动，内容来自在线 JSON（改仓库文件即可实时生效）
+// ============================================================
+
+const PROMO_RAW = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/resources/promo/gift.json";
+/** 直连优先，失败依次走镜像（与在线安装脚本 / 插件更新使用的镜像一致） */
+const PROMO_URLS = Object.freeze([PROMO_RAW, `https://gh-proxy.com/${PROMO_RAW}`, `https://wget.la/${PROMO_RAW}`]);
+const PROMO_TTL_MS = 6 * 3600000;
+const PROMO_RETRY_MS = 30 * 60000;
+/**
+ * 内置默认内容（在线 JSON 取不到时使用）。平台名称、套餐内容、领取链接待补充：
+ * 改 resources/promo/gift.json 并推送到 main 分支即可在线生效；正式发布前把这里同步成最终文案。
+ */
+const DEFAULT_PROMO = Object.freeze({
+  v: 1, enabled: true, id: "default", platform: "xxx", package: "xxx", url: "", code: "",
+  title: { zh: "免费 {platform} 平台 助力赠送 {package} 套餐余额", en: "Free {package} credit on {platform}", ru: "Бесплатный пакет {package} на {platform}" },
+  body: {
+    zh: "可用于语义优化（优化语义表达）：领取后在「自定义接口」填入该平台的接口地址与 API Key 即可使用。",
+    en: "Use it for prompt optimization: after claiming, enter the platform's API URL and key under Custom API.",
+    ru: "Подходит для оптимизации запросов: после получения укажите адрес API и ключ платформы в разделе «Свой API».",
+  },
+  button: { zh: "前往领取", en: "Claim", ru: "Получить" },
+});
+
+/**
+ * 在线活动内容校验：未知字段丢弃，文字限长，链接只接受不带账号的 https（页面不会拿到任意地址去打开）。
+ * @param {any} raw @returns {any}
+ */
+function sanitizePromo(raw) {
+  const r = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  if (!r || r.v !== 1) return null;
+  const s = (/** @type {any} */ v, /** @type {number} */ max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const map = (/** @type {any} */ v, /** @type {number} */ max) => {
+    /** @type {Record<string, string>} */
+    const out = {};
+    if (v && typeof v === "object") for (const k of ["zh", "en", "ru"]) { const t = s(v[k], max); if (t) out[k] = t; }
+    return out;
+  };
+  let url = "";
+  try {
+    const u = new URL(s(r.url, 500));
+    if (u.protocol === "https:" && !u.username && !u.password) url = u.toString();
+  } catch { url = ""; }
+  const until = s(r.until, 40);
+  const expired = until && Number.isFinite(Date.parse(until)) && Date.parse(until) < Date.now();
+  return {
+    v: 1, enabled: r.enabled === true && !expired, id: s(r.id, 60) || "default",
+    platform: s(r.platform, 60), package: s(r.package, 80), url, code: s(r.code, 80),
+    title: map(r.title, 120), body: map(r.body, 600), button: map(r.button, 30),
+  };
+}
+
+/** 进程退出时要同步执行的收尾（多个服务实例共用一个 exit 监听，避免监听器堆积） */
+const EXIT_FLUSHERS = new Set();
+let exitHooked = false;
+/** @param {() => void} fn */
+function onProcessExit(fn) {
+  EXIT_FLUSHERS.add(fn);
+  if (exitHooked) return;
+  exitHooked = true;
+  process.once("exit", () => { for (const f of EXIT_FLUSHERS) { try { f(); } catch { /* 退出阶段忽略 */ } } });
+}
+
+/** 页面回报的写入结果规整（只留排查需要的字段，防止页面塞入大数据） @param {any} b */
+function sanitizeApply(b) {
+  const r = b && typeof b === "object" ? b : {};
+  const M = ["beforeinput", "insertText", "paste"];
+  const R = ["ok", "noop", "caret", "other", "noSel"];
+  const n = (/** @type {any} */ v) => (Number.isInteger(v) && v >= 0 ? Math.min(v, 10000000) : 0);
+  return {
+    ok: r.ok === true,
+    how: M.includes(r.how) ? r.how : "",
+    tries: (Array.isArray(r.tries) ? r.tries : []).slice(0, 6).filter((t) => t && M.includes(t.m) && R.includes(t.r)).map((t) => ({ m: t.m, r: t.r, b: n(t.b), a: n(t.a) })),
+    restored: typeof r.restored === "boolean" ? r.restored : null,
+    skip: r.skip === "changed" || r.skip === "rich" ? r.skip : "",
+    at: Date.now(),
+  };
+}
 
 /**
  * @param {{
@@ -501,6 +750,7 @@ async function runOptimize(p) {
  *   now?: () => number,
  *   historyDirs?: { own: () => string[], peer?: () => string[] },
  *   openPath?: (dir: string) => any,
+ *   openUrl?: (url: string) => any,
  * }} deps
  */
 function createOptimizerService(deps = {}) {
@@ -532,13 +782,65 @@ function createOptimizerService(deps = {}) {
     if (cfg.proxy.mode === "custom") return parseProxyUrl(cfg.proxy.url);
     try { return deps.getFollowProxy ? deps.getFollowProxy() || null : null; } catch { return null; }
   };
-  /** @param {ReturnType<typeof sanitizeConfig>} cfg @param {any} ctx */
-  const provider = (cfg, ctx) => Llm.createProvider(cfg, {
+  /**
+   * 模型能力目录（第 2 条）：models.dev，缓存在 ~/.gemini/antigravity-proxy/model-catalog.json，72 小时刷新一次（走与自定义接口相同的代理设置）。
+   * 没有 request（旧宿主 / 测试）时只读缓存，不联网。
+   */
+  const catalog = Catalog.createCatalog({
+    file: path.join(home, ".gemini", "antigravity-proxy", "model-catalog.json"),
+    fetcher: deps.request,
+    proxy: () => proxyFor(load()),
+    now: deps.now,
+    log,
+  });
+  /** 查模型能力（失败按未收录） @param {string} model */
+  const capsOf = (model) => { try { const r = catalog.lookup(model); return r ? r.caps : null; } catch { return null; } };
+  /**
+   * 模型提供者：主模型 + 回退链（第 1 条），共用一个计量器；思考参数按目录能力规划（第 2 条）。
+   * @param {ReturnType<typeof sanitizeConfig>} cfg @param {any} ctx
+   */
+  const provider = (cfg, ctx) => Llm.createChainProvider(cfg, {
     home, hubPort: ctx.hubPort, composerModelLabel: ctx.composerModelLabel, request: deps.request, proxy: proxyFor(cfg), signal: ctx.signal,
     listHubs: deps.listHubs,
+    modelCaps: capsOf,
+    onSwitch: ctx.onSwitch,
     saveResolved: (r) => mutate((c) => { c.custom.resolved = r; }),
     saveBuiltinModel: (id) => mutate((c) => { if (!c.builtin.modelId) c.builtin.modelId = id; }),
   });
+  /**
+   * 等页面回报“写入输入框”结果再落盘的历史记录（第 4/5 条排查用）：runId → { rec, timer }。
+   * 页面在 run 请求里声明 applyReport 才会等待；最多等 APPLY_WAIT_MS，超时照常写入；进程退出时同步写完。
+   */
+  const pendingHist = new Map();
+  const APPLY_WAIT_MS = 60000;
+  /** @param {string} id */
+  const flushHist = (id) => {
+    const p = pendingHist.get(id);
+    if (!p) return;
+    pendingHist.delete(id);
+    clearTimeout(p.timer);
+    history.record(p.rec);
+  };
+  const flushAll = () => { for (const id of [...pendingHist.keys()]) flushHist(id); };
+  onProcessExit(flushAll);
+  /** 礼物活动缓存：成功后 6 小时内不再请求；失败 30 分钟内不重试（期间用上次结果或内置默认） */
+  const promoState = { at: 0, tried: 0, /** @type {any} */ data: null };
+  async function loadPromo() {
+    const t = Date.now();
+    if (promoState.data && t - promoState.at < PROMO_TTL_MS) return promoState.data;
+    if (deps.request && t - promoState.tried >= PROMO_RETRY_MS) {
+      promoState.tried = t;
+      for (const url of PROMO_URLS) {
+        try {
+          const res = await /** @type {any} */ (deps.request)(url, { method: "GET", accept: "application/json", proxy: proxyFor(load()), timeoutMs: 8000, maxBytes: 64 * 1024 });
+          if (!res || res.status !== 200) continue;
+          const p = sanitizePromo(JSON.parse(Buffer.isBuffer(res.body) ? res.body.toString("utf8") : String(res.body || "")));
+          if (p) { promoState.data = p; promoState.at = t; return p; }
+        } catch { /* 换下一个地址 */ }
+      }
+    }
+    return promoState.data || sanitizePromo(DEFAULT_PROMO);
+  }
 
   return {
     configFile: file,
@@ -550,7 +852,11 @@ function createOptimizerService(deps = {}) {
       writeConfig(file, next);
       return maskConfig(next);
     },
-    /** 模型清单：source 未传时按已保存的来源 @param {{ hubPort?: number, source?: string, signal?: AbortSignal }} [o] */
+    /**
+     * 模型清单：source 未传时按已保存的来源。自定义接口的清单附带每个模型在 models.dev 里的能力（思考档位 / 能否关闭 / 上下文），
+     * 并顺带在后台刷新到期的目录。
+     * @param {{ hubPort?: number, source?: string, signal?: AbortSignal }} [o]
+     */
     async listModels(o = {}) {
       const cfg = load();
       const source = o.source === "custom" || o.source === "builtin" ? o.source : cfg.source;
@@ -562,6 +868,32 @@ function createOptimizerService(deps = {}) {
       if (!cfg.custom.url) throw optError("notConfigured", "url");
       const r = await Llm.listCustomModels(cfg.custom, { request: /** @type {any} */ (deps.request), proxy: proxyFor(cfg) }, { signal: o.signal });
       return { source, models: r.models, current: cfg.custom.model };
+    },
+    /**
+     * 第三方模型能力（第 2 条）：models.dev 里的思考档位、能否关闭、上下文；目录到期时先刷新（最多等 refresh 完成）。
+     * @param {{ model?: string, refresh?: boolean }} [o]
+     */
+    async modelInfo(o = {}) {
+      const model = typeof o.model === "string" ? o.model.trim().slice(0, 200) : load().custom.model;
+      let refreshed = "";
+      try { refreshed = await catalog.refresh(Boolean(o.refresh)); } catch { refreshed = "failed"; }
+      const hit = model ? catalog.lookup(model) : null;
+      const st = catalog.status();
+      return {
+        model,
+        found: Boolean(hit),
+        approx: Boolean(hit && hit.approx),
+        id: hit ? hit.caps.id : "",
+        reasoning: Boolean(hit && hit.caps.reasoning),
+        effort: hit ? hit.caps.effort : [],
+        toggle: Boolean(hit && hit.caps.toggle),
+        budget: hit ? hit.caps.budget : null,
+        context: hit ? hit.caps.context : 0,
+        output: hit ? hit.caps.output : 0,
+        // 按当前配置会发送的思考参数（页面据此显示“默认 = high”）
+        plan: hit ? Llm.planReasoning(load().custom.effort, hit.caps) : null,
+        catalogAt: st.fetchedAt, catalogModels: st.models, refreshed,
+      };
     },
     /** 自适应试探（自定义接口）：结果写回配置供后续直接使用 @param {{ signal?: AbortSignal }} [o] */
     async probe(o = {}) {
@@ -599,7 +931,7 @@ function createOptimizerService(deps = {}) {
     },
     /**
      * 执行一次优化：先确认项目路径（拿不到就不进入流程），再按模式走完各步骤。
-     * @param {{ mode?: string, input?: string, sessionId?: string, hubPort?: number, composerModelLabel?: string, pageRoots?: string[] }} req
+     * @param {{ mode?: string, input?: string, sessionId?: string, hubPort?: number, composerModelLabel?: string, pageRoots?: string[], applyReport?: boolean }} req
      * @param {(ev: any) => void} emit
      * @param {AbortSignal} [signal]
      */
@@ -624,7 +956,13 @@ function createOptimizerService(deps = {}) {
       emit({ type: "project", root: proj.root, source: proj.source });
       const mode = req.mode === "deep" ? "deep" : "normal";
       log("info", `提示词优化开始：${mode === "deep" ? "深层" : "普通"}，项目 ${proj.root}（来源 ${proj.source}），模型来源 ${cfg.source}`);
-      const pv = provider(cfg, { hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal });
+      // 降级回退时把“已切换到 xx 模型”当作一次连接信息推给页面（tap 在下面定义，先占位）
+      /** @type {(ev: any) => void} */
+      let tapRef = () => {};
+      const pv = provider(cfg, {
+        hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal,
+        onSwitch: (/** @type {any} */ sw) => tapRef({ type: "info", step: "connect", model: sw.info.label, thinking: sw.info.thinking, protocol: sw.info.protocol, fallback: { from: sw.from, code: sw.code } }),
+      });
       // 记账：运行 ID 随 done / error 事件交给页面（新对话发送后据此归属会话）；模型名取连接成功后的标签
       const runId = book.newRunId();
       const t0 = Date.now();
@@ -652,13 +990,26 @@ function createOptimizerService(deps = {}) {
       /** @param {any} ev */
       const traceEv = (ev) => {
         if (ev.kind === "call") { const { kind, ...c } = ev; rec.calls.push(c); return; }
-        if (ev.kind === "judge") { const s = stepOf("search", ev.round); if (s) s.info.judge = { parsed: ev.parsed, sufficient: ev.sufficient, understanding: ev.understanding, keywords: ev.keywords }; return; }
+        // 判断：理解度、四项覆盖、缺口与停止原因（第 7 条），历史详情里据此显示“理解度 xx% · 停止原因”
+        if (ev.kind === "judge") {
+          const s = stepOf("search", ev.round);
+          if (s) s.info.judge = { parsed: ev.parsed, sufficient: ev.sufficient, stop: ev.stop || "", confidence: ev.confidence ?? null, coverage: ev.coverage || null, gaps: ev.gaps || [], understanding: ev.understanding, keywords: ev.keywords };
+          return;
+        }
+        // 逻辑会话（第 8 条）：同一次优化的全部调用共用的会话 ID、轮数与最终停止原因
+        if (ev.kind === "conv") { rec.conv = { id: ev.id, turns: ev.turns, stop: ev.stop || "" }; return; }
         const s = stepOf(ev.kind, ev.kind === "search" ? ev.round : undefined);
         if (s) { const { kind, round, ...info } = ev; Object.assign(s.info, info); }
       };
       /** @param {any} ev */
       const tap = (ev) => {
+        // 进度（已思考 / 已生成字数）只推给页面，不进历史
+        if (ev.type === "progress") { emit(ev); return; }
         if (ev.type === "info" && ev.step === "connect" && ev.model) model = String(ev.model);
+        // 降级回退：记进历史（从哪个模型、因为什么错误切到哪个模型）
+        if (ev.type === "info" && ev.step === "connect" && ev.fallback) {
+          rec.fallbacks = [...(rec.fallbacks || []), { from: String(ev.fallback.from || ""), to: String(ev.model || ""), code: String(ev.fallback.code || ""), at: Date.now() - tStart }];
+        }
         if (ev.type === "step" && ev.step !== "project") rec.steps.push({ step: ev.step, ...(ev.step === "search" ? { round: ev.round } : {}), at: Date.now() - tStart, ms: 0, info: {} });
         if (ev.type === "info") {
           if (ev.step === "connect") { rec.model = String(ev.model || ""); rec.protocol = String(ev.protocol || ""); rec.thinking = ev.thinking === true; }
@@ -667,7 +1018,12 @@ function createOptimizerService(deps = {}) {
         }
         emit(ev.type === "done" ? { ...ev, runId } : ev);
       };
-      /** 收尾：补齐各步耗时、结果与用量后写入历史（写入失败只记日志） @param {string} result @param {any} [err] @param {any} [r] */
+      tapRef = tap;
+      /**
+       * 收尾：补齐各步耗时、结果与用量后写入历史（写入失败只记日志）。
+       * 成功且页面声明会回报写入结果时，先挂起等 /v1/optimizer/applied（最多 60 秒），回报到达后连同写入结果一起落盘。
+       * @param {string} result @param {any} [err] @param {any} [r]
+       */
       const writeHistory = (result, err, r) => {
         const end = Date.now() - tStart;
         for (let i = 1; i < rec.steps.length; i++) rec.steps[i].ms = (i + 1 < rec.steps.length ? rec.steps[i + 1].at : end) - rec.steps[i].at;
@@ -676,8 +1032,14 @@ function createOptimizerService(deps = {}) {
           model: rec.model || model, result, code: err ? String(err.code || "internal") : "", detail: err ? String(err.detail || "").slice(0, 500) : "",
           ms: end, output: r ? r.result : "", rounds: r ? r.rounds : rec.steps.filter((s) => s.step === "search").length,
           hits: r ? r.hits : rec.steps.reduce((a, s) => a + (s.step === "search" && Number(s.info.count) ? Number(s.info.count) : 0), 0),
-          usage: m ? { calls: m.calls, input: m.input, output: m.output, thinking: m.thinking, cache: m.cache, estimated: m.estimated } : null,
+          usage: m ? { calls: m.calls, input: m.input, output: m.output, thinking: m.thinking, cache: m.cache, estimated: m.estimated, byModel: m.byModel || {} } : null,
         });
+        if (result === "ok" && req.applyReport === true) {
+          const timer = setTimeout(() => flushHist(runId), APPLY_WAIT_MS);
+          if (typeof timer.unref === "function") timer.unref();
+          pendingHist.set(runId, { rec, timer });
+          return;
+        }
         history.record(rec);
       };
       let r;
@@ -696,7 +1058,19 @@ function createOptimizerService(deps = {}) {
       log("info", `提示词优化完成：用时 ${r.elapsedMs} ms，检索 ${r.rounds} 轮、命中 ${r.hits} 处，模型调用 ${pv.meter ? pv.meter.calls : 0} 次`);
       return { ...r, runId };
     },
-    /** 用量汇总（会话概览）：本会话 + 今天 @param {{ sessionId?: string, prices?: any }} q */
+    /**
+     * 页面回报“写入输入框”的结果（第 4/5 条排查）：并入挂起的历史记录后立即落盘；已落盘或不认识的运行 ID 忽略。
+     * @param {string} runId @param {any} rep
+     */
+    applied(runId, rep) {
+      const p = typeof runId === "string" ? pendingHist.get(runId) : null;
+      if (!p) return { recorded: false };
+      p.rec.apply = sanitizeApply(rep);
+      if (!p.rec.apply.ok) log("warn", `提示词优化结果未写入输入框：${p.rec.apply.skip || p.rec.apply.tries.map((/** @type {any} */ t) => `${t.m}=${t.r}`).join(" → ") || "—"}${p.rec.apply.restored === true ? "（已恢复原文）" : ""}`);
+      flushHist(runId);
+      return { recorded: true };
+    },
+    /** 用量汇总（会话概览 / 额度与用量）：本会话 + 今天 + 近 3 / 7 / 30 天区间，每段带按模型分组 @param {{ sessionId?: string, prices?: any }} q */
     usageSummary: (q) => book.summary(q),
     /**
      * 新对话发送后把之前的运行归到该会话。页面只能看到“出现了一个会话 ID”，可能是新建的，也可能是用户切到了旧会话，
@@ -715,6 +1089,16 @@ function createOptimizerService(deps = {}) {
       if (!Number.isFinite(created)) return 0;
       // 运行记录的 at 是结束时间，开始时间 = at - ms；留 2 秒时钟误差
       return book.link(ids, sessionId, (r) => r.at - r.ms <= created + 2000 && created - r.at <= 30 * 60 * 1000);
+    },
+    /** 礼物活动内容（第 3 条）：在线 JSON → 内置默认；页面只拿到校验后的字段 */
+    promo: () => loadPromo(),
+    /** 打开活动领取链接：只打开宿主校验过的当前活动链接，不接受页面传入的地址 */
+    async promoOpen() {
+      const p = await loadPromo();
+      if (!p || !p.url) throw optError("noPromoUrl");
+      if (!deps.openUrl) throw optError("unsupported", "openUrl");
+      await deps.openUrl(p.url);
+      return { opened: true };
     },
     /** 优化历史：有记录的日期与文件（两端合并） */
     historyDays: () => history.days(),
@@ -750,6 +1134,15 @@ module.exports = {
   fallbackKeywords,
   cleanResult,
   askJson,
+  judgeDecision,
+  cleanFallback,
+  sanitizeApply,
+  sanitizePromo,
+  DEFAULT_PROMO,
+  PROMO_URLS,
+  CONFIDENT,
+  MIN_ROUND_CHARS,
+  MAX_FALLBACK,
   runOptimize,
   createOptimizerService,
 };

@@ -477,6 +477,8 @@ function activate(context) {
       peer: () => findClientDirs({ ideInstallDir: info.installDir }).slice(0, 1).map((d) => path.join(d, "logs", "prompt-optimizer")),
     },
     openPath: (dir) => vscode.env.openExternal(vscode.Uri.file(dir)),
+    // 礼物活动的领取链接（服务层已校验为 https）
+    openUrl: (url) => vscode.env.openExternal(vscode.Uri.parse(url)),
   });
   // 联网自检与修复（IDE）：诊断安装目录的 version.dll（含本进程是否已加载）/ config.json / 本机代理；
   // DLL 缺失时从插件内置载荷恢复；写配置后标记待重启并刷新状态栏与配置面板

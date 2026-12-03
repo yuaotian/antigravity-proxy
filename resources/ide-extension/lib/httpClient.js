@@ -185,10 +185,17 @@ async function send(urlObj, opts) {
   });
 }
 
-/** 读取最多 maxBytes，并按需要解压 */
-async function readAll(stream, maxBytes) {
+/**
+ * 读取最多 maxBytes，并按需要解压。
+ * onChunk：边读边回调每个原始数据块（提示词优化的流式 SSE 用它实时统计字数）；响应被压缩时不回调，调用方在结束后整体解析。
+ * @param {any} stream @param {number} maxBytes @param {((chunk: Buffer) => void) | undefined} [onChunk]
+ */
+async function readAll(stream, maxBytes, onChunk) {
   const chunks = [];
   let size = 0;
+  // 正常请求不带 Accept-Encoding，但代理/中间层仍可能压缩；这里做兜底解压
+  const enc = String(/** @type {any} */ (stream).headers?.["content-encoding"] || "").toLowerCase();
+  const live = typeof onChunk === "function" && !enc.includes("gzip") && !enc.includes("deflate");
   for await (const chunk of stream) {
     size += /** @type {Buffer} */ (chunk).length;
     if (size > maxBytes) {
@@ -196,10 +203,9 @@ async function readAll(stream, maxBytes) {
       throw err;
     }
     chunks.push(/** @type {Buffer} */ (chunk));
+    if (live) { try { /** @type {(c: Buffer) => void} */ (onChunk)(/** @type {Buffer} */ (chunk)); } catch { /* 回调异常不影响读取 */ } }
   }
   let body = Buffer.concat(chunks);
-  // 正常请求不带 Accept-Encoding，但代理/中间层仍可能压缩；这里做兜底解压
-  const enc = String(/** @type {any} */ (stream).headers?.["content-encoding"] || "").toLowerCase();
   if (enc.includes("gzip")) body = zlib.gunzipSync(body);
   else if (enc.includes("deflate")) body = zlib.inflateSync(body);
   return body;
@@ -208,7 +214,7 @@ async function readAll(stream, maxBytes) {
 /**
  * 发起请求并跟随重定向。
  * @param {string} url
- * @param {RequestOptions & { method?: string, body?: string | Buffer, headers?: Record<string, string>, accept?: string, userAgent?: string }} [opts]
+ * @param {RequestOptions & { method?: string, body?: string | Buffer, headers?: Record<string, string>, accept?: string, userAgent?: string, onChunk?: (chunk: Buffer) => void }} [opts]
  * @returns {Promise<HttpResponse>}
  */
 async function request(url, opts = {}) {
@@ -237,7 +243,8 @@ async function request(url, opts = {}) {
     /** @type {Buffer} */
     let payload;
     try {
-      payload = await readAll(/** @type {any} */ (res.stream), maxBytes);
+      // 只有最终响应（非重定向）才逐块回调
+      payload = await readAll(/** @type {any} */ (res.stream), maxBytes, opts.onChunk);
     } catch (e) {
       // 读取失败（超限/解压失败）时显式销毁，避免隧道 socket 悬挂
       res.destroy();

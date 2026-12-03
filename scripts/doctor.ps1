@@ -24,11 +24,13 @@
     母本必须位于安装目录之外，否则下一次自动更新会把母本连同已部署补丁一起清掉。
 
 .PARAMETER ProxyHost / ProxyPort / ProxyType
-    本地代理监听地址。Setup 时若未指定 ProxyPort，脚本会探测常用端口
-    （Clash / Mihomo 7890、Clash Verge Rev 7897、v2rayN 10808/10809 等）。
+    本地代理监听地址。Setup 时若未指定 ProxyPort，脚本按 已有配置 → Windows 系统代理 → 环境变量 → 常用端口
+    （Clash / Mihomo 7890、Clash Verge Rev 7897、v2rayN 10808/10809 等）的顺序，逐个识别协议（SOCKS5 / HTTP）
+    并建立到 www.gstatic.com:443 的完整隧道，取第一个真正可用的代理写入配置（免配置）。
 
 .PARAMETER OverwriteConfig
-    允许覆盖安装目录内已有的 config.json。默认不覆盖，以保留用户配好的端口。
+    允许覆盖安装目录内已有的 config.json。默认不覆盖，以保留用户配好的端口；
+    例外：已有配置的代理验证不通、而探测到了可用代理时，只改 proxy 的 host / port / type（改前备份为 config.json.bak-时间戳）。
 
 .PARAMETER WindowHours
     日志比对窗口（小时），默认 24。
@@ -381,6 +383,189 @@ function Test-ProxyProtocol {
     $reply = & $exchange $connect
     if ($reply -and $reply.Length -ge 5 -and [Text.Encoding]::ASCII.GetString($reply, 0, 5) -eq "HTTP/") { return "http" }
     return ""
+}
+
+# 代理隧道验证的目标：与 IDE 插件 proxyProbe.js 的 DEFAULT_TARGET 一致（只做握手、不发业务数据）
+$script:ProxyProbeTarget = @{ Host = "www.gstatic.com"; Port = 443 }
+# 未指定端口时是否自动探测“真正可用”的代理（测试脚本可关掉，避免依赖本机代理环境）
+$script:ProxyAutoDetect = $true
+
+# 通过代理与目标站点建立完整隧道：SOCKS5 走 RFC 1928 CONNECT（域名交给代理解析，支持 RFC 1929 账密），HTTP 走 CONNECT（支持 Basic 账密）。
+# 只判断隧道是否建立（SOCKS5 回 REP=00 / HTTP 回 200），不发送任何业务数据。
+# 与 Test-ProxyProtocol 的区别：端口在听、协议也对，但代理没有可用节点（Clash 未开核心、端口被其它程序占用）时这里返回 $false。
+function Test-ProxyTunnel {
+    param(
+        [string]$ComputerName = "127.0.0.1", [int]$Port = 0, [string]$Type = "socks5", [int]$TimeoutMs = 5000,
+        [string]$Username = "", [string]$Password = "",
+        [string]$TargetHost = $script:ProxyProbeTarget.Host, [int]$TargetPort = $script:ProxyProbeTarget.Port
+    )
+    if ($Port -le 0) { return $false }
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $async = $client.ConnectAsync($ComputerName, $Port)
+        if (-not $async.Wait($TimeoutMs) -or -not $client.Connected) { return $false }
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = $TimeoutMs
+        $stream.WriteTimeout = $TimeoutMs
+        $buffer = New-Object byte[] 512
+        if ((Get-NormalizedProxyType $Type) -eq "http") {
+            $auth = ""
+            if ($Username) {
+                $token = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(("{0}:{1}" -f $Username, $Password)))
+                $auth = "Proxy-Authorization: Basic $token`r`n"
+            }
+            $req = [Text.Encoding]::ASCII.GetBytes(("CONNECT {0}:{1} HTTP/1.1`r`nHost: {0}:{1}`r`n{2}`r`n" -f $TargetHost, $TargetPort, $auth))
+            $stream.Write($req, 0, $req.Length)
+            $read = $stream.Read($buffer, 0, $buffer.Length)
+            if ($read -le 0) { return $false }
+            return ([Text.Encoding]::ASCII.GetString($buffer, 0, $read) -match '^HTTP/1\.[01] 200')
+        }
+        # SOCKS5 问候：有账密时同时声明“无认证 / 用户名密码”两种方式
+        $greet = if ($Username) { [byte[]](5, 2, 0, 2) } else { [byte[]](5, 1, 0) }
+        $stream.Write($greet, 0, $greet.Length)
+        $read = $stream.Read($buffer, 0, 2)
+        if ($read -lt 2 -or $buffer[0] -ne 5) { return $false }
+        if ($buffer[1] -eq 2) {
+            if (-not $Username) { return $false }
+            $u = [Text.Encoding]::UTF8.GetBytes($Username)
+            $p = [Text.Encoding]::UTF8.GetBytes($Password)
+            $authReq = New-Object System.Collections.Generic.List[byte]
+            $authReq.Add([byte]1); $authReq.Add([byte]$u.Length); $authReq.AddRange($u); $authReq.Add([byte]$p.Length); $authReq.AddRange($p)
+            $arr = $authReq.ToArray()
+            $stream.Write($arr, 0, $arr.Length)
+            $read = $stream.Read($buffer, 0, 2)
+            if ($read -lt 2 -or $buffer[1] -ne 0) { return $false }
+        } elseif ($buffer[1] -ne 0) {
+            return $false
+        }
+        $hostBytes = [Text.Encoding]::ASCII.GetBytes($TargetHost)
+        $req = New-Object System.Collections.Generic.List[byte]
+        $req.AddRange([byte[]](5, 1, 0, 3, $hostBytes.Length))
+        $req.AddRange($hostBytes)
+        $req.Add([byte](($TargetPort -shr 8) -band 0xFF))
+        $req.Add([byte]($TargetPort -band 0xFF))
+        $arr = $req.ToArray()
+        $stream.Write($arr, 0, $arr.Length)
+        $read = $stream.Read($buffer, 0, $buffer.Length)
+        return ($read -ge 2 -and $buffer[0] -eq 5 -and $buffer[1] -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+# 解析代理地址：scheme://[user:pass@]host:port 或 host:port；scheme 给出协议提示（socks* → socks5，http* → http）
+function ConvertTo-ProxyEndpoint {
+    param([string]$Value, [string]$Source)
+    $s = ([string]$Value).Trim()
+    if (-not $s) { return $null }
+    if ($s -notmatch '^(?:(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*)://)?(?:[^@/]*@)?(?<host>\[[^\]]+\]|[^:/]+):(?<port>\d{1,5})(?:/.*)?$') { return $null }
+    $port = [int]$Matches['port']
+    if ($port -lt 1 -or $port -gt 65535) { return $null }
+    $scheme = ([string]$Matches['scheme']).ToLowerInvariant()
+    $hint = ""
+    if ($scheme.StartsWith("socks")) { $hint = "socks5" } elseif ($scheme.StartsWith("http")) { $hint = "http" }
+    return [pscustomobject]@{ Host = $Matches['host'].Trim('[', ']'); Port = $port; Hint = $hint; Source = $Source; Username = ""; Password = "" }
+}
+
+function Get-ProxySourceName {
+    param([string]$Source)
+    switch ($Source) {
+        "config" { return "已有配置" }
+        "system" { return "Windows 系统代理" }
+        "env" { return "环境变量" }
+        default { return "常用端口" }
+    }
+}
+
+# 候选代理端点（按可信度排序，与 IDE 插件 proxyScan.js 一致）：已有配置 → Windows 系统代理 → 环境变量 → 常用端口
+function Get-ProxyCandidates {
+    param($ExistingProxy)
+    $list = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $add = {
+        param($ep)
+        if (-not $ep) { return }
+        $key = ("{0}:{1}" -f $ep.Host, $ep.Port).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { return }
+        $seen[$key] = $true
+        $list.Add($ep)
+    }
+    if ($ExistingProxy -and [int]$ExistingProxy.port -gt 0) {
+        $existingHost = if ([string]::IsNullOrWhiteSpace([string]$ExistingProxy.host)) { "127.0.0.1" } else { [string]$ExistingProxy.host }
+        # 已有配置的账密只用于它自己的端点，不发给其它端口
+        $user = [string]$ExistingProxy.username; if (-not $user) { $user = [string]$ExistingProxy.user }
+        $pass = [string]$ExistingProxy.password; if (-not $pass) { $pass = [string]$ExistingProxy.pass }
+        & $add ([pscustomobject]@{ Host = $existingHost; Port = [int]$ExistingProxy.port; Hint = (Get-NormalizedProxyType ([string]$ExistingProxy.type)); Source = "config"; Username = $user; Password = $pass })
+    }
+    try {
+        $ie = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" -ErrorAction Stop
+        if ($ie.ProxyEnable -eq 1 -and -not [string]::IsNullOrWhiteSpace([string]$ie.ProxyServer)) {
+            # ProxyServer 可能是 "host:port"，也可能是 "http=h:p;https=h:p;socks=h:p"
+            foreach ($part in ([string]$ie.ProxyServer -split ';')) {
+                $p = $part.Trim()
+                if (-not $p) { continue }
+                $hint = ""
+                if ($p -match '^(?<k>[A-Za-z]+)=(?<v>.+)$') {
+                    $k = $Matches['k'].ToLowerInvariant()
+                    $p = $Matches['v']
+                    if ($k -eq "socks") { $hint = "socks5" } elseif ($k -eq "http" -or $k -eq "https") { $hint = "http" } else { continue }
+                }
+                $ep = ConvertTo-ProxyEndpoint $p "system"
+                if ($ep -and $hint -and -not $ep.Hint) { $ep.Hint = $hint }
+                & $add $ep
+            }
+        }
+    } catch { }
+    foreach ($name in @("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")) {
+        & $add (ConvertTo-ProxyEndpoint ([Environment]::GetEnvironmentVariable($name)) "env")
+    }
+    foreach ($p in $script:CommonProxyPorts) {
+        & $add ([pscustomobject]@{ Host = "127.0.0.1"; Port = [int]$p; Hint = ""; Source = "port"; Username = ""; Password = "" })
+    }
+    return , $list.ToArray()
+}
+
+# 逐个候选找“真正可用”的代理：端口在听 → 识别协议 → 建立到目标站点的完整隧道。
+# 混合端口（如 Clash 7890）SOCKS5 与 HTTP 都能用时优先 SOCKS5（支持 UDP 转发，与插件一致）；SOCKS5 隧道不通再试 HTTP。
+function Find-WorkingProxy {
+    param([object[]]$Candidates, [int]$TimeoutMs = 5000)
+    foreach ($c in $Candidates) {
+        if (-not $c) { continue }
+        if (-not (Test-TcpPort -ComputerName $c.Host -Port $c.Port)) { continue }
+        $detected = Test-ProxyProtocol -ComputerName $c.Host -Port $c.Port
+        if (-not $detected) { $detected = [string]$c.Hint }
+        if (-not $detected) { continue }
+        $types = if ($detected -eq "socks5") { @("socks5", "http") } else { @("http") }
+        foreach ($t in $types) {
+            if (Test-ProxyTunnel -ComputerName $c.Host -Port $c.Port -Type $t -TimeoutMs $TimeoutMs -Username ([string]$c.Username) -Password ([string]$c.Password)) {
+                return [pscustomobject]@{ Host = $c.Host; Port = [int]$c.Port; Type = $t; Source = $c.Source }
+            }
+        }
+    }
+    return $null
+}
+
+# 只改已有 config.json 的代理三要素（host / port / type），其它设置保持不变；同一端点才保留账密；改前备份为 config.json.bak-时间戳。
+# 返回备份文件路径；读不到原文件返回空串。
+function Update-ConfigProxy {
+    param([string]$Path, $Proxy)
+    $cfg = Read-JsonFile $Path
+    if (-not $cfg) { return "" }
+    $old = $cfg.proxy
+    $backup = "{0}.bak-{1}" -f $Path, (Get-Date -Format "yyyyMMddHHmmss")
+    Copy-Item -LiteralPath $Path -Destination $backup -Force
+    $newProxy = [pscustomobject]@{ type = $Proxy.Type; host = $Proxy.Host; port = [int]$Proxy.Port }
+    $sameEndpoint = $old -and ([string]$old.host -eq [string]$Proxy.Host) -and ([int]$old.port -eq [int]$Proxy.Port)
+    if ($sameEndpoint) {
+        foreach ($f in @("username", "password", "user", "pass")) {
+            if ($old.PSObject.Properties.Name -contains $f) { $newProxy | Add-Member -NotePropertyName $f -NotePropertyValue $old.$f -Force }
+        }
+    }
+    $cfg | Add-Member -NotePropertyName "proxy" -NotePropertyValue $newProxy -Force
+    Write-JsonFile -Path $Path -Object $cfg
+    return $backup
 }
 
 function Confirm-Choice {
@@ -1590,10 +1775,30 @@ function Resolve-ProxySettings {
     $typeValue = $ProxyType
 
     $existing = Read-JsonFile (Join-Path $BaseDir "config.json")
-    if ($existing -and $existing.proxy) {
-        if ([string]::IsNullOrWhiteSpace($hostValue)) { $hostValue = [string]$existing.proxy.host }
-        if ($portValue -eq 0) { $portValue = [int]$existing.proxy.port }
-        if ([string]::IsNullOrWhiteSpace($typeValue)) { $typeValue = [string]$existing.proxy.type }
+    $existingProxy = $null
+    if ($existing -and $existing.proxy) { $existingProxy = $existing.proxy }
+
+    # 免配置（在线脚本走的就是这里）：没指定端口时，按 已有配置 → 系统代理 → 环境变量 → 常用端口 的顺序，
+    # 逐个做“协议识别 + 到 www.gstatic.com:443 的完整隧道”验证，取第一个真正可用的代理。
+    # 旧逻辑只看端口在不在听，会选中没开核心的 Clash 或被别的程序占用的端口。
+    $verified = $null
+    $existingWorks = $null
+    if ($portValue -eq 0 -and [string]::IsNullOrWhiteSpace($hostValue) -and $script:ProxyAutoDetect) {
+        $verified = Find-WorkingProxy -Candidates (Get-ProxyCandidates -ExistingProxy $existingProxy)
+        # 已有配置的代理是否可用：找到的可用代理就是它本身才算可用（候选顺序里它排第一）
+        if ($existingProxy -and [int]$existingProxy.port -gt 0) { $existingWorks = [bool]($verified -and $verified.Source -eq "config") }
+    }
+    if ($verified) {
+        if ([string]::IsNullOrWhiteSpace($typeValue)) { $typeValue = $verified.Type }
+        Add-Finding -Level "Info" -Code "ProxyAutoDetected" `
+            -Message ("探测到可用代理 {0}:{1}（{2}，来源：{3}），已验证能连通 {4}:{5}。" -f $verified.Host, $verified.Port, $verified.Type, (Get-ProxySourceName $verified.Source), $script:ProxyProbeTarget.Host, $script:ProxyProbeTarget.Port)
+        return [pscustomobject]@{ Host = $verified.Host; Port = [int]$verified.Port; Type = $typeValue; Existing = $existingProxy; Verified = $true; ExistingWorks = $existingWorks; Source = $verified.Source }
+    }
+
+    if ($existingProxy) {
+        if ([string]::IsNullOrWhiteSpace($hostValue)) { $hostValue = [string]$existingProxy.host }
+        if ($portValue -eq 0) { $portValue = [int]$existingProxy.port }
+        if ([string]::IsNullOrWhiteSpace($typeValue)) { $typeValue = [string]$existingProxy.type }
     }
     if ([string]::IsNullOrWhiteSpace($hostValue)) { $hostValue = "127.0.0.1" }
 
@@ -1634,9 +1839,7 @@ function Resolve-ProxySettings {
     }
 
     # Existing：回传已有 proxy 对象，供 New-ProxyProfile 保留代理认证字段（username/password）
-    $existingProxy = $null
-    if ($existing -and $existing.proxy) { $existingProxy = $existing.proxy }
-    return [pscustomobject]@{ Host = $hostValue; Port = $portValue; Type = $typeValue; Existing = $existingProxy }
+    return [pscustomobject]@{ Host = $hostValue; Port = $portValue; Type = $typeValue; Existing = $existingProxy; Verified = $false; ExistingWorks = $existingWorks; Source = "" }
 }
 
 function Invoke-Setup {
@@ -1692,8 +1895,26 @@ function Invoke-Setup {
 
     $configDst = Join-Path $BaseDir "config.json"
     if ((Test-FileExists $configDst) -and -not $OverwriteConfig) {
-        Add-Finding -Level "Info" -Code "ConfigPreserved" `
-            -Message "安装目录已有 config.json，未覆盖（需要按新代理端口重写请加 -OverwriteConfig）。"
+        if ($proxy.Verified -and $proxy.ExistingWorks -eq $false) {
+            # 免配置：已有 config.json 的代理连不通，而探测到了真正可用的代理——只改 proxy 的 host / port / type（其它设置不动），改前备份
+            try {
+                $backup = Update-ConfigProxy -Path $configDst -Proxy $proxy
+                if ($backup) {
+                    Add-Finding -Level "Pass" -Code "ProxyAutoFixed" `
+                        -Message ("已有配置的代理不可用，已改为探测到的可用代理 {0}:{1}（{2}）。原文件备份为 {3}" -f $proxy.Host, $proxy.Port, $proxy.Type, $backup)
+                } else {
+                    Add-Finding -Level "Warn" -Code "ConfigPreserved" `
+                        -Message "安装目录已有 config.json 但无法解析，未改动（需要重写请加 -OverwriteConfig）。"
+                }
+            } catch {
+                Add-Finding -Level "Warn" -Code "ProxyAutoFixFailed" `
+                    -Message ("更新 config.json 的代理设置失败: {0}" -f $_.Exception.Message) `
+                    -Hint ("可在 IDE 插件中把代理改为 {0}:{1}（{2}）。" -f $proxy.Host, $proxy.Port, $proxy.Type)
+            }
+        } else {
+            Add-Finding -Level "Info" -Code "ConfigPreserved" `
+                -Message "安装目录已有 config.json，未覆盖（需要按新代理端口重写请加 -OverwriteConfig）。"
+        }
     } else {
         try {
             Write-JsonFile -Path $configDst -Object $profile

@@ -15,7 +15,7 @@
       2. 获取版本（默认最新）
       3. 下载对应架构的发布包；有 SHA256SUMS.txt 时校验，取不到清单只告警不阻断
       4. 解压到 %LOCALAPPDATA%\antigravity-proxy\<版本>\（安装目录之外，日后 IDE 更新冲掉补丁时可据此修复）
-      5. 调用 doctor.ps1 -Action Setup 部署补丁与 config.json（已有 config.json 不覆盖；IDE 会同时安装配套插件）
+      5. 调用 doctor.ps1 -Action Setup 部署补丁与 config.json（自动找出本机真正可用的代理并识别 SOCKS5 / HTTP 写入；已有 config.json 只在其代理不可用时修正 proxy 三项并备份；IDE 会同时安装配套插件）
 
     下载顺序：本地代理（环境变量 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY 或系统代理，且端口可连）→ 镜像 → 直连 GitHub；
     未检测到可用代理时为 镜像 → 直连。每个请求超时 60 秒，每个下载源最多尝试 3 次，全部失败才结束并提示。

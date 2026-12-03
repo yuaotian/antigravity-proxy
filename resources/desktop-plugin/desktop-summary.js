@@ -223,6 +223,12 @@ function createDesktopSummary(opts = {}) {
       child.on("error", () => {});
       child.unref();
     },
+    // 礼物活动的领取链接（服务层已校验为 https）：交给 explorer.exe 用默认浏览器打开
+    openUrl: (url) => {
+      const child = require("child_process").spawn(path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [url], { detached: true, stdio: "ignore", windowsHide: false });
+      child.on("error", () => {});
+      child.unref();
+    },
   });
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";

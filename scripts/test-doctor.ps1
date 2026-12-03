@@ -544,6 +544,128 @@ try {
 }
 
 Write-Host ""
+Write-Host "== 用例 14b: 免配置——候选来源 + 隧道验证 + 已有代理失效时自动修正 ==" -ForegroundColor White
+
+# 会完成隧道握手的假代理：socks5 对问候回 05 00、对 CONNECT 回成功；http 对 CONNECT 回 200。
+# dead：问候正常但 CONNECT 被拒（模拟“端口在听、协议对，但没有可用节点”的 Clash）
+function Start-TunnelProxy {
+    param([ValidateSet("socks5", "http", "dead")][string]$Kind)
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $ps = [PowerShell]::Create()
+    [void]$ps.AddScript({
+        param($listener, $kind)
+        while ($true) {
+            try { $client = $listener.AcceptTcpClient() } catch { break }
+            try {
+                $stream = $client.GetStream()
+                $stream.ReadTimeout = 3000
+                $buffer = New-Object byte[] 512
+                $read = $stream.Read($buffer, 0, $buffer.Length)
+                # http 类型只会 HTTP：收到 SOCKS5 问候也按 HTTP 回 502（与真实 HTTP 代理一致）
+                if ($read -gt 0 -and $buffer[0] -eq 5 -and $kind -ne "http") {
+                    $stream.Write([byte[]](5, 0), 0, 2)
+                    $read = $stream.Read($buffer, 0, $buffer.Length)
+                    if ($read -gt 0) {
+                        $rep = if ($kind -eq "dead") { 5 } else { 0 }
+                        $stream.Write([byte[]](5, $rep, 0, 1, 0, 0, 0, 0, 0, 0), 0, 10)
+                    }
+                } elseif ($read -gt 0) {
+                    $text = [Text.Encoding]::ASCII.GetString($buffer, 0, $read)
+                    $status = if ($kind -eq "http" -and $text.StartsWith("CONNECT www.gstatic.com:443")) { "200 Connection established" } else { "502 Bad Gateway" }
+                    $resp = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`n`r`n")
+                    $stream.Write($resp, 0, $resp.Length)
+                }
+                Start-Sleep -Milliseconds 50
+            } catch { } finally { $client.Close() }
+        }
+    }).AddArgument($listener).AddArgument($Kind)
+    [void]$ps.BeginInvoke()
+    return [pscustomobject]@{ Port = $listener.LocalEndpoint.Port; Listener = $listener; Shell = $ps }
+}
+
+$tunSocks = Start-TunnelProxy -Kind "socks5"
+$tunHttp = Start-TunnelProxy -Kind "http"
+$tunDead = Start-TunnelProxy -Kind "dead"
+$origCandidates = ${function:Get-ProxyCandidates}
+try {
+    Assert-True -Name "SOCKS5 隧道建立成功" -Condition (Test-ProxyTunnel -Port $tunSocks.Port -Type "socks5" -TimeoutMs 3000)
+    Assert-True -Name "HTTP CONNECT 隧道建立成功" -Condition (Test-ProxyTunnel -Port $tunHttp.Port -Type "http" -TimeoutMs 3000)
+    Assert-True -Name "端口在听但 CONNECT 被拒：判为不可用" -Condition (-not (Test-ProxyTunnel -Port $tunDead.Port -Type "socks5" -TimeoutMs 3000))
+    Assert-True -Name "HTTP 代理回 502：判为不可用" -Condition (-not (Test-ProxyTunnel -Port $tunDead.Port -Type "http" -TimeoutMs 3000))
+
+    $ep = ConvertTo-ProxyEndpoint "socks5://u:p@127.0.0.1:7891" "env"
+    Assert-Equal -Name "代理地址解析：端口" -Expected 7891 -Actual $ep.Port
+    Assert-Equal -Name "代理地址解析：协议提示" -Expected "socks5" -Actual $ep.Hint
+    Assert-True -Name "非法地址返回空" -Condition ($null -eq (ConvertTo-ProxyEndpoint "not a proxy" "env"))
+
+    # 按候选顺序取第一个真正可用的：dead 排在前面也要跳过
+    $cands = @(
+        [pscustomobject]@{ Host = "127.0.0.1"; Port = $tunDead.Port; Hint = ""; Source = "config"; Username = ""; Password = "" },
+        [pscustomobject]@{ Host = "127.0.0.1"; Port = $tunHttp.Port; Hint = ""; Source = "port"; Username = ""; Password = "" }
+    )
+    $found = Find-WorkingProxy -Candidates $cands -TimeoutMs 3000
+    Assert-Equal -Name "跳过没有节点的端口，选中可用的 HTTP 代理" -Expected $tunHttp.Port -Actual $found.Port
+    Assert-Equal -Name "可用代理的协议为 http" -Expected "http" -Actual $found.Type
+
+    # Resolve-ProxySettings：已有配置指向 dead 端口 → 自动找到可用代理，并标记“已有配置不可用”
+    Reset-State
+    $fx14b = New-Fixture
+    $cfg14b = [pscustomobject]@{
+        log_level        = "debug"
+        proxy            = @{ type = "socks5"; host = "127.0.0.1"; port = $tunDead.Port; username = "olduser"; password = "oldpass" }
+        child_injection  = $true
+        target_processes = @("Antigravity.exe", "language_server.exe")
+    }
+    $cfgPath = Join-Path $fx14b.Install "config.json"
+    [IO.File]::WriteAllText($cfgPath, ($cfg14b | ConvertTo-Json -Depth 10))
+    # 候选来源换成固定列表（不依赖本机系统代理 / 环境变量 / 常用端口）
+    Set-Item -Path function:Get-ProxyCandidates -Value {
+        param($ExistingProxy)
+        return , @(
+            [pscustomobject]@{ Host = "127.0.0.1"; Port = [int]$ExistingProxy.port; Hint = "socks5"; Source = "config"; Username = ""; Password = "" },
+            [pscustomobject]@{ Host = "127.0.0.1"; Port = $tunSocks.Port; Hint = ""; Source = "port"; Username = ""; Password = "" }
+        )
+    }
+    $resolved = Resolve-ProxySettings $fx14b.Install
+    Assert-True -Name "自动探测结果已验证" -Condition ($resolved.Verified -eq $true)
+    Assert-Equal -Name "已有配置的代理判为不可用" -Expected $false -Actual $resolved.ExistingWorks
+    Assert-Equal -Name "选中可用的 SOCKS5 端口" -Expected $tunSocks.Port -Actual $resolved.Port
+    Assert-Equal -Name "协议为 socks5" -Expected "socks5" -Actual $resolved.Type
+    Assert-HasCode -Name "记录自动探测结果" -Code "ProxyAutoDetected" -Level "Info"
+
+    # 只改 proxy 三要素：其它字段保留；换了端点不带旧账密；生成备份
+    $backup = Update-ConfigProxy -Path $cfgPath -Proxy $resolved
+    $after = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert-True -Name "生成备份文件" -Condition ($backup -and (Test-Path -LiteralPath $backup))
+    Assert-Equal -Name "备份里是旧端口" -Expected $tunDead.Port -Actual ([int]((Get-Content -LiteralPath $backup -Raw | ConvertFrom-Json).proxy.port))
+    Assert-Equal -Name "新端口已写入" -Expected $tunSocks.Port -Actual ([int]$after.proxy.port)
+    Assert-Equal -Name "其它设置保持不变" -Expected "debug" -Actual ([string]$after.log_level)
+    Assert-True -Name "换了端点不保留旧账密" -Condition (-not ($after.proxy.PSObject.Properties.Name -contains "username"))
+
+    # 已有配置本身可用：判为可用（Setup 不会改动它）
+    Reset-State
+    $cfg14b.proxy = @{ type = "socks5"; host = "127.0.0.1"; port = $tunSocks.Port }
+    [IO.File]::WriteAllText($cfgPath, ($cfg14b | ConvertTo-Json -Depth 10))
+    $resolved = Resolve-ProxySettings $fx14b.Install
+    Assert-Equal -Name "已有配置可用时 ExistingWorks 为真" -Expected $true -Actual $resolved.ExistingWorks
+    Assert-Equal -Name "来源为已有配置" -Expected "config" -Actual $resolved.Source
+
+    # 关闭自动探测：回到旧逻辑（不做隧道验证）
+    Reset-State
+    $script:ProxyAutoDetect = $false
+    $resolved = Resolve-ProxySettings $fx14b.Install
+    Assert-True -Name "关闭自动探测时不标记已验证" -Condition ($resolved.Verified -eq $false)
+} finally {
+    $script:ProxyAutoDetect = $true
+    Set-Item -Path function:Get-ProxyCandidates -Value $origCandidates
+    Stop-FakeProxy $tunSocks
+    Stop-FakeProxy $tunHttp
+    Stop-FakeProxy $tunDead
+}
+
+Write-Host ""
+
 Write-Host "== 用例 15: Antigravity IDE 配置缺少 agy.exe ==" -ForegroundColor White
 
 Reset-State

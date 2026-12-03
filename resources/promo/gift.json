@@ -1,0 +1,26 @@
+{
+  "_comment": "提示词优化设置面板右上角「礼物」入口的在线内容。插件每 6 小时读取一次 main 分支上的本文件（直连失败走 gh-proxy.com / wget.la 镜像），改完推送即可实时生效。enabled=false 隐藏入口；url 只接受 https；until 为截止日期（过期自动隐藏）；title 里的 {platform} / {package} 会替换成对应字段。",
+  "v": 1,
+  "enabled": true,
+  "id": "gift-1",
+  "platform": "xxx",
+  "package": "xxx",
+  "url": "",
+  "code": "",
+  "until": "",
+  "title": {
+    "zh": "免费 {platform} 平台 助力赠送 {package} 套餐余额",
+    "en": "Free {package} credit on {platform}",
+    "ru": "Бесплатный пакет {package} на {platform}"
+  },
+  "body": {
+    "zh": "可用于语义优化（优化语义表达）：领取后在「自定义接口」填入该平台的接口地址与 API Key 即可使用。",
+    "en": "Use it for prompt optimization: after claiming, enter the platform's API URL and key under Custom API.",
+    "ru": "Подходит для оптимизации запросов: после получения укажите адрес API и ключ платформы в разделе «Свой API»."
+  },
+  "button": {
+    "zh": "前往领取",
+    "en": "Claim",
+    "ru": "Получить"
+  }
+}

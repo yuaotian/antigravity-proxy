@@ -22,7 +22,9 @@
   // 版本 1：首个版本
   // 版本 2：新增 5 套进度动画（数字雨 / 霓虹故障 / 全息扫描 / 星图连线 / 终端日志）、随机与预览；新对话的优化用量归属会话
   // 版本 3：设置弹层重做（分区 + 状态条 + 可搜索的模型下拉 + 高级折叠），新增「历史优化」页签（按天分页、搜索筛选、流程详情）
-  const VERSION = "3";
+  // 版本 4：写入输入框修复（Ctrl+A 同步 Lexical 选区、按核对结果分支、失败恢复原文并回报宿主）；进度显示理解度 / 思考与生成字数；
+  //         第三方思考等级（models.dev）、失败时改用（降级回退链）、礼物入口
+  const VERSION = "4";
   const prev = window.__agpOptimizer;
   const bridgesIn = Array.isArray(window.__AGP_OPT_BRIDGES) ? window.__AGP_OPT_BRIDGES : [];
   const hostIn = window.__AGP_OPT_HOST && typeof window.__AGP_OPT_HOST === "object" ? window.__AGP_OPT_HOST : null;
@@ -68,7 +70,7 @@
       iconTitle: "语义优化：{mode}（右键或点箭头选择模式）", iconBusy: "正在优化，点击取消（Esc）",
       modeNormal: "普通优化", modeDeep: "深层优化", menuSettings: "优化设置…", deepRounds: "最多 {n} 轮检索", isDefault: "默认",
       "step.project": "确认项目路径", "step.connect": "连接模型", "step.tree": "获取项目结构", "step.keywords": "提取专属关键字",
-      "step.search": "检索上下文 · 第 {r}/{n} 轮", "step.thinking": "正在思考", "step.generating": "正在生成", "step.optimize": "正在优化",
+      "step.search": "检索上下文 · 第 {r} 轮（上限 {n}）", "step.thinking": "正在思考", "step.generating": "正在生成", "step.optimize": "正在优化",
       short_connect: "连接", short_tree: "结构", short_keywords: "关键字", short_search: "检索", short_thinking: "思考", short_optimize: "优化",
       infoFiles: "{n} 个源码文件", infoHits: "命中 {n} 处", cancelHint: "Esc 取消",
       undoDone: "已优化", undoBtn: "撤销", undoHint: "或按 Ctrl+Z", undone: "已恢复原文", cancelled: "已取消优化",
@@ -94,7 +96,7 @@
       keyCancel: "取消", modelPick: "选择或输入模型", modelSearch: "搜索或直接输入模型名", modelUse: "使用“{m}”",
       noModelsYet: "还没有模型列表，可直接输入模型名后回车", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "思考模型", thinkingNo: "非思考模型",
       probeNone: "尚未探测协议：点“测试连接”，或点协议旁的刷新按钮探测", probeAll: "全部 {n} 项", probeHide: "收起", fastest: "最快",
-      testConn: "测试连接", builtinHint: "使用 Antigravity 账号额度，无需 API Key", roundsHint: "深层模式最多检索 {n} 轮", previewTitle: "预览动画（不调用模型、不改输入）",
+      testConn: "测试连接", builtinHint: "使用 Antigravity 账号额度，无需 API Key", roundsHint: "理解度达到 95% 即停止，最多 {n} 轮", previewTitle: "预览动画（不调用模型、不改输入）",
       advanced: "高级", advHintCustom: "思考识别 · 超时 · 代理 · 历史", advHintBuiltin: "优化历史", seconds: "秒",
       pxTestShort: "测试", histRecord: "记录优化历史", histKeep: "保留", daysN: "{n} 天",
       openDir: "打开历史目录", histNote: "保存在 DLL 日志目录下的 prompt-optimizer 文件夹：每天一组 JSON（YYYYMMDD_NN.json，单个文件最大 50 MB），过期自动删除。", hSearch: "搜索输入内容或模型", fAll: "全部",
@@ -111,6 +113,24 @@
       hModelCalls: "模型调用（{n} 次）", pKeywords: "提取关键字", pJudge: "判断上下文是否足够", pFinal: "生成优化结果",
       hSystem: "系统提示词", hPrompt: "用户消息", hReply: "模型回复", copyJson: "复制 JSON",
       openFile: "打开文件位置",
+      // 写入输入框的回报（历史详情）
+      hApply: "写入输入框", applyOk: "已写入（{m}）", applyFail: "写入失败", applyRestored: "已恢复原文",
+      applySkipChanged: "输入框内容已变化，未写入", applySkipRich: "输入框含 @ 引用，选择了不替换",
+      "applyR.ok": "成功", "applyR.noop": "无变化", "applyR.caret": "插在了光标处", "applyR.other": "内容被改动", "applyR.noSel": "选区不在输入框",
+      // 进度（第 6 条）、理解度与停止原因（第 7 条）、会话（第 8 条）
+      infoConf: "理解度 {p}%", infoThink: "已思考 {n} 字", infoGen: "已生成 {n} 字", infoSent: "已发送 ≈{n} tokens",
+      hConf: "理解度 {p}%", hGaps: "待确认：{g}", hConv: "会话 {id} · {n} 轮往来", hFallbackUsed: "回退：{from} → {to}（{code}）",
+      "stop.confident": "理解度已达 95%", "stop.userOnly": "剩余问题需开发者确认", "stop.noKeywords": "没有新的检索方向", "stop.noHits": "本轮没有新命中",
+      "stop.budget": "上下文预算已满", "stop.maxRounds": "达到最大轮数", "stop.judgeFail": "判断失败，按已理解处理",
+      // 第三方思考等级（第 2 条）
+      thLvOff: "关闭", thLvOn: "开启", catLoading: "正在查询 models.dev 模型目录…", catNone: "models.dev 未收录该模型，不发送思考参数",
+      catNoThink: "非思考模型", catMatch: "models.dev：{id}{approx}", catApprox: "（近似匹配）", catCtx: "上下文 {n}", catHint: "默认以 High 为主",
+      // 降级回退（第 1 条）
+      fbTitle: "失败时改用", fbAdd: "＋ 添加备用模型…", fbEmpty: "未设置：主模型失败时直接报错", fbCount: "{n}/{max}",
+      fbUp: "上移", fbDown: "下移", fbRemove: "移除", fbGBuiltin: "Antigravity 内置", fbGCustom: "自定义接口（同一地址与 Key）",
+      fbHint: "主模型失败（语言服务器不可用、超时、额度不足、接口报错等）时按顺序改用；上限 = 内置模型数 + 第三方模型数",
+      // 礼物入口（第 3 条）
+      giftTitle: "领取赠送额度", giftCopy: "复制邀请码", giftNoUrl: "领取链接即将公布", "err.noPromoUrl": "活动链接暂未公布",
       "err.noInput": "输入框为空", "err.noProject": "当前对话不在任何项目中，无法优化（请在项目里打开对话）",
       "err.noHub": "找不到本机 Antigravity 语言服务器，请确认客户端或 IDE 正在运行", "err.notConfigured": "模型未配置完整，请在优化设置中填写",
       "err.modelMissing": "所选模型不存在或已下线，请在优化设置中重新选择", "err.modelDisabled": "所选模型当前不可用，请换一个模型",
@@ -125,7 +145,7 @@
       iconTitle: "Optimize prompt: {mode} (right-click or arrow to choose)", iconBusy: "Optimizing — click to cancel (Esc)",
       modeNormal: "Quick optimize", modeDeep: "Deep optimize", menuSettings: "Optimizer settings…", deepRounds: "Up to {n} search rounds", isDefault: "default",
       "step.project": "Locating project", "step.connect": "Connecting to model", "step.tree": "Reading project structure", "step.keywords": "Extracting keywords",
-      "step.search": "Searching context · round {r}/{n}", "step.thinking": "Thinking", "step.generating": "Generating", "step.optimize": "Applying",
+      "step.search": "Searching context · round {r} (max {n})", "step.thinking": "Thinking", "step.generating": "Generating", "step.optimize": "Applying",
       short_connect: "Connect", short_tree: "Tree", short_keywords: "Keywords", short_search: "Search", short_thinking: "Think", short_optimize: "Apply",
       infoFiles: "{n} source files", infoHits: "{n} hits", cancelHint: "Esc to cancel",
       undoDone: "Optimized", undoBtn: "Undo", undoHint: "or press Ctrl+Z", undone: "Original restored", cancelled: "Optimization cancelled",
@@ -151,7 +171,7 @@
       keyCancel: "Cancel", modelPick: "Choose or type a model", modelSearch: "Search or type a model name", modelUse: "Use “{m}”",
       noModelsYet: "No model list yet; type a model name and press Enter", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "thinking model", thinkingNo: "non-thinking",
       probeNone: "Protocol not probed yet: click “Test connection” or the refresh button next to Protocol", probeAll: "All {n}", probeHide: "Hide", fastest: "fastest",
-      testConn: "Test connection", builtinHint: "Uses your Antigravity quota; no API key needed", roundsHint: "Deep mode searches up to {n} rounds", previewTitle: "Preview the animation (no model call, input untouched)",
+      testConn: "Test connection", builtinHint: "Uses your Antigravity quota; no API key needed", roundsHint: "Stops once understanding reaches 95%; at most {n} rounds", previewTitle: "Preview the animation (no model call, input untouched)",
       advanced: "Advanced", advHintCustom: "Thinking · timeout · proxy · history", advHintBuiltin: "History", seconds: "s",
       pxTestShort: "Test", histRecord: "Record history", histKeep: "Keep", daysN: "{n} days",
       openDir: "Open history folder", histNote: "Stored in the prompt-optimizer folder under the DLL log directory: one set of JSON files per day (YYYYMMDD_NN.json, up to 50 MB each), deleted automatically when expired.", hSearch: "Search input or model", fAll: "All",
@@ -168,6 +188,19 @@
       hModelCalls: "Model calls ({n})", pKeywords: "Extract keywords", pJudge: "Judge context", pFinal: "Generate result",
       hSystem: "System prompt", hPrompt: "User message", hReply: "Model reply", copyJson: "Copy JSON",
       openFile: "Show file location",
+      hApply: "Writing into the input box", applyOk: "Written ({m})", applyFail: "Write failed", applyRestored: "original restored",
+      applySkipChanged: "The input changed meanwhile; not written", applySkipRich: "The input had @ mentions; replacement declined",
+      "applyR.ok": "ok", "applyR.noop": "no effect", "applyR.caret": "inserted at the caret", "applyR.other": "content changed", "applyR.noSel": "selection outside the input",
+      infoConf: "understanding {p}%", infoThink: "thought {n} chars", infoGen: "generated {n} chars", infoSent: "sent ≈{n} tokens",
+      hConf: "understanding {p}%", hGaps: "To confirm: {g}", hConv: "conversation {id} · {n} turns", hFallbackUsed: "Fallback: {from} → {to} ({code})",
+      "stop.confident": "understanding reached 95%", "stop.userOnly": "remaining questions need the developer", "stop.noKeywords": "no new search direction", "stop.noHits": "no new hits this round",
+      "stop.budget": "context budget full", "stop.maxRounds": "max rounds reached", "stop.judgeFail": "judging failed; treated as understood",
+      thLvOff: "Off", thLvOn: "On", catLoading: "Looking up the models.dev catalog…", catNone: "Not in the models.dev catalog; no thinking parameters are sent",
+      catNoThink: "non-thinking model", catMatch: "models.dev: {id}{approx}", catApprox: " (approximate)", catCtx: "context {n}", catHint: "defaults to High",
+      fbTitle: "On failure use", fbAdd: "+ Add a fallback model…", fbEmpty: "None: fail when the main model fails", fbCount: "{n}/{max}",
+      fbUp: "Move up", fbDown: "Move down", fbRemove: "Remove", fbGBuiltin: "Antigravity built-in", fbGCustom: "Custom API (same URL and key)",
+      fbHint: "Tried in order when the main model fails (no language server, timeout, out of quota, API error…); limit = built-in models + third-party models",
+      giftTitle: "Claim free credit", giftCopy: "Copy code", giftNoUrl: "Claim link coming soon", "err.noPromoUrl": "The claim link is not available yet",
       "err.noInput": "The input box is empty", "err.noProject": "This conversation is not in a project, so it cannot be optimized",
       "err.noHub": "Cannot find the local Antigravity language server; make sure the app or IDE is running", "err.notConfigured": "The model is not fully configured; open the optimizer settings",
       "err.modelMissing": "The selected model no longer exists; choose another one in the settings", "err.modelDisabled": "The selected model is currently unavailable",
@@ -182,7 +215,7 @@
       iconTitle: "Оптимизировать запрос: {mode} (ПКМ или стрелка — выбор режима)", iconBusy: "Идёт оптимизация — нажмите для отмены (Esc)",
       modeNormal: "Быстрая оптимизация", modeDeep: "Глубокая оптимизация", menuSettings: "Настройки оптимизации…", deepRounds: "До {n} раундов поиска", isDefault: "по умолчанию",
       "step.project": "Определение проекта", "step.connect": "Подключение к модели", "step.tree": "Чтение структуры проекта", "step.keywords": "Извлечение ключевых слов",
-      "step.search": "Поиск контекста · раунд {r}/{n}", "step.thinking": "Размышление", "step.generating": "Генерация", "step.optimize": "Применение",
+      "step.search": "Поиск контекста · раунд {r} (макс. {n})", "step.thinking": "Размышление", "step.generating": "Генерация", "step.optimize": "Применение",
       short_connect: "Связь", short_tree: "Дерево", short_keywords: "Слова", short_search: "Поиск", short_thinking: "Мысль", short_optimize: "Итог",
       infoFiles: "файлов: {n}", infoHits: "совпадений: {n}", cancelHint: "Esc — отмена",
       undoDone: "Оптимизировано", undoBtn: "Отменить", undoHint: "или Ctrl+Z", undone: "Исходный текст восстановлен", cancelled: "Оптимизация отменена",
@@ -208,7 +241,7 @@
       keyCancel: "Отмена", modelPick: "Выберите или введите модель", modelSearch: "Поиск или имя модели", modelUse: "Использовать «{m}»",
       noModelsYet: "Списка моделей пока нет; введите имя модели и нажмите Enter", resolved2: "{p} · {root} · {s} · {th}", thinkingYes: "с размышлением", thinkingNo: "без размышления",
       probeNone: "Протокол ещё не проверен: нажмите «Проверить связь» или кнопку обновления рядом с протоколом", probeAll: "Все {n}", probeHide: "Скрыть", fastest: "быстрейший",
-      testConn: "Проверить связь", builtinHint: "Расходует квоту Antigravity; API-ключ не нужен", roundsHint: "Глубокий режим: до {n} раундов поиска", previewTitle: "Просмотр анимации (без вызова модели, текст не меняется)",
+      testConn: "Проверить связь", builtinHint: "Расходует квоту Antigravity; API-ключ не нужен", roundsHint: "Остановка при понимании ≥ 95%; не более {n} раундов", previewTitle: "Просмотр анимации (без вызова модели, текст не меняется)",
       advanced: "Дополнительно", advHintCustom: "Размышление · тайм-аут · прокси · история", advHintBuiltin: "История", seconds: "с",
       pxTestShort: "Проверить", histRecord: "Вести историю", histKeep: "Хранить", daysN: "{n} дн.",
       openDir: "Открыть папку истории", histNote: "Хранится в папке prompt-optimizer рядом с журналами DLL: набор JSON-файлов на каждый день (YYYYMMDD_NN.json, до 50 МБ каждый), устаревшие удаляются автоматически.", hSearch: "Поиск по тексту или модели", fAll: "Все",
@@ -225,6 +258,19 @@
       hModelCalls: "Вызовы модели ({n})", pKeywords: "Ключевые слова", pJudge: "Оценка контекста", pFinal: "Генерация результата",
       hSystem: "Системный запрос", hPrompt: "Сообщение пользователя", hReply: "Ответ модели", copyJson: "Копировать JSON",
       openFile: "Показать файл",
+      hApply: "Запись в поле ввода", applyOk: "Записано ({m})", applyFail: "Не удалось записать", applyRestored: "исходный текст восстановлен",
+      applySkipChanged: "Поле ввода изменилось; запись не выполнена", applySkipRich: "В поле были @-упоминания; замена отклонена",
+      "applyR.ok": "успешно", "applyR.noop": "без изменений", "applyR.caret": "вставлено у курсора", "applyR.other": "текст изменён", "applyR.noSel": "выделение вне поля",
+      infoConf: "понимание {p}%", infoThink: "размышление: {n} симв.", infoGen: "сгенерировано: {n} симв.", infoSent: "отправлено ≈{n} токенов",
+      hConf: "понимание {p}%", hGaps: "Уточнить: {g}", hConv: "диалог {id} · обменов: {n}", hFallbackUsed: "Резерв: {from} → {to} ({code})",
+      "stop.confident": "понимание достигло 95%", "stop.userOnly": "остальное должен уточнить разработчик", "stop.noKeywords": "нет новых направлений поиска", "stop.noHits": "в этом раунде нет новых совпадений",
+      "stop.budget": "бюджет контекста исчерпан", "stop.maxRounds": "достигнут предел раундов", "stop.judgeFail": "оценка не удалась; считаем понятным",
+      thLvOff: "Выкл.", thLvOn: "Вкл.", catLoading: "Поиск в каталоге models.dev…", catNone: "Модели нет в каталоге models.dev; параметры размышления не отправляются",
+      catNoThink: "модель без размышления", catMatch: "models.dev: {id}{approx}", catApprox: " (приблизительно)", catCtx: "контекст {n}", catHint: "по умолчанию High",
+      fbTitle: "При сбое", fbAdd: "+ Добавить резервную модель…", fbEmpty: "Не задано: при сбое основной модели — ошибка", fbCount: "{n}/{max}",
+      fbUp: "Выше", fbDown: "Ниже", fbRemove: "Удалить", fbGBuiltin: "Встроенные Antigravity", fbGCustom: "Свой API (тот же адрес и ключ)",
+      fbHint: "Используются по порядку при сбое основной модели (нет языкового сервера, тайм-аут, нет квоты, ошибка API…); предел = встроенные + сторонние модели",
+      giftTitle: "Получить бесплатный пакет", giftCopy: "Копировать код", giftNoUrl: "Ссылка скоро появится", "err.noPromoUrl": "Ссылка акции пока недоступна",
       "err.noInput": "Поле ввода пустое", "err.noProject": "Этот диалог не относится к проекту, оптимизация невозможна",
       "err.noHub": "Не найден локальный языковой сервер Antigravity; убедитесь, что приложение или IDE запущены", "err.notConfigured": "Модель настроена не полностью; откройте настройки",
       "err.modelMissing": "Выбранная модель больше недоступна; выберите другую", "err.modelDisabled": "Выбранная модель сейчас недоступна",
@@ -590,7 +636,35 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 @keyframes agp-opt-caret{50%{opacity:0}}
 .agp-opt-cap.agp-opt-k-term .agp-opt-link{color:#4f7a59}
 .agp-opt-cap.agp-opt-k-term .agp-opt-pct{color:#9fffb0}
-@media (prefers-reduced-motion: reduce){.agp-opt-water::after,.agp-opt-node[data-s="on"] .agp-opt-dot,.agp-opt-tick[data-s="on"],.agp-opt-spin,.agp-opt-cy-seg[data-on="1"]>i,.agp-opt-gl .agp-opt-cy-svg,.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl,.agp-opt-gl .agp-opt-hd-ping,.agp-opt-tcur{animation:none}.agp-opt-cap .agp-opt-count.agp-opt-go{transition:none}}
+/* 第 3 条：礼物入口——关闭按钮旁，当天没打开过时每 6 秒轻摇一次 + 小红点；暖金色与当前主题的强调色区分开 */
+.agp-opt-gift{position:relative;color:#e5c07b}
+.agp-opt-gift:hover:not(:disabled){color:#f0d08f}
+.agp-opt-light .agp-opt-gift{color:#a86b00}
+.agp-opt-gift[data-wiggle="1"] .agp-opt-ic{transform-origin:50% 35%;animation:agp-opt-wiggle 6s ease-in-out infinite}
+.agp-opt-gift[data-wiggle="1"]::after{content:"";position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--o-crit);box-shadow:0 0 0 2px var(--o-bg)}
+@keyframes agp-opt-wiggle{0%,84%,100%{transform:rotate(0)}86%{transform:rotate(-14deg)}88%{transform:rotate(12deg)}90%{transform:rotate(-9deg)}92%{transform:rotate(6deg)}94%{transform:rotate(-3deg)}96%{transform:rotate(0)}}
+.agp-opt-gcard{position:absolute;top:46px;right:10px;z-index:3;width:min(300px,calc(100% - 20px));display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid color-mix(in srgb,#e5c07b 38%,var(--o-line));border-radius:10px;background:linear-gradient(160deg,color-mix(in srgb,#e5c07b 13%,var(--o-bg)),var(--o-bg) 62%);box-shadow:var(--o-shadow)}
+.agp-opt-gcard-h{display:flex;align-items:flex-start;gap:8px}
+.agp-opt-gcard-h b{flex:1 1 auto;min-width:0;font-size:13px;line-height:1.45}
+.agp-opt-gic{flex:0 0 auto;display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:color-mix(in srgb,#e5c07b 20%,transparent);color:#e5c07b}
+.agp-opt-light .agp-opt-gic{color:#a86b00}
+.agp-opt-gcard p{margin:0;color:var(--o-fg2);font-size:11.5px}
+.agp-opt-gcard-a{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.agp-opt-gbtn{appearance:none;height:26px;padding:0 12px;border:0;border-radius:6px;background:#e5c07b;color:#1e2227;font-weight:600;cursor:pointer}
+.agp-opt-gbtn:hover:not(:disabled){background:#f0d08f}
+.agp-opt-light .agp-opt-gbtn{background:#a86b00;color:#fff}
+.agp-opt-gbtn:disabled{background:var(--o-tile);color:var(--o-fg3);cursor:default}
+/* 第 1 条：失败时改用（有序列表：序号 · 模型 · 来源 · 上移 / 下移 / 移除） */
+.agp-opt-fbl{display:flex;flex-direction:column;gap:4px;margin:0 0 0 82px;padding:0;list-style:none}
+.agp-opt-fbi{display:flex;align-items:center;gap:6px;min-height:26px;padding:2px 3px 2px 8px;border-radius:6px;background:var(--o-tile)}
+.agp-opt-fbi>b{flex:0 0 auto;width:12px;color:var(--o-fg3);font-weight:600;font-variant-numeric:tabular-nums}
+.agp-opt-fbn{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-fbi .agp-opt-chip{flex:0 0 auto;height:18px;font-size:10px}
+.agp-opt-fbc{flex:0 0 auto;font-variant-numeric:tabular-nums}
+/* 第 2 条：思考等级下的 models.dev 匹配信息 */
+.agp-opt-meta2{margin:-2px 0 0 82px;font-size:11px;color:var(--o-fg3);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-opt-wrap{white-space:normal}
+@media (prefers-reduced-motion: reduce){.agp-opt-gift[data-wiggle="1"] .agp-opt-ic,.agp-opt-water::after,.agp-opt-node[data-s="on"] .agp-opt-dot,.agp-opt-tick[data-s="on"],.agp-opt-spin,.agp-opt-cy-seg[data-on="1"]>i,.agp-opt-gl .agp-opt-cy-svg,.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl,.agp-opt-gl .agp-opt-hd-ping,.agp-opt-tcur{animation:none}.agp-opt-cap .agp-opt-count.agp-opt-go{transition:none}}
 `;
 
   function ensureStyle() {
@@ -751,10 +825,25 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   const hasRichContent = (editor) => Boolean(editor.querySelector('[contenteditable="false"], [data-lexical-decorator="true"], img'));
 
   const normText = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  // 写入核对：去掉全部空白再比较——编辑器会把换行拆成段落 / 换行节点，空白差异不算写入失败（与 promptfmt 的 sameText 一致）
+  const squash = (/** @type {string} */ s) => String(s || "").replace(/\s+/g, "");
+  const sameText = (/** @type {string} */ a, /** @type {string} */ b) => squash(a) === squash(b);
+  /** 插在了光标处而不是替换全部：去掉空白后恰为「写入前 + 目标」且包含目标 @param {string} now @param {string} before @param {string} text */
+  const pastedAtCaret = (now, before, text) => {
+    const [n, b, t] = [now, before, text].map(squash);
+    return n.length === b.length + t.length && n.includes(t);
+  };
   // 等编辑器提交更新：只用定时器，不能用 requestAnimationFrame——窗口不在前台时 Chromium 会暂停 rAF，写回会一直挂起（真机实测）
   const nextFrame = () => new Promise((r) => setTimeout(r, 60));
+  const IS_MAC = /Mac|iPhone|iPad/.test(String(navigator.platform || ""));
 
-  /** 选中编辑器全部内容 @param {HTMLElement} editor */
+  /**
+   * 选中编辑器全部内容：先改 DOM 选区，再派发 Ctrl+A（macOS 为 ⌘A）让 Lexical 在 keydown 里执行自己的全选。
+   * 修复第 4/5 条：点优化图标后焦点离开输入框，Lexical 内部选区仍停在失焦前的光标处；只改 DOM 选区时，写入会插在光标处
+   * （输入框变成「原文 + 结果」→ 核对失败 → 下一种方式又插一次 → 最后报“无法写入”，新旧两版共存）。promptfmt 对 Lexical 实测同一现象。
+   * 合成按键没有浏览器默认行为，编辑器不处理时无副作用。
+   * @param {HTMLElement} editor
+   */
   function selectAll(editor) {
     editor.focus({ preventScroll: true });
     const sel = window.getSelection();
@@ -763,19 +852,32 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     range.selectNodeContents(editor);
     sel.removeAllRanges();
     sel.addRange(range);
+    const keys = { key: "a", code: "KeyA", keyCode: 65, which: 65, ctrlKey: !IS_MAC, metaKey: IS_MAC, bubbles: true, cancelable: true, composed: true };
+    editor.dispatchEvent(new KeyboardEvent("keydown", keys));
+    editor.dispatchEvent(new KeyboardEvent("keyup", keys));
     return true;
   }
 
+  /** 当前选区是否完全落在编辑器内（写入事件作用于文档选区，不在编辑器里时可能写进别的输入框） @param {HTMLElement} editor */
+  function selectionInside(editor) {
+    const sel = window.getSelection();
+    return Boolean(sel && sel.rangeCount && sel.anchorNode && sel.focusNode && editor.contains(sel.anchorNode) && editor.contains(sel.focusNode));
+  }
+
   /**
-   * 写入输入框：只走编辑器自身的输入事件，让 Lexical 更新状态并记入撤销栈；每种方式写完都核对文本，失败再换下一种。
-   * 1) beforeinput + dataTransfer：Lexical 按行拆成段落（insertRawText），未处理时没有任何副作用；
-   * 2) execCommand("insertText")：浏览器原生输入；
-   * 3) 粘贴事件：最后手段（宿主可能对长文本粘贴有特殊处理）。
-   * @param {HTMLElement} editor @param {string} text @returns {Promise<string>} 成功的方式，失败返回空串
+   * 写入输入框：只走编辑器自身的输入事件，让 Lexical 更新状态并记入撤销栈。
+   * 方式依次为：1) beforeinput + dataTransfer（Lexical insertRawText）；2) execCommand("insertText")；3) 粘贴事件（最后手段）。
+   * 每种方式：全选 → 等编辑器同步选区 → 确认选区在编辑器内 → 写入 → 核对，按核对结果分支（借鉴 promptfmt writeText）：
+   * - ok：与结果一致（忽略空白）→ 成功；
+   * - noop：与写入前一样（没生效）→ 换下一种；
+   * - caret：写入前 + 结果（插在了光标处）→ 下一种方式重新全选后整体替换（全选会把重复内容一起替换）；
+   * - other：其它变化（期间被改动或宿主改写）→ 立即停止，不再叠加写入。
+   * 旧实现每种方式失败后直接换下一种、不判断是否已部分写入，导致第 4/5 条的“报失败但新旧两版都在输入框里”。
+   * @param {HTMLElement} editor @param {string} text
+   * @returns {Promise<{ how: string, tries: { m: string, r: string, b: number, a: number }[] }>} how 为成功的方式（失败为空串）；tries 为每次尝试（回报宿主写进优化历史）
    */
   async function writeEditorText(editor, text) {
-    const ok = () => normText(readEditorText(editor)) === normText(text);
-    const tries = [
+    const methods = [
       ["beforeinput", () => {
         const dt = new DataTransfer();
         dt.setData("text/plain", text);
@@ -788,22 +890,34 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
       }],
     ];
-    for (const [name, fn] of tries) {
-      if (!selectAll(editor)) return "";
-      try { /** @type {() => void} */ (fn)(); } catch { /* 换下一种 */ }
+    /** @type {{ m: string, r: string, b: number, a: number }[]} */
+    const tries = [];
+    let before = readEditorText(editor);
+    for (const [name, fn] of methods) {
+      const m = /** @type {string} */ (name);
+      if (!editor.isConnected || !selectAll(editor)) break;
+      // 等编辑器通过 selectionchange / 自身的全选命令同步内部选区
       await nextFrame();
-      if (ok()) return /** @type {string} */ (name);
+      if (!selectionInside(editor)) { tries.push({ m, r: "noSel", b: before.length, a: before.length }); break; }
+      try { /** @type {() => void} */ (fn)(); } catch { /* 按核对结果决定下一步 */ }
+      await nextFrame();
+      const now = readEditorText(editor);
+      const r = sameText(now, text) ? "ok" : sameText(now, before) ? "noop" : pastedAtCaret(now, before, text) ? "caret" : "other";
+      tries.push({ m, r, b: before.length, a: now.length });
+      if (r === "ok") return { how: m, tries };
+      if (r === "other") break;
+      before = now;
     }
-    return "";
+    return { how: "", tries };
   }
 
   /** 撤销：先让编辑器执行自己的撤销（Ctrl+Z），文本没回到原文再直接写回原文 @param {HTMLElement} editor @param {string} original */
   async function undoEditor(editor, original) {
     editor.focus({ preventScroll: true });
-    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true, bubbles: true, cancelable: true }));
+    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: !IS_MAC, metaKey: IS_MAC, bubbles: true, cancelable: true }));
     await nextFrame();
-    if (normText(readEditorText(editor)) === normText(original)) return true;
-    return Boolean(await writeEditorText(editor, original));
+    if (sameText(readEditorText(editor), original)) return true;
+    return Boolean((await writeEditorText(editor, original)).how);
   }
 
   async function copyText(text) {
@@ -966,10 +1080,15 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   const ICON_LEFT = "M560-240 320-480l240-240 56 56-184 184 184 184-56 56Z";
   const ICON_RIGHT = "M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z";
   const ICON_COPY = "M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z";
+  /** 上移（Material Symbols keyboard_arrow_up）与礼物（Material Symbols redeem），与上面同一套路径图标 */
+  const ICON_UP = "M480-528 296-344l-56-56 240-240 240 240-56 56-184-184Z";
+  const ICON_GIFT = "M160-280v80h640v-80H160Zm0-440h88q-5-9-6.5-19t-1.5-21q0-50 35-85t85-35q30 0 55.5 15.5T460-826l20 26 20-26q18-24 44-39t56-15q50 0 85 35t35 85q0 11-1.5 21t-6.5 19h88q33 0 56.5 23.5T880-640v440q0 33-23.5 56.5T800-120H160q-33 0-56.5-23.5T80-200v-440q0-33 23.5-56.5T160-720Zm0 120v200h640v-200H596l84 114-64 46-136-184-136 184-64-46 82-114H160Zm200-120q17 0 28.5-11.5T400-760q0-17-11.5-28.5T360-800q-17 0-28.5 11.5T320-760q0 17 11.5 28.5T360-720Zm240 0q17 0 28.5-11.5T640-760q0-17-11.5-28.5T600-800q-17 0-28.5 11.5T560-760q0 17 11.5 28.5T600-720Z";
   const ICON_SEARCH = "M784-120 532-372q-30 24-69 38t-83 14q-109 0-184.5-75.5T120-580q0-109 75.5-184.5T380-840q109 0 184.5 75.5T640-580q0 44-14 83t-38 69l252 252-56 56ZM380-400q75 0 127.5-52.5T560-580q0-75-52.5-127.5T380-760q-75 0-127.5 52.5T200-580q0 75 52.5 127.5T380-400Z";
 
   const secs = (/** @type {number} */ ms) => `${(Math.max(0, Number(ms) || 0) / 1000).toFixed(1)}s`;
   const fmtTok = (/** @type {number} */ v) => { const n = Math.max(0, Number(v) || 0); return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n); };
+  /** 字数：千位分隔（进度浮条） @param {number} v */
+  const fmtNum = (v) => Math.max(0, Math.round(Number(v) || 0)).toLocaleString("en-US");
   const fmtBytes = (/** @type {number} */ b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
   /** 列表里的时刻 HH:MM（本地时区） @param {string} iso */
   const clock = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "—" : d.toLocaleTimeString(lang === "zh" ? "zh-CN" : lang, { hour: "2-digit", minute: "2-digit", hour12: false }); };
@@ -994,16 +1113,56 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   function openSettings(pane, tab = "settings") {
     closeSettings();
     const el = h("div", { class: `agp-opt-scope agp-opt-pop agp-opt-set${isLight() ? " agp-opt-light" : ""}`, role: "dialog", "aria-label": T("title") });
-    state.settings = { el, pane, tab, ac: new AbortController(), builtin: null, customModels: null, results: {}, busy: "", adv: false, probe: null, probeOpen: false, keyEdit: false, saved: null, savedT: 0, hist: newHist() };
+    state.settings = {
+      el, pane, tab, ac: new AbortController(), builtin: null, customModels: null, results: {}, busy: "", adv: false, probe: null, probeOpen: false, keyEdit: false, saved: null, savedT: 0, hist: newHist(),
+      /** @type {any} 第三方模型在 models.dev 里的能力（第 2 条） */ minfo: null,
+      /** @type {any} 礼物活动（第 3 条） */ promo: null, giftOpen: false,
+    };
     document.body.append(el);
     placePanel();
     renderSettings();
     void (async () => {
       await loadConfig();
-      if (state.settings && state.config && state.config.source === "builtin") await loadBuiltinModels();
+      // 内置模型清单：内置来源要选模型；自定义来源也要用它来配置“失败时改用”的内置备用模型（第 1 条）
+      if (state.settings && state.config) await loadBuiltinModels();
       renderSettings();
       if (state.settings && state.settings.tab === "history") void loadHistDays();
+      void loadModelInfo();
+      void loadPromo();
+      // 已配置自定义接口时预取模型清单：“失败时改用”可选同一接口下的其它模型
+      if (state.settings && state.config && state.config.custom.url && state.config.custom.hasKey && !state.settings.customModels) void fetchModels(true);
     })();
+  }
+
+  /**
+   * 第 2 条：查当前第三方模型在 models.dev 里的思考档位 / 能否关闭 / 上下文。同一模型已查过时不重复（force 时静默刷新，不闪“查询中”）。
+   * @param {boolean} [force]
+   */
+  async function loadModelInfo(force) {
+    const s = state.settings;
+    const c = state.config;
+    if (!s || !c || c.source !== "custom" || !c.custom.model) return;
+    const model = c.custom.model;
+    if (!force && s.minfo && s.minfo.model === model) return;
+    if (!s.minfo || s.minfo.model !== model) s.minfo = { model, loading: true };
+    try {
+      const j = await api("/v1/optimizer/model-info", { model }, s.ac.signal);
+      if (state.settings === s && state.config && state.config.custom.model === model) s.minfo = { ...j.info, model, loading: false };
+    } catch (e) {
+      if (/** @type {any} */ (e).name === "AbortError") return;
+      if (state.settings === s) s.minfo = { model, loading: false, failed: true };
+    }
+    if (state.settings === s) renderSettings();
+  }
+
+  /** 第 3 条：礼物活动内容（宿主拉在线 JSON，取不到用内置默认；旧宿主 404 时不显示入口） */
+  async function loadPromo() {
+    const s = state.settings;
+    if (!s) return;
+    try {
+      const j = await api("/v1/optimizer/promo", undefined, s.ac.signal);
+      if (state.settings === s) { s.promo = j.promo && j.promo.enabled ? j.promo : null; renderSettings(); }
+    } catch { /* 没有活动或旧宿主：不显示入口 */ }
   }
 
   /** 固定高度（切换页签不跳动），不超过输入框上方的可用空间 */
@@ -1122,17 +1281,18 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     }
   }
 
-  async function fetchModels() {
+  /** 拉取自定义接口的模型清单；silent 为预取（打开设置时供“失败时改用”使用），不在模型行下显示结果 @param {boolean} [silent] */
+  async function fetchModels(silent) {
     const s = state.settings;
     if (!s) return;
     try {
       const j = await api("/v1/optimizer/models", { source: "custom" }, s.ac.signal);
       s.customModels = j.models || [];
-      s.results.fetch = { tone: "ok", text: T("modelsN", { n: s.customModels.length }) };
+      if (!silent) s.results.fetch = { tone: "ok", text: T("modelsN", { n: s.customModels.length }) };
     } catch (e) {
       const err = /** @type {any} */ (e);
       if (err && err.name === "AbortError") return;
-      s.results.fetch = { tone: "err", text: errText(err.code) };
+      if (!silent) s.results.fetch = { tone: "err", text: errText(err.code) };
     }
     renderSettings();
   }
@@ -1150,7 +1310,8 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     const ul = h("ul", { role: "listbox" });
     const dd = h("div", { class: `agp-opt-scope agp-opt-dd${isLight() ? " agp-opt-light" : ""}` }, input, ul);
     let active = -1;
-    const pick = (/** @type {string} */ v) => { closeDd(); if (v && v !== cur) void savePatch({ custom: { model: v } }); };
+    // 换模型后重新查 models.dev 能力（思考等级行随之更新）
+    const pick = (/** @type {string} */ v) => { closeDd(); if (v && v !== cur) void savePatch({ custom: { model: v } }).then(() => loadModelInfo()); };
     const fill = () => {
       const q = input.value.trim().toLowerCase();
       const list = (s.customModels || []).filter((m) => !q || m.toLowerCase().includes(q)).slice(0, 300);
@@ -1206,9 +1367,17 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     const scrollTop = oldScroll ? oldScroll.scrollTop : 0;
     const scrollKey = el.dataset.view || "";
     const st = statusOf();
+    // 第 3 条：礼物入口（有活动时才显示）；当天没打开过时轻摇 + 小红点，打开过当天不再摇
+    const promo = s.promo;
+    const gift = promo ? h("button", {
+      id: "agp-opt-gift", class: "agp-opt-ib agp-opt-gift", type: "button", title: T("giftTitle"), "aria-label": T("giftTitle"), "aria-haspopup": "dialog", "aria-expanded": s.giftOpen ? "true" : "false",
+      "data-wiggle": !s.giftOpen && !giftSeen(promo.id) ? "1" : "0",
+      onclick: () => toggleGift(s, !s.giftOpen),
+    }, svgIcon(ICON_GIFT, 16)) : null;
     const head = h("header", { class: "agp-opt-sh" },
       h("span", { class: "agp-opt-shic", "aria-hidden": "true" }, svgIcon(ICON_SPARK, 16)),
       h("div", { class: "agp-opt-sht" }, h("b", { text: T("title") }), h("span", { class: "agp-opt-sub", title: st.text }, h("i", { class: "agp-opt-sdot", "data-s": st.tone }), h("span", { text: st.text }))),
+      gift,
       h("button", { class: "agp-opt-ib", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: closeSettings }, svgIcon(ICON_CLOSE, 16)));
     const tabs = h("nav", { class: "agp-opt-tabs", role: "tablist" },
       ...[["settings", T("tabSettings")], ["history", T("tabHistory")]].map(([k, t]) => h("button", {
@@ -1217,7 +1386,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     const view = !cfg ? { body: h("div", { class: "agp-opt-sb" }, h("div", { class: "agp-opt-empty", text: T("loading") })), foot: null, key: "loading" }
       : s.tab === "history" ? historyView(s) : settingsView(s, cfg);
     el.dataset.view = view.key;
-    el.replaceChildren(...[head, tabs, h("div", { class: "agp-opt-main" }, view.body), view.foot].filter(Boolean));
+    el.replaceChildren(...[head, tabs, h("div", { class: "agp-opt-main" }, view.body), view.foot, promo && s.giftOpen ? giftCard(s, promo) : null].filter(Boolean));
     // 同一视图重绘时保持滚动位置
     const sb = /** @type {HTMLElement | null} */ (el.querySelector(".agp-opt-sb"));
     if (sb && scrollKey === view.key) sb.scrollTop = scrollTop;
@@ -1231,6 +1400,83 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         if (caret !== null && again.setSelectionRange && again.type !== "number") { try { again.setSelectionRange(caret, caret); } catch { /* ignore */ } }
       }
     }
+  }
+
+  // ---------- 礼物入口（第 3 条） ----------
+
+  const GIFT_SEEN_KEY = "agp-opt-gift-seen";
+  const todayKey = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+  /** 今天是否已打开过这一期活动（localStorage 不可用时按没看过处理） @param {string} id */
+  function giftSeen(id) {
+    try { return localStorage.getItem(GIFT_SEEN_KEY) === `${id}|${todayKey()}`; } catch { return false; }
+  }
+  /** @param {string} id */
+  function markGiftSeen(id) {
+    try { localStorage.setItem(GIFT_SEEN_KEY, `${id}|${todayKey()}`); } catch { /* 忽略 */ }
+  }
+  /**
+   * 打开 / 收起活动卡片。重绘会重建控件，这里显式安排焦点（键盘可达）：打开后进卡片，收起后回到礼物按钮。
+   * @param {any} s @param {boolean} open
+   */
+  function toggleGift(s, open) {
+    s.giftOpen = open;
+    if (open && s.promo) markGiftSeen(s.promo.id);
+    renderSettings();
+    /** @type {HTMLElement | null} */ (s.el.querySelector(open ? "#agp-opt-gift-x" : "#agp-opt-gift"))?.focus({ preventScroll: true });
+  }
+
+  /**
+   * 活动卡片：标题（{platform} / {package} 替换为活动字段）、说明、领取按钮（链接由宿主打开，页面不接触地址）、可选邀请码。
+   * @param {any} s @param {any} p
+   */
+  function giftCard(s, p) {
+    const pick = (/** @type {any} */ m) => (m && (m[lang] || m.en || m.zh)) || "";
+    const fill = (/** @type {string} */ t) => t.replace(/\{platform\}/g, p.platform || "—").replace(/\{package\}/g, p.package || "—");
+    const title = fill(pick(p.title)) || T("giftTitle");
+    const body = fill(pick(p.body));
+    return h("div", { class: "agp-opt-gcard", role: "dialog", "aria-label": title },
+      h("div", { class: "agp-opt-gcard-h" },
+        h("span", { class: "agp-opt-gic", "aria-hidden": "true" }, svgIcon(ICON_GIFT, 18)),
+        h("b", { text: title }),
+        h("button", { id: "agp-opt-gift-x", class: "agp-opt-ib agp-opt-ib-sm", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: () => toggleGift(s, false) }, svgIcon(ICON_CLOSE, 14))),
+      body ? h("p", { text: body }) : null,
+      h("div", { class: "agp-opt-gcard-a" },
+        h("button", {
+          id: "agp-opt-gift-go", class: "agp-opt-gbtn", type: "button", disabled: !p.url,
+          onclick: async () => {
+            try { await api("/v1/optimizer/promo/open", {}); } catch (e) { flash("err", errText(/** @type {any} */ (e).code)); renderSettings(); }
+          },
+        }, p.url ? (pick(p.button) || T("giftTitle")) : T("giftNoUrl")),
+        p.code ? h("span", { class: "agp-opt-chip agp-opt-mono", text: p.code }) : null,
+        p.code ? h("button", { class: "agp-opt-lnk", type: "button", onclick: async () => { await copyText(p.code); flash("ok", T("copied")); renderSettings(); } }, svgIcon(ICON_COPY, 13), T("giftCopy")) : null));
+  }
+
+  // ---------- 第三方思考等级（第 2 条） ----------
+
+  /**
+   * 思考等级选项：能真正关闭（有开关，或档位里有 none）时第一个是“关闭”；有档位时逐档列出（none 并入“关闭”）；
+   * 没有档位（只有开关 / 预算）时为 关闭 / 开启。
+   * @param {any} mi model-info 返回 @returns {[string, string][]}
+   */
+  function thinkOptions(mi) {
+    const all = Array.isArray(mi.effort) ? mi.effort : [];
+    const effort = all.filter((/** @type {string} */ v) => v !== "none");
+    const names = /** @type {Record<string, string>} */ ({ minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" });
+    /** @type {[string, string][]} */
+    const items = [];
+    if (mi.toggle || all.includes("none") || !effort.length) items.push(["off", T("thLvOff")]);
+    if (effort.length) for (const v of effort) items.push([v, names[v] || v]);
+    else items.push(["on", T("thLvOn")]);
+    return items;
+  }
+
+  /** 当前选中的档位：按宿主规划出的实际参数（默认为空时，有档位以 high 为主） @param {any} mi @param {string} effort */
+  function thinkCurrent(mi, effort) {
+    const p = mi.plan;
+    if (!p) return effort === "off" ? "off" : "on";
+    if (p.type === "toggle") return p.on ? "on" : "off";
+    if (p.type === "effort") return p.value === "none" ? "off" : p.value;
+    return "on";
   }
 
   // ---------- 设置页 ----------
@@ -1259,6 +1505,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       s.probeOpen = false;
       await savePatch({ source: v });
       if (v === "builtin" && !s.builtin) { await loadBuiltinModels(); renderSettings(); }
+      if (v === "custom") void loadModelInfo();
     }, true));
     let stripText;
     let stripTone = "";
@@ -1284,6 +1531,18 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         h("button", { id: "agp-opt-model", class: "agp-opt-combo", type: "button", "aria-haspopup": "listbox", onclick: (e) => openModelDd(/** @type {HTMLElement} */ (e.currentTarget)) },
           h("span", { text: cu.model || T("modelPick"), "data-empty": cu.model ? "0" : "1" }), svgIcon(ICON_CHEV, 14)),
         ib(ICON_REFRESH, T("fetchModels"), () => void fetchModels(), !cu.url)), res("fetch"));
+      // 第 2 条：思考等级——按 models.dev 的能力列出可选档位与“关闭”（默认以 High 为主）；未收录 / 非思考模型只给说明，不发送思考参数
+      if (cu.model) {
+        const mi = s.minfo && s.minfo.model === cu.model ? s.minfo : null;
+        if (!mi || mi.loading) add(row(T("level"), h("span", { class: "agp-opt-aux", text: T("catLoading") })));
+        else if (mi.failed || !mi.found) add(row(T("level"), h("span", { class: "agp-opt-aux", title: T("catNone"), text: T("catNone") })));
+        else if (!mi.reasoning) add(row(T("level"), h("span", { class: "agp-opt-aux", text: T("catNoThink") })));
+        else add(row(T("level"), seg(thinkOptions(mi), thinkCurrent(mi, cu.effort), (v) => void savePatch({ custom: { effort: v } }).then(() => loadModelInfo(true)))));
+        if (mi && mi.found) {
+          const meta = [T("catMatch", { id: mi.id, approx: mi.approx ? T("catApprox") : "" }), mi.context ? T("catCtx", { n: fmtTok(mi.context) }) : "", mi.reasoning ? T("catHint") : ""].filter(Boolean).join(" · ");
+          add(h("div", { class: "agp-opt-meta2", title: meta, text: meta }));
+        }
+      }
       add(row(T("protocol"),
         select("agp-opt-proto", cu.protocol, [["auto", T("pAuto")], ["chat", T("pChat")], ["anthropic", T("pAnthropic")], ["responses", T("pResponses")]], (v) => void savePatch({ custom: { protocol: v } })),
         ib(ICON_REFRESH, T("probe"), () => void runStrip("probe"), Boolean(s.busy) || !cu.url || !cu.model)));
@@ -1324,6 +1583,44 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         return `${r.ok ? "✓" : "✗"} ${protoName(r.protocol).padEnd(18)} ${rootTail(r.root).padEnd(5)} ${r.ok ? secs(r.latencyMs) : `${errText(r.code)}${r.detail ? ` ${r.detail.slice(0, 60)}` : ""}`}${best ? `  ← ${T("fastest")}` : ""}`;
       }).join("\n") })));
     }
+
+    // —— 失败时改用（第 1 条：模型降级回退）——
+    // 可选：全部内置模型（模型 × 思考等级）+ 同一自定义接口下拉到的模型；上限 = 内置模型数 + 第三方模型数；与主模型相同的项不出现
+    const fb = Array.isArray(cfg.fallback) ? cfg.fallback : [];
+    const builtinLevels = (s.builtin || []).flatMap((/** @type {any} */ g) => g.levels.map((/** @type {any} */ l) => ({ id: String(l.modelId), name: String(l.configLabel || `${g.name} (${l.label || l.id})`) })));
+    const customNames = cfg.custom.url ? [...new Set([...(s.customModels || []), ...(cfg.custom.model ? [cfg.custom.model] : [])])] : [];
+    const maxFb = Math.max(1, builtinLevels.length + customNames.length);
+    const fbKey = (/** @type {any} */ f) => (f.source === "builtin" ? `b:${f.modelId}` : `c:${f.model}`);
+    const fbName = (/** @type {any} */ f) => (f.source === "builtin" ? ((builtinLevels.find((x) => x.id === f.modelId) || { name: f.modelId }).name) : f.model);
+    const usedFb = new Set([custom ? `c:${cfg.custom.model}` : `b:${cfg.builtin.modelId}`, ...fb.map(fbKey)]);
+    const ibSm = (/** @type {string} */ icon, /** @type {string} */ title, /** @type {() => void} */ onclick, /** @type {boolean} */ disabled) =>
+      h("button", { class: "agp-opt-ib agp-opt-ib-sm", type: "button", title, "aria-label": title, disabled: Boolean(disabled), onclick }, svgIcon(icon, 14));
+    const moveFb = (/** @type {number} */ i, /** @type {number} */ d) => { const next = fb.slice(); const [x] = next.splice(i, 1); next.splice(i + d, 0, x); void savePatch({ fallback: next }); };
+    const bOpts = builtinLevels.filter((x) => !usedFb.has(`b:${x.id}`));
+    const cOpts = customNames.filter((m) => !usedFb.has(`c:${m}`));
+    add(row(T("fbTitle"),
+      h("select", {
+        id: "agp-opt-fbadd", class: "agp-opt-sel", "aria-label": T("fbAdd"), disabled: fb.length >= maxFb || (!bOpts.length && !cOpts.length),
+        onchange: (/** @type {any} */ e) => {
+          const v = String(e.target.value || "");
+          if (!v) return;
+          const f = v.startsWith("b:") ? { source: "builtin", modelId: v.slice(2) } : { source: "custom", model: v.slice(2) };
+          void savePatch({ fallback: [...fb, f] });
+        },
+      },
+      h("option", { value: "", text: T("fbAdd") }),
+      bOpts.length ? h("optgroup", { label: T("fbGBuiltin") }, ...bOpts.map((x) => h("option", { value: `b:${x.id}`, text: x.name }))) : null,
+      cOpts.length ? h("optgroup", { label: T("fbGCustom") }, ...cOpts.map((m) => h("option", { value: `c:${m}`, text: m }))) : null),
+      h("span", { class: "agp-opt-aux agp-opt-fbc", title: T("fbHint"), text: T("fbCount", { n: fb.length, max: maxFb }) })));
+    add(fb.length
+      ? h("ol", { class: "agp-opt-fbl", "aria-label": T("fbTitle") }, ...fb.map((/** @type {any} */ f, /** @type {number} */ i) => h("li", { class: "agp-opt-fbi" },
+        h("b", { text: String(i + 1) }),
+        h("span", { class: "agp-opt-fbn", title: fbName(f), text: fbName(f) }),
+        h("span", { class: "agp-opt-chip", "data-k": f.source === "builtin" ? "" : "deep", text: f.source === "builtin" ? T("srcBuiltin") : T("srcCustom") }),
+        ibSm(ICON_UP, T("fbUp"), () => moveFb(i, -1), i === 0),
+        ibSm(ICON_CHEV, T("fbDown"), () => moveFb(i, 1), i === fb.length - 1),
+        ibSm(ICON_CLOSE, T("fbRemove"), () => void savePatch({ fallback: fb.filter((/** @type {any} */ _x, /** @type {number} */ k) => k !== i) })))))
+      : h("div", { class: "agp-opt-res", title: T("fbHint"), text: T("fbEmpty") }));
 
     // —— 优化 ——
     add(h("div", { class: "agp-opt-sech agp-opt-gap", text: T("secOpt") }));
@@ -1560,7 +1857,17 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
             h("div", { class: "agp-opt-boxh" }, h("span", { class: "agp-opt-mono", text: hit.line ? `${hit.file}:${hit.line}` : hit.file }), h("span", { class: "agp-opt-grow" }), h("span", { class: "agp-opt-chip", text: hit.keyword })),
             hit.snippet ? h("pre", { class: "agp-opt-pre", text: hit.snippet }) : h("div", { class: "agp-opt-aux agp-opt-padx", text: T("hPathHit") })));
         }
-        if (i.judge) out.push(h("div", { class: i.judge.sufficient ? "agp-opt-good" : "agp-opt-aux", text: i.judge.sufficient ? `${T("hJudgeOk")}${i.judge.understanding ? `：${i.judge.understanding}` : ""}` : `${T("hJudgeMore", { k: (i.judge.keywords || []).join("、") || "—" })}${i.judge.understanding ? `（${i.judge.understanding}）` : ""}` }));
+        if (i.judge) {
+          // 第 7 条：理解度与停止原因；旧记录没有这两项时与原来一样
+          const jd = i.judge;
+          const conf = typeof jd.confidence === "number" ? ` · ${T("hConf", { p: jd.confidence })}` : "";
+          const why = jd.stop ? ` · ${T(`stop.${jd.stop}`)}` : "";
+          out.push(h("div", { class: jd.sufficient ? "agp-opt-good" : "agp-opt-aux", text: jd.sufficient
+            ? `${T("hJudgeOk")}${conf}${why}${jd.understanding ? `：${jd.understanding}` : ""}`
+            : `${T("hJudgeMore", { k: (jd.keywords || []).join("、") || "—" })}${conf}${jd.understanding ? `（${jd.understanding}）` : ""}` }));
+          const gaps = Array.isArray(jd.gaps) ? jd.gaps.filter((/** @type {any} */ g) => g && g.q) : [];
+          if (gaps.length) out.push(h("div", { class: "agp-opt-aux agp-opt-wrap", text: T("hGaps", { g: gaps.map((/** @type {any} */ g) => `${g.searchable === false ? "❓" : ""}${g.q}`).join("；") }) }));
+        }
       }
       return out;
     };
@@ -1581,19 +1888,32 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       return h("div", { class: "agp-opt-tli", "data-err": c.error ? "1" : "0" },
         h("button", { class: "agp-opt-tlh", type: "button", "aria-expanded": open ? "true" : "false", onclick: () => { H.open[`c${k}`] = !open; renderSettings(); } },
           svgIcon(open ? ICON_CHEV : ICON_RIGHT, 12), h("b", { text: `${k + 1}. ${purpose(c.purpose)}` }),
-          h("span", { class: "agp-opt-aux", text: cu ? T("hIO", { i: fmtTok(cu.input + (cu.cache || 0)), o: fmtTok(cu.output) }) : "" }),
+          // 实际模型（降级回退后可能与主模型不同）+ 本次输入 / 输出
+          h("span", { class: "agp-opt-aux", text: [r.fallbacks && r.fallbacks.length && c.model ? c.model : "", cu ? T("hIO", { i: fmtTok(cu.input + (cu.cache || 0)), o: fmtTok(cu.output) }) : ""].filter(Boolean).join(" · ") }),
           h("span", { class: "agp-opt-ms", text: c.error ? `${errText(c.error)} · ${secs(c.ms)}` : secs(c.ms) })),
         open ? h("div", { class: "agp-opt-tlc" }, box(T("hSystem"), c.system || "", "sys"), box(T("hPrompt"), c.prompt || "", "prompt"), box(T("hReply"), c.response || "", "reply")) : null);
     });
     const chips = (/** @type {any[]} */ list) => h("div", { class: "agp-opt-kv" }, ...list.filter(Boolean).map(([t, k]) => h("span", { class: "agp-opt-chip", "data-k": k || "", text: t })));
+    // 写入输入框（页面回报，旧记录没有）：成功的方式；失败时列出每次尝试的核对结果与是否已恢复原文——排查“无法写入输入框”用
+    const apr = r.apply && typeof r.apply === "object" ? r.apply : null;
+    const tryText = (/** @type {any} */ t) => `${t.m} ${T(`applyR.${t.r}`)}`;
+    const applyLine = !apr ? null : h("div", { class: apr.ok ? "agp-opt-good" : "agp-opt-aux",
+      text: apr.ok ? T("applyOk", { m: apr.how })
+        : apr.skip ? T(apr.skip === "changed" ? "applySkipChanged" : "applySkipRich")
+          : `${T("applyFail")}：${(apr.tries || []).map(tryText).join(" → ") || "—"}${apr.restored === true ? ` · ${T("applyRestored")}` : ""}` });
     return h("div", { class: "agp-opt-dt" },
       h("button", { class: "agp-opt-lnk agp-opt-back", type: "button", onclick: closeHistItem }, svgIcon(ICON_LEFT, 14), T("back")),
       h("div", { class: "agp-opt-dth", text: String(r.input || "").split("\n")[0].slice(0, 160) }),
       chips([[T(r.mode === "deep" ? "fDeep" : "fNormal"), r.mode], [srcName(r.source)], [new Date(r.at).toLocaleString(lang === "zh" ? "zh-CN" : lang, { hour12: false })], [r.model || "—"],
         r.protocol ? [protoName(r.protocol)] : null, [r.result === "ok" ? resultName(r.result) : `${resultName(r.result)}${r.code ? ` · ${errText(r.code)}` : ""}`, r.result === "ok" ? "" : "err"]]),
       chips([[`Token ${ap}${fmtTok(u.input + u.output + u.cache)}`], [T("hIO", { i: fmtTok(u.input + u.cache), o: fmtTok(u.output) })], [T("hCalls", { n: u.calls })], [T("hTime", { t: secs(r.ms) })],
-        r.mode === "deep" ? [T("hRounds", { r: r.rounds, n: r.hits })] : null]),
+        r.mode === "deep" ? [T("hRounds", { r: r.rounds, n: r.hits })] : null,
+        // 第 8 条：同一逻辑会话（会话 ID 与往来轮数）
+        r.conv && r.conv.id ? [T("hConv", { id: r.conv.id, n: r.conv.turns || 0 })] : null]),
+      // 第 1 条：降级回退记录
+      Array.isArray(r.fallbacks) && r.fallbacks.length ? chips(r.fallbacks.map((/** @type {any} */ f) => [T("hFallbackUsed", { from: f.from || "—", to: f.to || "—", code: errText(f.code) }), "err"])) : null,
       h("div", { class: "agp-opt-sech", text: T("hFlow") }), timeline,
+      applyLine ? h("div", { class: "agp-opt-sech", text: T("hApply") }) : null, applyLine,
       box(T("hInput"), r.input || "", "input"),
       r.output ? box(T("hOutput"), r.output, "output") : null,
       r.result === "error" && r.detail ? box(T("hError"), `${r.code}\n${r.detail}`, "error") : null,
@@ -1634,6 +1954,8 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       const res = await bridgeFetch("/v1/optimizer/run", {
         mode, input: original, sessionId: sidAtStart, hubPort: hubPort(), composerModelLabel: modelLabelOf(pane.footer),
         pageRoots: composerRootsOf(pane.footer),
+        // 本页面会回报写入结果（/v1/optimizer/applied）：宿主等回报到达后再把历史落盘
+        applyReport: true,
       }, run.ac.signal);
       if (!res.ok || !res.body) {
         let code = res.status === 429 ? "busy" : "internal";
@@ -1645,7 +1967,8 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         if (state.run !== run) return;
         if (ev.type === "step") setStep(run, ev.step, ev);
         else if (ev.type === "info") applyInfo(run, ev);
-        else if (ev.type === "done") { finished = true; remember(ev.runId); await finishRun(run, String(ev.result || "")); break; }
+        else if (ev.type === "progress") applyProgress(run, ev);
+        else if (ev.type === "done") { finished = true; remember(ev.runId); await finishRun(run, String(ev.result || ""), ev.runId); break; }
         else if (ev.type === "error") { remember(ev.runId); throw Object.assign(new Error(ev.code), { code: ev.code, detail: ev.detail }); }
       }
       if (!finished && state.run === run) throw Object.assign(new Error("internal"), { code: "internal" });
@@ -1813,10 +2136,12 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     const changed = run.step !== step || step === "search";
     // 上一步（检索每轮各算一步）结束：记一行日志（终端日志风格逐行显示，含耗时）
     if (changed && run.step !== "project") {
-      run.log.push({ name: stepText(run).name, meta: stepMeta(run).join(" · "), ms: now - run.stepAt });
+      run.log.push({ name: stepText(run).name, meta: stepMeta(run, true).join(" · "), ms: now - run.stepAt });
       if (run.log.length > 12) run.log.shift();
     }
     if (changed) run.stepAt = now;
+    // 每步只显示自己那次模型调用的数字：换步骤清掉上一步的流式统计（写入步骤要沿用最终生成字数，不清）
+    if (changed && step !== "optimize") run.prog = null;
     run.step = step;
     if (ev && step === "search") { run.round = Number(ev.round) || 1; run.total = Number(ev.total) || 1; }
     if (ev && step === "thinking" && typeof ev.thinking === "boolean") run.thinking = ev.thinking;
@@ -1835,38 +2160,74 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 
   /** @param {any} run @param {any} ev */
   function applyInfo(run, ev) {
-    if (ev.step === "connect") { run.model = String(ev.model || ""); run.thinking = ev.thinking !== false; }
+    if (ev.step === "connect") {
+      run.model = String(ev.model || "");
+      run.thinking = ev.thinking !== false;
+      // 第 1 条：降级回退到了另一个模型——终端日志风格里记一行
+      if (ev.fallback) run.log.push({ name: T("hFallbackUsed", { from: String(ev.fallback.from || "—"), to: run.model, code: errText(String(ev.fallback.code || "")) }), meta: "", ms: 0 });
+    }
     if (ev.step === "tree") run.files = Number(ev.files) || 0;
     if (ev.step === "search" && typeof ev.totalHits === "number") run.hits = ev.totalHits;
+    // 第 7 条：每轮判断后的理解度
+    // 记下是第几轮判断出的：日志行只写本轮自己的理解度（最后一轮不再判断）
+    if (ev.step === "search" && typeof ev.confidence === "number") { run.conf = ev.confidence; run.confRound = run.round; }
     renderRun(run);
   }
 
-  /** 收到结果：核对输入框没被改动 → 写入 → 进入撤销窗口 @param {any} run @param {string} result */
-  async function finishRun(run, result) {
+  /**
+   * 第 6 条：模型调用进度。开始时记下发送量；自定义接口流式时每 250 ms 更新已思考 / 已生成字数（内置接口不流式，只有发送量与耗时）。
+   * @param {any} run @param {any} ev
+   */
+  function applyProgress(run, ev) {
+    const n = (/** @type {any} */ v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+    if (ev.phase === "start" || !run.prog || run.prog.purpose !== ev.purpose) run.prog = { purpose: String(ev.purpose || ""), sent: n(ev.sent), think: 0, text: 0, done: false };
+    if (ev.phase === "stream") { run.prog.think = n(ev.think); run.prog.text = n(ev.text); }
+    if (ev.phase === "done") { run.prog.text = Math.max(run.prog.text, n(ev.text)); run.prog.done = true; }
+    renderRun(run);
+  }
+
+  /**
+   * 把写入结果回报宿主，记进这次优化的历史（宿主收到前最多等 60 秒再落盘）；失败不影响页面。
+   * @param {string} runId @param {{ ok: boolean, how: string, tries: any[], restored?: boolean | null, skip?: string }} rep
+   */
+  function reportApply(runId, rep) {
+    if (typeof runId !== "string" || !/^[0-9a-f]{16}$/.test(runId)) return;
+    void api("/v1/optimizer/applied", { runId, ...rep }).catch(() => {});
+  }
+
+  /** 收到结果：核对输入框没被改动 → 写入 → 进入撤销窗口 @param {any} run @param {string} result @param {string} [runId] */
+  async function finishRun(run, result, runId) {
     setStep(run, "optimize");
     const { editor } = run.ed;
     if (!editor.isConnected || normText(readEditorText(editor)) !== normText(run.original)) {
       teardownRun(run);
       showResultNote(run.pane, T("changed"), result);
+      reportApply(String(runId || ""), { ok: false, how: "", tries: [], skip: "changed" });
       return;
     }
     if (hasRichContent(editor) && !(await confirmRich(run))) {
       teardownRun(run);
       showResultNote(run.pane, T("cancelled"), result);
+      reportApply(String(runId || ""), { ok: false, how: "", tries: [], skip: "rich" });
       return;
     }
     lockEditor(run, false);
-    const how = await writeEditorText(editor, result);
+    const w = await writeEditorText(editor, result);
     run.shown = 1;
     run.segA = 1;
     run.segB = 1;
     renderRun(run);
-    if (!how) {
+    if (!w.how) {
+      // 写入失败：先把输入框恢复成原文（不留下“原文 + 结果”的混合内容），再复制结果并提示
+      let restored = null;
+      if (editor.isConnected && !sameText(readEditorText(editor), run.original)) restored = await undoEditor(editor, run.original);
       teardownRun(run);
       await copyText(result);
       showNote(run.pane, "err", T("writeFail"), true);
+      reportApply(String(runId || ""), { ok: false, how: "", tries: w.tries, restored });
       return;
     }
+    reportApply(String(runId || ""), { ok: true, how: w.how, tries: w.tries });
     // 动画定格在 100% 后淡出，浮条换成撤销倒计时
     if (run.ovl) run.ovl.classList.add("agp-opt-fade");
     const ovl = run.ovl;
@@ -2288,11 +2649,26 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     return { num, name };
   }
 
-  /** 当前步骤的附加信息（文件数 / 命中数 / 模型名） @param {any} run */
-  function stepMeta(run) {
+  /**
+   * 当前步骤的附加信息（文件数 / 命中数 / 理解度 / 思考与生成字数 / 模型名）
+   * @param {any} run @param {boolean} [forLog] 写成已完成步骤的日志行：理解度只写本轮判断出的
+   */
+  function stepMeta(run, forLog) {
     const meta = [];
     if (run.step === "tree" && run.files) meta.push(T("infoFiles", { n: run.files }));
-    if (run.step === "search") meta.push(T("infoHits", { n: run.hits }));
+    if (run.step === "search") {
+      meta.push(T("infoHits", { n: run.hits }));
+      // 第 7 条：实时显示最近一次判断的理解度；日志行只写本轮的（最后一轮不判断，不沿用上一轮）
+      if (typeof run.conf === "number" && (!forLog || run.confRound === run.round)) meta.push(T("infoConf", { p: run.conf }));
+    }
+    // 第 6 条：深层思考 / 结构重写时显示进度数字（只显示数字，不显示思考原文）
+    const pg = run.prog;
+    if (pg && (run.step === "keywords" || run.step === "search" || run.step === "thinking")) {
+      if (pg.think > 0) meta.push(T("infoThink", { n: fmtNum(pg.think) }));
+      if (pg.text > 0 && (run.step === "thinking" || pg.purpose === "final")) meta.push(T("infoGen", { n: fmtNum(pg.text) }));
+      if (!pg.think && !pg.text && pg.sent > 0) meta.push(T("infoSent", { n: fmtTok(pg.sent) }));
+    }
+    if (run.step === "optimize" && pg && pg.purpose === "final" && pg.text > 0) meta.push(T("infoGen", { n: fmtNum(pg.text) }));
     if ((run.step === "connect" || run.step === "thinking" || run.step === "optimize") && run.model) meta.push(run.model);
     return meta;
   }
@@ -2459,6 +2835,8 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       if (state.run) { e.preventDefault(); e.stopPropagation(); cancelRun(); return; }
       if (state.menu) { closeMenu(); return; }
       if (state.settings) {
+        // 礼物卡片打开时 Esc 先收起卡片
+        if (state.settings.giftOpen) { e.preventDefault(); e.stopPropagation(); toggleGift(state.settings, false); return; }
         // 历史详情里 Esc 先回到列表，再按一次关闭弹层
         const H = state.settings.hist;
         if (state.settings.tab === "history" && (H.detail || H.detailLoading)) { e.preventDefault(); e.stopPropagation(); closeHistItem(); return; }

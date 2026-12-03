@@ -41,11 +41,48 @@ function trimFile(file) {
   fs.renameSync(tmp, file);
 }
 
-/** 本地时区当天 0 点 @param {number} now */
-function startOfDay(now) {
+/** 本地时区当天 0 点（back 为往前推的天数，与 summary-data 的区间口径一致：近 3 天 = 今天 + 前 2 天） @param {number} now @param {number} [back] */
+function startOfDay(now, back = 0) {
   const d = new Date(now);
   d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - back);
   return d.getTime();
+}
+
+/**
+ * 一次运行按模型拆开的用量：降级回退时一次运行会用到多个模型（parts），没有 parts 的旧记录整笔记在 r.model 名下。
+ * @param {any} r @returns {{ model: string, calls: number, input: number, output: number, cache: number, est: boolean }[]}
+ */
+function partsOf(r) {
+  if (Array.isArray(r.parts) && r.parts.length) return r.parts;
+  return [{ model: r.model || "", calls: r.calls, input: r.input, output: r.output, cache: r.cache, est: r.est }];
+}
+
+/**
+ * 按模型分组（「额度与用量」的「模型消耗占比」并入语义优化时用；字段与 summary-data 的 byModel 一致，另带 est 估算标记）。
+ * 按 Token 降序；同值按调用数、模型名，顺序稳定。
+ * @param {any[]} runs @param {Record<string, any> | null} prices
+ */
+function groupRunsByModel(runs, prices) {
+  /** @type {Map<string, any>} */
+  const map = new Map();
+  for (const r of runs) {
+    for (const p of partsOf(r)) {
+      if (!p.calls) continue;
+      const key = p.model || "unknown";
+      const m = map.get(key) || { model: key, reqs: 0, input: 0, cache: 0, output: 0, est: false };
+      m.reqs += p.calls; m.input += p.input; m.cache += p.cache; m.output += p.output;
+      if (p.est) m.est = true;
+      map.set(key, m);
+    }
+  }
+  /** @type {any} */
+  let costOf = null;
+  if (prices && typeof prices === "object") costOf = require("./summary-data").costOf;
+  return [...map.values()].map((m) => {
+    const c = costOf ? costOf([{ model: m.model, input: m.input, cache: m.cache, output: m.output }], prices) : null;
+    return { ...m, total: m.input + m.cache + m.output, costUsd: c ? c.usd : null };
+  }).sort((a, b) => (b.total - a.total) || (b.reqs - a.reqs) || String(a.model).localeCompare(String(b.model)));
 }
 
 /**
@@ -61,6 +98,7 @@ function aggregate(runs, prices) {
     /** @type {number | null} */ cost: null, costPartial: false,
     bySource: { ide: { runs: 0, total: 0 }, client: { runs: 0, total: 0 } },
     /** @type {any[]} */ recent: [],
+    /** @type {any[]} 按模型分组（降级回退时按实际模型拆开） */ byModel: [],
   };
   for (const r of runs) {
     const total = r.input + r.output + r.cache;
@@ -72,10 +110,11 @@ function aggregate(runs, prices) {
     if (s) { s.runs += 1; s.total += total; }
   }
   a.recent = runs.slice(-RECENT).reverse().map((r) => ({ at: r.at, mode: r.mode, src: r.src, provider: r.provider, model: r.model, total: r.input + r.output + r.cache, est: r.est, ms: r.ms, result: r.result }));
+  a.byModel = groupRunsByModel(runs, prices);
   if (prices && typeof prices === "object") {
-    // 与会话摘要同一套价目匹配（priceFor）：内置模型标签如 “Gemini 4 Neon (XHigh)” 归一化后命中 gemini-4-neon
+    // 与会话摘要同一套价目匹配（priceFor）：内置模型标签如 “Gemini 4 Neon (XHigh)” 归一化后命中 gemini-4-neon；回退时按实际模型分别计价
     const { costOf } = require("./summary-data");
-    const c = costOf(runs.filter((r) => r.calls > 0).map((r) => ({ model: r.model, input: r.input, cache: r.cache, output: r.output })), prices);
+    const c = costOf(runs.filter((r) => r.calls > 0).flatMap((r) => partsOf(r).filter((p) => p.calls > 0).map((p) => ({ model: p.model, input: p.input, cache: p.cache, output: p.output }))), prices);
     if (c) { a.cost = c.usd; a.costPartial = c.partial; }
   }
   return a;
@@ -126,6 +165,10 @@ function createUsageBook(opts) {
         provider: j.provider === "custom" ? "custom" : "builtin", model: String(j.model || "").slice(0, 120),
         calls: n(j.calls), input: n(j.input), output: n(j.output), thinking: n(j.thinking), cache: n(j.cache),
         est: j.est === true, ms: n(j.ms), result: ["ok", "cancelled"].includes(j.result) ? j.result : "error",
+        // 按模型拆开的用量（降级回退用到多个模型时才有）
+        parts: Array.isArray(j.parts) ? j.parts.slice(0, 12).filter((/** @type {any} */ p) => p && typeof p.m === "string").map((/** @type {any} */ p) => ({
+          model: p.m.slice(0, 120), calls: n(p.calls), input: n(p.input), output: n(p.output), cache: n(p.cache), est: p.est === true,
+        })) : [],
       });
     }
     // 归属只补空白：已有会话 ID 的运行不会被改到别的会话
@@ -146,13 +189,17 @@ function createUsageBook(opts) {
      */
     record(r) {
       if (!RUN_ID_RE.test(r.id)) return;
-      const m = r.meter || { calls: 0, input: 0, output: 0, thinking: 0, cache: 0, estimated: false };
+      const m = /** @type {any} */ (r.meter || { calls: 0, input: 0, output: 0, thinking: 0, cache: 0, estimated: false });
+      // 降级回退用到了多个模型时按模型拆开记（「模型消耗占比」按实际模型统计）；只有一个模型时不重复记录
+      const byModel = m.byModel && typeof m.byModel === "object" ? Object.entries(m.byModel) : [];
+      const parts = byModel.length > 1 ? byModel.slice(0, 12).map(([k, p]) => ({ m: String(k).slice(0, 120), calls: n(p.calls), input: n(p.input), output: n(p.output), cache: n(p.cache), est: p.est === true })) : undefined;
       append({
         t: "run", id: r.id, at: now(), sid: SESSION_ID_RE.test(String(r.sessionId || "")) ? r.sessionId : "",
         src: SOURCES.includes(r.source) ? r.source : "", mode: r.mode === "deep" ? "deep" : "normal",
         provider: r.provider === "custom" ? "custom" : "builtin", model: String(r.model || "").slice(0, 120),
         calls: n(m.calls), input: n(m.input), output: n(m.output), thinking: n(m.thinking), cache: n(m.cache), est: m.estimated === true,
         ms: n(r.ms), result: r.result, code: String(r.code || "").slice(0, 40),
+        ...(parts ? { parts } : {}),
       });
     },
     /**
@@ -180,14 +227,22 @@ function createUsageBook(opts) {
     summary(q = {}) {
       const runs = readRuns();
       const sid = SESSION_ID_RE.test(String(q.sessionId || "")) ? String(q.sessionId) : "";
-      const day = startOfDay(now());
+      const t = now();
+      const day = startOfDay(t);
       const prices = q.prices || null;
+      const since = (/** @type {number} */ back) => startOfDay(t, back);
       return {
         session: sid ? aggregate(runs.filter((r) => r.sid === sid), prices) : null,
         today: aggregate(runs.filter((r) => r.at >= day), prices),
+        // 「额度与用量」的区间（与 /v1/periods 同口径：近 3 / 7 / 30 天含今天）：模型消耗占比并入语义优化的消耗
+        ranges: {
+          d3: aggregate(runs.filter((r) => r.at >= since(2)), prices),
+          d7: aggregate(runs.filter((r) => r.at >= since(6)), prices),
+          d30: aggregate(runs.filter((r) => r.at >= since(29)), prices),
+        },
       };
     },
   };
 }
 
-module.exports = { usageFile, createUsageBook, aggregate, RUN_ID_RE, SESSION_ID_RE };
+module.exports = { usageFile, createUsageBook, aggregate, groupRunsByModel, RUN_ID_RE, SESSION_ID_RE };

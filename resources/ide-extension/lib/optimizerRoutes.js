@@ -28,6 +28,10 @@ let runningCount = 0;
  *   testProxy: (o: any) => Promise<any>,
  *   run: (req: any, emit: (ev: any) => void, signal?: AbortSignal) => Promise<any>,
  *   usageSummary: (q: { sessionId?: string, prices?: any }) => any,
+ *   applied?: (runId: string, rep: any) => any,
+ *   promo?: () => Promise<any>,
+ *   promoOpen?: () => Promise<any>,
+ *   modelInfo?: (o: { model?: string, refresh?: boolean }) => Promise<any>,
  *   linkUsage: (ids: string[], sessionId: string, o?: { hubPort?: number }) => Promise<number>,
  *   historyDays: () => any,
  *   historyPage: (date: string, cursor: number) => any,
@@ -66,6 +70,11 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
   const p = url.pathname;
   const origin = String(req.headers.origin || "");
   if (req.method === "GET" && p === "/v1/optimizer/config") return bridge.send(res, req, 200, { ok: true, config: service.getConfig() });
+  // 礼物活动内容（只读；宿主校验过的字段，链接只给 https）
+  if (req.method === "GET" && p === "/v1/optimizer/promo") {
+    if (!service.promo) return bridge.send(res, req, 404, { error: "not found" });
+    try { return bridge.send(res, req, 200, { ok: true, promo: await service.promo() }); } catch (e) { return bridge.send(res, req, 422, errorBody(e)); }
+  }
   // 用量汇总（只读，供会话概览）：本会话 + 今天；费用沿用会话摘要的价目（用户价目 > 同步价目 > 内置默认）
   if (req.method === "GET" && p === "/v1/optimizer/usage") {
     const id = String(url.searchParams.get("id") || "");
@@ -121,6 +130,21 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       // 在资源管理器里打开历史目录（宿主只打开自己登记的两个目录之一）
       case "/v1/optimizer/history/open": out = await service.historyOpen(typeof body.ref === "string" ? body.ref.slice(0, 80) : ""); break;
       case "/v1/optimizer/link": out = { linked: await service.linkUsage(Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 20) : [], typeof body.sessionId === "string" ? body.sessionId : "", { hubPort }) }; break;
+      // 页面回报“写入输入框”的结果，并入该次优化的历史（排查“无法写入输入框”用；旧宿主没有该方法时返回 404）
+      case "/v1/optimizer/applied":
+        if (!service.applied) return bridge.send(res, req, 404, { error: "not found" });
+        out = service.applied(typeof body.runId === "string" ? body.runId : "", body);
+        break;
+      // 打开礼物活动的领取链接（只打开宿主校验过的当前活动链接，不接受页面传入地址）
+      case "/v1/optimizer/promo/open":
+        if (!service.promoOpen) return bridge.send(res, req, 404, { error: "not found" });
+        out = await service.promoOpen();
+        break;
+      // 第三方模型在 models.dev 里的能力（思考档位 / 能否关闭 / 上下文），设置面板据此显示思考等级
+      case "/v1/optimizer/model-info":
+        if (!service.modelInfo) return bridge.send(res, req, 404, { error: "not found" });
+        out = { info: await service.modelInfo({ model: typeof body.model === "string" ? body.model.slice(0, 200) : undefined, refresh: body.refresh === true }) };
+        break;
       default: return bridge.send(res, req, 404, { error: "not found" });
     }
     return bridge.send(res, req, 200, { ok: true, ...out });
@@ -154,6 +178,8 @@ async function runStream(bridge, req, res, service, body) {
       composerModelLabel: body.composerModelLabel,
       // 新对话时输入框选中项目的 file:// URI（宿主会再校验是否为存在的目录）
       pageRoots: Array.isArray(body.pageRoots) ? body.pageRoots.filter((x) => typeof x === "string" && x.length <= 2048).slice(0, 8) : [],
+      // 页面会回报写入结果：宿主等回报到达后再把历史落盘
+      applyReport: body.applyReport === true,
     }, write, ac.signal);
   } catch (e) {
     const err = errorBody(e).error;
