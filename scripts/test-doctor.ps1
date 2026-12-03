@@ -29,6 +29,8 @@ if (-not (Test-Path -LiteralPath $DoctorPath -PathType Leaf)) {
 # -NoRun 只加载函数定义；$Json = $true 用于抑制体检脚本的彩色控制台输出。
 . $DoctorPath -NoRun
 $Json = $true
+# 自动修正代理前的备份写到夹具目录，不碰本机真实的 %LOCALAPPDATA%\antigravity-proxy\config-backups
+$script:ConfigBackupDir = Join-Path $script:FixtureRoot "config-backups"
 
 function Reset-State {
     $script:Findings = New-Object System.Collections.ArrayList
@@ -638,6 +640,9 @@ try {
     $backup = Update-ConfigProxy -Path $cfgPath -Proxy $resolved
     $after = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     Assert-True -Name "生成备份文件" -Condition ($backup -and (Test-Path -LiteralPath $backup))
+    # 备份放在安装目录之外（安装目录会被应用更新重建），安装目录里不留 .bak-* 与临时文件
+    Assert-True -Name "备份在 config-backups 目录" -Condition ((Split-Path -Parent $backup) -eq $script:ConfigBackupDir)
+    Assert-Equal -Name "安装目录无备份与临时文件" -Expected 0 -Actual @(Get-ChildItem -LiteralPath $fx14b.Install -File | Where-Object { $_.Name -match '\.bak-|\.tmp$' }).Count
     Assert-Equal -Name "备份里是旧端口" -Expected $tunDead.Port -Actual ([int]((Get-Content -LiteralPath $backup -Raw | ConvertFrom-Json).proxy.port))
     Assert-Equal -Name "新端口已写入" -Expected $tunSocks.Port -Actual ([int]$after.proxy.port)
     Assert-Equal -Name "其它设置保持不变" -Expected "debug" -Actual ([string]$after.log_level)
@@ -650,6 +655,19 @@ try {
     $resolved = Resolve-ProxySettings $fx14b.Install
     Assert-Equal -Name "已有配置可用时 ExistingWorks 为真" -Expected $true -Actual $resolved.ExistingWorks
     Assert-Equal -Name "来源为已有配置" -Expected "config" -Actual $resolved.Source
+
+    # 端点通但协议写错（socks5 配到 HTTP 端口，最常见的错配）：判为不可用，只把 type 改成 http，同一端点保留账密
+    Reset-State
+    $cfg14b.proxy = @{ type = "socks5"; host = "127.0.0.1"; port = $tunHttp.Port; username = "keepuser"; password = "keeppass" }
+    [IO.File]::WriteAllText($cfgPath, ($cfg14b | ConvertTo-Json -Depth 10))
+    $resolved = Resolve-ProxySettings $fx14b.Install
+    Assert-Equal -Name "协议写错时 ExistingWorks 为假" -Expected $false -Actual $resolved.ExistingWorks
+    Assert-Equal -Name "协议写错时选中同一端点" -Expected $tunHttp.Port -Actual $resolved.Port
+    Assert-Equal -Name "协议写错时改为 http" -Expected "http" -Actual $resolved.Type
+    $null = Update-ConfigProxy -Path $cfgPath -Proxy $resolved
+    $after = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    Assert-Equal -Name "修正后文件里的协议为 http" -Expected "http" -Actual ([string]$after.proxy.type)
+    Assert-Equal -Name "同一端点保留账号" -Expected "keepuser" -Actual ([string]$after.proxy.username)
 
     # 关闭自动探测：回到旧逻辑（不做隧道验证）
     Reset-State
@@ -773,6 +791,77 @@ try {
     Assert-Equal -Name "无法解析时为 0" -Expected 0 -Actual (Compare-SemVer "" "2.6.8")
 } finally {
     $env:USERPROFILE = $realProfile
+}
+Reset-State
+
+# ---------------------------------------------------------------------------
+Write-Host ""
+Write-Host "== 用例 17: 原子写入、配置备份上限与 DLL 改名换入 ==" -ForegroundColor White
+$fx17 = New-Fixture
+$json17 = Join-Path $fx17.Install "config.json"
+Write-JsonFile -Path $json17 -Object @{ a = 1 }
+Write-JsonFile -Path $json17 -Object @{ a = 2 }
+Assert-Equal -Name "覆盖写入生效" -Expected 2 -Actual ((Get-Content -LiteralPath $json17 -Raw | ConvertFrom-Json).a)
+# 目标只读时替换失败：原文件内容不变、不留临时文件
+(Get-Item -LiteralPath $json17).IsReadOnly = $true
+$threw = $false
+try { Write-JsonFile -Path $json17 -Object @{ a = 3 } } catch { $threw = $true }
+(Get-Item -LiteralPath $json17).IsReadOnly = $false
+Assert-True -Name "写入失败时抛错" -Condition $threw
+Assert-Equal -Name "写入失败时原文件不变" -Expected 2 -Actual ((Get-Content -LiteralPath $json17 -Raw | ConvertFrom-Json).a)
+Assert-Equal -Name "写入失败不留临时文件" -Expected 0 -Actual @(Get-ChildItem -LiteralPath $fx17.Install -Filter "*.tmp").Count
+
+# 配置备份最多 10 份（只清理本工具生成的备份）
+New-Item -ItemType Directory -Path $script:ConfigBackupDir -Force | Out-Null
+1..12 | ForEach-Object { Set-Content -LiteralPath (Join-Path $script:ConfigBackupDir ("old-config-20200101000000{0:d3}.json" -f $_)) -Value "{}" }
+Set-Content -LiteralPath (Join-Path $script:ConfigBackupDir "mine.json") -Value "{}"
+Set-Content -LiteralPath $json17 -Value '{"proxy":{"type":"socks5","host":"127.0.0.1","port":1}}'
+$null = Update-ConfigProxy -Path $json17 -Proxy ([pscustomobject]@{ Type = "http"; Host = "127.0.0.1"; Port = 2 })
+$baks = @(Get-ChildItem -LiteralPath $script:ConfigBackupDir -File | Where-Object { $_.Name -match '-config-\d{17}\.json$' })
+Assert-Equal -Name "配置备份最多保留 10 份" -Expected 10 -Actual $baks.Count
+Assert-True -Name "最新一份备份保留" -Condition (@($baks | Where-Object { $_.Name -like ("{0}-config-*" -f (Split-Path -Leaf $fx17.Install)) }).Count -eq 1)
+Assert-True -Name "非本工具命名的文件不碰" -Condition (Test-Path -LiteralPath (Join-Path $script:ConfigBackupDir "mine.json"))
+
+# DLL 改名换入：内容相同不动；不同则旧文件改名保留、新文件换入；旧文件最多 3 份
+$dll17 = Join-Path $fx17.Install "version.dll"
+New-PeStub -Path $dll17 -Arch "x86"
+$before = Get-FileSha256 $dll17
+[void](Copy-PatchFile -SrcDir $fx17.Source -BaseDir $fx17.Install -FileName "version.dll")
+Assert-Equal -Name "换入后与母本一致" -Expected (Get-FileSha256 (Join-Path $fx17.Source "version.dll")) -Actual (Get-FileSha256 $dll17)
+$olds = @(Get-ChildItem -LiteralPath $fx17.Install -Filter "version.dll.agp-old-*")
+Assert-Equal -Name "旧 DLL 改名保留一份" -Expected 1 -Actual $olds.Count
+Assert-Equal -Name "改名保留的是旧内容" -Expected $before -Actual (Get-FileSha256 $olds[0].FullName)
+[void](Copy-PatchFile -SrcDir $fx17.Source -BaseDir $fx17.Install -FileName "version.dll")
+Assert-Equal -Name "内容相同时不再改名" -Expected 1 -Actual @(Get-ChildItem -LiteralPath $fx17.Install -Filter "version.dll.agp-old-*").Count
+foreach ($s in @("20200101000001", "20200101000002", "20200101000003")) { Set-Content -LiteralPath (Join-Path $fx17.Install "version.dll.agp-old-$s") -Value "x" }
+New-PeStub -Path $dll17 -Arch "x86"
+[void](Copy-PatchFile -SrcDir $fx17.Source -BaseDir $fx17.Install -FileName "version.dll")
+Assert-Equal -Name "旧 DLL 最多保留 3 份" -Expected 3 -Actual @(Get-ChildItem -LiteralPath $fx17.Install -Filter "version.dll.agp-old-*").Count
+
+# 真实场景：目标 DLL 正被本进程加载（只能改名、不能覆盖），改名换入仍然成功
+$sysDll = Join-Path $env:SystemRoot "System32\version.dll"
+if (Test-Path -LiteralPath $sysDll) {
+    $loadDir = Join-Path $script:FixtureRoot ("loaded-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+    $srcDir17 = Join-Path $script:FixtureRoot ("loadsrc-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+    New-Item -ItemType Directory -Path $loadDir, $srcDir17 -Force | Out-Null
+    Copy-Item -LiteralPath $sysDll -Destination (Join-Path $loadDir "agp-loaded.dll")
+    Copy-Item -LiteralPath (Join-Path $fx17.Source "version.dll") -Destination (Join-Path $srcDir17 "agp-loaded.dll")
+    if (-not ("AgpTest.Native" -as [type])) {
+        Add-Type -Namespace AgpTest -Name Native -MemberDefinition '[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string path); [DllImport("kernel32.dll")] public static extern bool FreeLibrary(IntPtr h);'
+    }
+    $h = [AgpTest.Native]::LoadLibraryW((Join-Path $loadDir "agp-loaded.dll"))
+    try {
+        Assert-True -Name "测试 DLL 已加载" -Condition ($h -ne [IntPtr]::Zero)
+        $direct = $false
+        try { Copy-Item -LiteralPath (Join-Path $srcDir17 "agp-loaded.dll") -Destination (Join-Path $loadDir "agp-loaded.dll") -Force -ErrorAction Stop; $direct = $true } catch { }
+        Assert-True -Name "已加载的 DLL 不能直接覆盖（前提成立）" -Condition (-not $direct)
+        $swapOk = $true
+        try { [void](Copy-PatchFile -SrcDir $srcDir17 -BaseDir $loadDir -FileName "agp-loaded.dll") } catch { $swapOk = $false }
+        Assert-True -Name "已加载的 DLL 可改名换入" -Condition $swapOk
+        Assert-Equal -Name "换入后是新内容" -Expected (Get-FileSha256 (Join-Path $srcDir17 "agp-loaded.dll")) -Actual (Get-FileSha256 (Join-Path $loadDir "agp-loaded.dll"))
+    } finally {
+        if ($h -ne [IntPtr]::Zero) { [void][AgpTest.Native]::FreeLibrary($h) }
+    }
 }
 Reset-State
 

@@ -209,7 +209,8 @@ function createPatchGuard(deps) {
     }
   }
 
-  return { run, snapshotPath };
+  // configSources 供代理设置页的「修复」复用同一套配置来源
+  return { run, snapshotPath, configSources };
 }
 
 /** 守护日志：写到 %LOCALAPPDATA%\antigravity-proxy\logs\client-guard.log，超过 64 KB 清空重写；写失败不影响功能 */

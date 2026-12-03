@@ -29,8 +29,9 @@ let runningCount = 0;
  *   run: (req: any, emit: (ev: any) => void, signal?: AbortSignal) => Promise<any>,
  *   usageSummary: (q: { sessionId?: string, prices?: any }) => any,
  *   applied?: (runId: string, rep: any) => any,
- *   promo?: () => Promise<any>,
- *   promoOpen?: () => Promise<any>,
+ *   promo?: (o?: { refresh?: boolean }) => Promise<any>,
+ *   promoImage?: (i: number) => Promise<{ image: string }>,
+ *   promoOpen?: (o?: { i?: number }) => Promise<any>,
  *   modelInfo?: (o: { model?: string, refresh?: boolean }) => Promise<any>,
  *   linkUsage: (ids: string[], sessionId: string, o?: { hubPort?: number }) => Promise<number>,
  *   historyDays: () => any,
@@ -73,7 +74,15 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
   // 礼物活动内容（只读；宿主校验过的字段，链接只给 https）
   if (req.method === "GET" && p === "/v1/optimizer/promo") {
     if (!service.promo) return bridge.send(res, req, 404, { error: "not found" });
-    try { return bridge.send(res, req, 200, { ok: true, promo: await service.promo() }); } catch (e) { return bridge.send(res, req, 422, errorBody(e)); }
+    // ?refresh=1：面板上的手动刷新（跳过 5 分钟缓存）
+    try { return bridge.send(res, req, 200, { ok: true, promo: await service.promo({ refresh: url.searchParams.get("refresh") === "1" }) }); } catch (e) { return bridge.send(res, req, 422, errorBody(e)); }
+  }
+  // 第 i 个礼物的图片：宿主下载并校验后以 data URL 返回（页面不直连图床）
+  if (req.method === "GET" && p === "/v1/optimizer/promo/image") {
+    if (!service.promoImage) return bridge.send(res, req, 404, { error: "not found" });
+    const i = Number(url.searchParams.get("i"));
+    if (!Number.isInteger(i) || i < 0 || i > 50) return bridge.send(res, req, 400, { error: "index" });
+    try { return bridge.send(res, req, 200, { ok: true, ...(await service.promoImage(i)) }); } catch (e) { return bridge.send(res, req, 422, errorBody(e)); }
   }
   // 用量汇总（只读，供会话概览）：本会话 + 今天；费用沿用会话摘要的价目（用户价目 > 同步价目 > 内置默认）
   if (req.method === "GET" && p === "/v1/optimizer/usage") {
@@ -138,7 +147,7 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       // 打开礼物活动的领取链接（只打开宿主校验过的当前活动链接，不接受页面传入地址）
       case "/v1/optimizer/promo/open":
         if (!service.promoOpen) return bridge.send(res, req, 404, { error: "not found" });
-        out = await service.promoOpen();
+        out = await service.promoOpen(Number.isInteger(body.i) && body.i >= 0 && body.i <= 50 ? { i: body.i } : {});
         break;
       // 第三方模型在 models.dev 里的能力（思考档位 / 能否关闭 / 上下文），设置面板据此显示思考等级
       case "/v1/optimizer/model-info":

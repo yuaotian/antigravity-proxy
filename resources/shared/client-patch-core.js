@@ -65,7 +65,8 @@ function findClientDirs(opts = {}) {
   const env = opts.env || process.env;
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
   const ide = opts.ideInstallDir ? path.resolve(opts.ideInstallDir).toLowerCase() : "";
-  const candidates = [path.join(localAppData, "Programs", "antigravity"), ...(opts.extraDirs || [])];
+  // 按用户安装（默认）→ 所有用户安装（%ProgramFiles%Antigravity，与 install-online / doctor 的候选一致）的顺序探测
+  const candidates = [path.join(localAppData, "Programs", "antigravity"), ...(env.ProgramFiles ? [path.join(env.ProgramFiles, "Antigravity")] : []), ...(opts.extraDirs || [])];
   const seen = new Set();
   /** @type {string[]} */
   const result = [];

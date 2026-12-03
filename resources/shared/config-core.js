@@ -351,7 +351,8 @@
     // proxy
     const p = j.proxy && typeof j.proxy === "object" ? j.proxy : {};
     out.proxy.host = trim(typeof p.host === "string" ? p.host : base.proxy.host) || base.proxy.host;
-    out.proxy.type = normalizeEnum(p.type, ["socks5", "http"], base.proxy.type);
+    // DLL 与 doctor 都把 https 当 http（HTTP CONNECT）处理；这里同样映射，免得面板保存时被改写成默认的 socks5、代理全断
+    out.proxy.type = normalizeEnum(toLower(trim(p.type)) === "https" ? "http" : p.type, ["socks5", "http"], base.proxy.type);
     {
       const port = normalizeInt(p.port, base.proxy.port);
       // 对齐后端：允许 0（禁用代理）；<0 或 >65535 回退 7890

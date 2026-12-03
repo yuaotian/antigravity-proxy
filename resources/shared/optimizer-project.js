@@ -418,17 +418,20 @@ function searchKeywords(files, keywords, opts) {
   const sections = [];
   let chars = 0;
   let partial = false;
+  /** 真正检索完的关键字（被字数预算或时间上限截掉的不算，调用方据此只把它们记为「已用」，没搜的留到下一轮） */
+  const searched = [];
   for (const kw of keywords) {
     const key = normalizeKey(kw);
-    if (key.length < 2) continue;
+    if (key.length < 2) { searched.push(kw); continue; }
     /** @type {{ file: string, line: number, snippet: string }[]} */
     const found = [];
     /** @type {Map<string, number>} */
     const perFileCount = new Map();
+    let cut = false;
+    // 命中位置先只记在本关键字里，这一段真正采用后才写入 seen（被预算挡掉的命中下一轮还能再取）
     const take = (/** @type {string} */ file, /** @type {number} */ line, /** @type {string} */ snippet) => {
       const id = `${file}:${line}`;
       if (seen.has(id) || (perFileCount.get(file) || 0) >= perFile) return;
-      seen.add(id);
       perFileCount.set(file, (perFileCount.get(file) || 0) + 1);
       found.push({ file, line, snippet });
     };
@@ -440,7 +443,7 @@ function searchKeywords(files, keywords, opts) {
     // 2) 内容命中
     for (const f of files) {
       if (found.length >= perKeyword) break;
-      if (Date.now() > deadline) { partial = true; break; }
+      if (Date.now() > deadline) { partial = true; cut = true; break; }
       const c = opts.cache.get(f);
       if (!c) continue;
       for (let i = 0; i < c.norm.length && found.length < perKeyword; i++) {
@@ -452,16 +455,17 @@ function searchKeywords(files, keywords, opts) {
         if ((perFileCount.get(f) || 0) >= perFile) break;
       }
     }
-    if (!found.length) continue;
+    if (!found.length) { if (!cut) searched.push(kw); continue; }
     const parts = [`### ${kw}`];
     for (const h of found) parts.push(h.line ? `- ${h.file}:${h.line}\n\`\`\`\n${h.snippet}\n\`\`\`` : `- ${h.file}（路径命中）`);
     const sec = parts.join("\n");
     if (chars + sec.length > maxChars) { partial = true; break; }
     chars += sec.length;
     sections.push(sec);
-    for (const h of found) hits.push({ keyword: kw, ...h });
+    for (const h of found) { seen.add(`${h.file}:${h.line}`); hits.push({ keyword: kw, ...h }); }
+    if (!cut) searched.push(kw);
   }
-  return { hits, count: hits.length, text: sections.join("\n\n"), partial };
+  return { hits, count: hits.length, text: sections.join("\n\n"), partial, searched };
 }
 
 module.exports = {

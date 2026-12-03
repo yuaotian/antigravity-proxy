@@ -366,6 +366,14 @@ test("模糊检索：大小写与分隔符无关，路径与内容都命中，�
   // 第二轮同一关键字：已返回过的位置不再重复
   const again = Project.searchKeywords(files, ["userName"], { cache, seen });
   assert.ok(!again.hits.some((h) => where.includes(`${h.file}:${h.line}`)));
+  // 字数预算只够第一个关键字：只有它算「已检索」；被挡掉的命中不进 seen，下一轮还能取到
+  const seen2 = new Set();
+  const tight = Project.searchKeywords(files, ["user_name", "panel"], { cache, seen: seen2, maxChars: r1.text.split("\n\n")[0].length + 5 });
+  assert.equal(tight.partial, true);
+  assert.deepEqual(tight.searched, ["user_name"]);
+  assert.ok(![...seen2].some((id) => id.startsWith("src/ui/panel.js:0")), "被挡掉的路径命中不应写入 seen");
+  const later = Project.searchKeywords(files, ["panel"], { cache, seen: seen2 });
+  assert.ok(later.hits.some((h) => h.file === "src/ui/panel.js"));
 });
 
 test("resolveProjectRoot：语言服务器 → 会话库 → 宿主兜底，file URI 正确解码", async () => {
@@ -408,6 +416,11 @@ test("配置：默认值、白名单拒绝、URL/Key 变化清空试探缓存、
   assert.equal(masked.custom.keyHint, "••••1234");
   assert.equal(masked.proxy.url, "socks5://••••@127.0.0.1:7890");
   assert.equal(masked.proxy.hasAuth, true);
+  // 页面把打码地址改了端口再提交：沿用已保存的账密（以前会被覆盖成「••••」）
+  const kept = Core.parseProxyUrl(Core.applyPatch(full, { proxy: { url: masked.proxy.url.replace("7890", "7891") } }).proxy.url);
+  assert.deepEqual(kept, { host: "127.0.0.1", port: 7891, type: "socks5", username: "u", password: "p" });
+  assert.equal(Core.parseProxyUrl(Core.applyPatch(full, { proxy: { url: "http://a:b@h:1" } }).proxy.url).username, "a");
+  assert.equal(Core.parseProxyUrl(Core.applyPatch(full, { proxy: { url: "socks5://127.0.0.1:7892" } }).proxy.url).username, undefined);
 });
 
 test("parseProxyUrl：socks5 / http / 省略协议 / 账号密码", () => {
@@ -1285,6 +1298,8 @@ function startSseServer(opts = {}) {
           res.write(`data: ${p}\n\n`);
           await new Promise((r) => setTimeout(r, 30));
         }
+        // opts.tail：正文之后追加的事件（结束原因 / 错误事件）
+        for (const p of opts.tail || []) res.write(`data: ${p}\n\n`);
         res.end("data: [DONE]\n\n");
       });
     });
@@ -1313,6 +1328,43 @@ test("流式生成（第 6 条）：httpClient 逐块回调，生成过程中就
     assert.equal(strict.calls[1].stream, false);
     assert.equal(strict.calls[1].thinking, undefined);
   } finally { await strict.close(); }
+});
+
+test("输出被截断或流里带错误事件：不当成功（truncated / http）；试探与测试连接（不开 strict）不受截断影响", async () => {
+  const trunc = await startSseServer({ tail: ['{"choices":[{"delta":{},"finish_reason":"length"}]}'] });
+  const boom = await startSseServer({ tail: ['{"error":{"message":"upstream boom"}}'] });
+  const fine = await startSseServer({ tail: ['{"choices":[{"delta":{},"finish_reason":"stop"}]}'] });
+  const gen = (srv, strict) => Llm.customGenerate({ protocol: "chat", root: `http://127.0.0.1:${srv.port}/v1` }, /** @type {any} */ ({ apiKey: "k" }),
+    { model: "m", system: "", prompt: "hi" }, deps(), { timeoutMs: 5000, onDelta: () => {}, strict });
+  try {
+    await assert.rejects(gen(trunc, true), (e) => e.code === "truncated");
+    assert.equal((await gen(trunc, false)).text, "结果");
+    await assert.rejects(gen(boom, false), (e) => e.code === "http" && /upstream boom/.test(String(e.detail || e.message)));
+    assert.equal((await gen(fine, true)).text, "结果");
+  } finally { await trunc.close(); await boom.close(); await fine.close(); }
+});
+
+test("自定义接口：/models 确认 30 分钟内同一配置只做一次；本次运行降级过后不再发流式与思考参数", async () => {
+  const seen = { models: 0, posts: [] };
+  const srv = await startServer((req, json) => {
+    if (String(req.url).endsWith("/models")) { seen.models += 1; return { status: 200, json: { data: [{ id: "m1" }] } }; }
+    seen.posts.push(json);
+    if (json && json.stream) return { status: 400, json: { error: { message: "unknown parameter: stream" } } };
+    return { status: 200, json: { choices: [{ message: { content: "plain" } }], usage: { prompt_tokens: 3, completion_tokens: 1 } } };
+  });
+  const url = `http://127.0.0.1:${srv.port}/v1`;
+  try {
+    const c = Core.sanitizeConfig({ source: "custom", custom: { url, apiKey: "k", protocol: "chat", model: "m1" } });
+    c.custom.resolved = { fp: Llm.customFingerprint(c.custom), protocol: "chat", root: url, latencyMs: 1, thinking: false, at: 1 };
+    const a = Llm.createProvider(c, { request });
+    await a.connect();
+    await Llm.createProvider(c, { request }).connect();
+    assert.equal(seen.models, 1, "第二次连接命中 30 分钟缓存");
+    assert.equal(await a.chat("S", [{ role: "user", content: "x" }], { onDelta: () => {} }), "plain");
+    assert.equal(await a.chat("S", [{ role: "user", content: "y" }], { onDelta: () => {} }), "plain");
+    assert.equal(seen.posts.length, 3, "第一次 400 后重试；之后直接发普通请求");
+    assert.equal(seen.posts[2].stream, false);
+  } finally { await srv.close(); }
 });
 
 test("降级回退（第 1 条）：主模型连不上时依次改用；调用失败时换下一个模型重做这次调用；取消不回退；按实际模型计量", async () => {
@@ -1461,6 +1513,55 @@ test("礼物活动（第 3 条）：在线内容校验（只认 v1、https 链�
   await assert.rejects(svc2.promoOpen(), (e) => e.code === "noPromoUrl");
 });
 
+test("礼物图文轮播：hidden 隐藏、slides 校验、图片按文件头校验并缓存（直连失败走镜像）、手动刷新跳过 5 分钟缓存、按序号打开链接", async () => {
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, hidden: true }).enabled, false);
+  const p = Core.sanitizePromo({ v: 1, enabled: true, interval: 99, slides: [
+    { image: "banner-1.png", text: { zh: "一" }, url: "https://a.example/1" },
+    { image: "https://img.example/x.svg", text: { zh: "二" } },
+    { image: "../secret.png", text: { zh: "三" }, url: "http://insecure.example" },
+    { image: "", text: {} },
+    "bad",
+  ] });
+  assert.equal(p.interval, 15);
+  assert.deepEqual(p.slides.map((s) => [s.image, s.text.zh, s.url]), [["banner-1.png", "一", "https://a.example/1"], ["", "二", ""], ["", "三", ""]]);
+  assert.equal(Core.sanitizePromo({ v: 1, enabled: true, slides: new Array(20).fill({ text: { zh: "x" } }) }).slides.length, 8);
+  // 相对路径按 gift.json 的目录解析，并带上同一组镜像
+  const rawImg = Core.PROMO_URLS[0].replace("gift.json", "banner-1.png");
+  assert.deepEqual(Core.promoImageUrls("banner-1.png"), [rawImg, `https://gh-proxy.com/${rawImg}`, `https://wget.la/${rawImg}`]);
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+  assert.equal(Core.imageMime(PNG), "image/png");
+  assert.equal(Core.imageMime(Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>")), "");
+
+  let json = { v: 1, enabled: true, id: "g", slides: [{ image: "banner-1.png", text: { zh: "一" }, url: "https://a.example/1" }, { image: "https://img.example/2.png", text: { zh: "二" } }] };
+  const calls = [];
+  const opened = [];
+  const svc = Core.createOptimizerService({ home: tmpDir("agp-promo-img-"), openUrl: (u) => { opened.push(u); }, request: async (url) => {
+    calls.push(url);
+    if (url.endsWith("gift.json")) return { status: 200, body: Buffer.from(JSON.stringify(json)) };
+    if (url === rawImg) throw new Error("blocked");
+    if (url === `https://gh-proxy.com/${rawImg}`) return { status: 200, body: PNG };
+    if (url === "https://img.example/2.png") return { status: 200, body: Buffer.from("<html>not an image</html>") };
+    return { status: 404, body: Buffer.alloc(0) };
+  } });
+  assert.equal((await svc.promo()).slides.length, 2);
+  assert.ok((await svc.promoImage(0)).image.startsWith("data:image/png;base64,"));
+  await svc.promoImage(0);
+  assert.equal(calls.filter((u) => u.endsWith("banner-1.png")).length, 2, "直连失败后走镜像；第二次命中缓存");
+  await assert.rejects(svc.promoImage(1), (e) => e.code === "notFound", "不是图片：不缓存、报 notFound");
+  await assert.rejects(svc.promoImage(5), (e) => e.code === "notFound");
+  // 按序号打开：只打开宿主校验过的链接；第 2 个没有链接
+  await svc.promoOpen({ i: 0 });
+  assert.deepEqual(opened, ["https://a.example/1"]);
+  await assert.rejects(svc.promoOpen({ i: 1 }), (e) => e.code === "noPromoUrl");
+  // 5 分钟缓存：在线内容改了，普通读取仍是旧的；手动刷新立即生效
+  json = { ...json, id: "g2", hidden: true };
+  assert.equal((await svc.promo()).id, "g");
+  const fresh = await svc.promo({ refresh: true });
+  assert.equal(fresh.id, "g2");
+  assert.equal(fresh.enabled, false);
+  assert.equal(Core.PROMO_TTL_MS, 5 * 60000);
+});
+
 test("用量账本（额度与用量）：回退时按模型拆账；byModel 合并各次运行（估算标记、按 Token 降序）；近 3 / 7 / 30 天区间", () => {
   const Usage = require("../../shared/optimizer-usage.js");
   const home = tmpDir("agp-usage-parts-");
@@ -1489,8 +1590,9 @@ test("数据桥：写入回报 / 模型能力 / 礼物活动路由；旧宿主�
   const service = { ...base,
     applied: (id, rep) => { seen.applied = [id, rep.ok]; return { recorded: true }; },
     modelInfo: async (o) => { seen.info = o; return { model: o.model, found: true }; },
-    promo: async () => ({ v: 1, enabled: true, id: "x" }),
-    promoOpen: async () => { seen.open = true; return { opened: true }; } };
+    promo: async (o) => { seen.refresh = Boolean(o && o.refresh); return { v: 1, enabled: true, id: "x" }; },
+    promoImage: async (i) => { seen.img = i; return { image: "data:image/png;base64,AA" }; },
+    promoOpen: async (o) => { seen.open = o; return { opened: true }; } };
   const a = await startOptimizerBridge(service);
   try {
     let r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/applied", headers: a.ok, body: { runId: "0123456789abcdef", ok: true } });
@@ -1500,16 +1602,27 @@ test("数据桥：写入回报 / 模型能力 / 礼物活动路由；旧宿主�
     r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/model-info", headers: a.ok, body: { model: "m".repeat(300), refresh: true } });
     assert.equal(r.json.info.model.length, 200);
     assert.equal(seen.info.refresh, true);
-    r = await rawRequest(a.port, { path: "/v1/optimizer/promo", headers: { host: a.host, "x-agp-token": a.bridge.token } });
+    const get = { host: a.host, "x-agp-token": a.bridge.token };
+    r = await rawRequest(a.port, { path: "/v1/optimizer/promo", headers: get });
     assert.equal(r.json.promo.id, "x");
+    assert.equal(seen.refresh, false);
+    await rawRequest(a.port, { path: "/v1/optimizer/promo?refresh=1", headers: get });
+    assert.equal(seen.refresh, true);
+    r = await rawRequest(a.port, { path: "/v1/optimizer/promo/image?i=1", headers: get });
+    assert.equal(r.json.image, "data:image/png;base64,AA");
+    assert.equal(seen.img, 1);
+    assert.equal((await rawRequest(a.port, { path: "/v1/optimizer/promo/image?i=abc", headers: get })).status, 400);
     r = await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/promo/open", headers: a.ok, body: {} });
     assert.equal(r.status, 200);
-    assert.equal(seen.open, true);
+    assert.deepEqual(seen.open, {});
+    await rawRequest(a.port, { method: "POST", path: "/v1/optimizer/promo/open", headers: a.ok, body: { i: 2 } });
+    assert.deepEqual(seen.open, { i: 2 });
     // run 透传 applyReport（只认布尔 true）
   } finally { a.bridge.dispose(); }
   const b = await startOptimizerBridge(base);
   try {
     assert.equal((await rawRequest(b.port, { method: "POST", path: "/v1/optimizer/applied", headers: b.ok, body: { runId: "x" } })).status, 404);
     assert.equal((await rawRequest(b.port, { path: "/v1/optimizer/promo", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
+    assert.equal((await rawRequest(b.port, { path: "/v1/optimizer/promo/image?i=0", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
   } finally { b.bridge.dispose(); }
 });

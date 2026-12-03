@@ -52,6 +52,17 @@ test("findClientDirs：找到含 Antigravity.exe 的客户端目录，并排除 
   assert.deepEqual(findClientDirs({ env: f.env, ideInstallDir: f.clientDir }), []);
 });
 
+test("findClientDirs：所有用户安装（%ProgramFiles%\Antigravity）也能找到，且排在按用户安装之后", () => {
+  const f = fixture();
+  const programFiles = mkTmp("agp-client-pf-");
+  const machineDir = path.join(programFiles, "Antigravity");
+  fs.mkdirSync(machineDir, { recursive: true });
+  fs.writeFileSync(path.join(machineDir, "Antigravity.exe"), makePe(X64));
+  assert.deepEqual(findClientDirs({ env: { ...f.env, ProgramFiles: programFiles } }), [f.clientDir, machineDir]);
+  fs.rmSync(f.clientDir, { recursive: true, force: true });
+  assert.deepEqual(findClientDirs({ env: { ...f.env, ProgramFiles: programFiles } }), [machineDir]);
+});
+
 test("findClientDirs：目录里没有 Antigravity.exe 时不返回", () => {
   const root = mkTmp("agp-client-empty-");
   fs.mkdirSync(path.join(root, "Programs", "antigravity"), { recursive: true });

@@ -272,3 +272,41 @@ test("版本方向：已安装版本早于安装包才标为可升级（按数�
   assert.equal(r.status, "conflict");
   assert.equal("versionMismatch" in r, false);
 });
+
+test("残留清理：冲突修复备份按两种命名各留最近 3 份；暂存目录只清闲置超过 1 小时的旧 key，其它名字一律不碰", async (t) => {
+  const f = fixture(t);
+  const backups = path.join(f.home, ".gemini", "antigravity-proxy", "plugin-backup");
+  const old = ["20260101000000-aaaa", "20260102000000-bbbb", "20260103000000-cccc", "20260104000000-dddd"];
+  const doc = ["doctor-20260101-000000", "doctor-20260102-000000", "doctor-20260103-000000", "doctor-20260104-000000"];
+  for (const n of [...old, ...doc, "my-own-backup"]) fs.mkdirSync(path.join(backups, n), { recursive: true });
+  f.publish();
+  f.write(f.dst, "server.js", "user content");
+  const r = await D.repairDesktopPlugin({ home: f.home, srcDir: f.src });
+  assert.equal(r.ok, true);
+  const left = fs.readdirSync(backups).sort();
+  // 本次备份 + 最近 2 份旧备份；doctor 的最近 3 份；用户自己的目录保留
+  assert.deepEqual(left, [...old.slice(2), path.basename(r.backupDir), ...doc.slice(1), "my-own-backup"].sort());
+
+  // 暂存目录：旧 key 闲置超过 1 小时才删；刚用过的旧 key 与非 key 名称保留
+  const stage = D.stageDir(f.home);
+  const idle = path.join(stage, "a".repeat(64));
+  const busy = path.join(stage, "b".repeat(64));
+  const other = path.join(stage, "notes");
+  for (const d of [idle, busy, other]) fs.mkdirSync(d, { recursive: true });
+  const past = new Date(Date.now() - 2 * 3600000);
+  fs.utimesSync(idle, past, past);
+  fs.utimesSync(other, past, past);
+  let installed = false;
+  const o = f.use((cmd) => {
+    if (cmd === "list") return listed(installed ? [entry] : []);
+    if (cmd === "install") installed = true;
+    return { ok: true, output: "" };
+  });
+  fs.rmSync(f.dst, { recursive: true, force: true });
+  await D.installDesktopPlugin(o);
+  const names = fs.readdirSync(stage);
+  assert.equal(names.includes(path.basename(idle)), false);
+  assert.ok(names.includes(path.basename(busy)));
+  assert.ok(names.includes("notes"));
+  assert.equal(names.filter((n) => /^[0-9a-f]{64}$/.test(n)).length, 2);
+});

@@ -42,6 +42,7 @@ class ConfigPanel {
    * @property {() => string} lang             当前界面语言（zh-cn / en / ru）
    * @property {() => string} languagePref     语言偏好（auto / zh-cn / en / ru）
    * @property {(lang: string) => Promise<void>} setLanguage 切换界面语言
+   * @property {() => Promise<void>} [openLogsFolder] 打开日志目录（安装目录 → %TEMP% 回退，与日志窗口一致）
    */
 
   /**
@@ -197,7 +198,9 @@ class ConfigPanel {
           }
           break;
         case "openLogs":
-          if (logsDir && fs.existsSync(logsDir)) await vscode.env.openExternal(vscode.Uri.file(logsDir));
+          // 宿主提供了统一的查找（安装目录 → %TEMP% 回退）时用它；旧调用方仍按安装目录处理
+          if (this.deps.openLogsFolder) await this.deps.openLogsFolder();
+          else if (logsDir && fs.existsSync(logsDir)) await vscode.env.openExternal(vscode.Uri.file(logsDir));
           else this.post({ type: "toast", kind: "warn", text: t("ext.logsNotFound", { path: logsDir }) });
           break;
         case "import": {

@@ -148,8 +148,11 @@ function activate(context) {
     }
   };
 
-  /** 刷新底部状态栏与左侧视图；probe=true 时顺带做一次轻量 TCP 连通检测并展示探测动效 */
-  const refresh = async (probe = false) => {
+  /**
+   * 刷新底部状态栏与左侧视图；probe=true 时顺带做一次轻量 TCP 连通检测并展示探测动效。
+   * quiet=true（定时探测）：不渲染「正在探测」中间态，结果出来后直接更新，避免状态栏每分钟转圈一次。
+   */
+  const refresh = async (probe = false, quiet = false) => {
     const enabled = vscode.workspace.getConfiguration(CONFIG_SECTION).get("statusBar.enabled", true);
     const read = store.read();
     const proxy = read.status === "ok" ? Core.normalizeForm(read.raw).proxy : null;
@@ -166,10 +169,12 @@ function activate(context) {
       version: extVersion,
     });
     if (probe && proxy && proxy.port > 0) {
-      const probingModel = { ...baseModel(), probing: true };
-      sidebar?.render(probingModel);
-      if (enabled) statusBar.render(probingModel);
-      else statusBar.hide();
+      if (!quiet) {
+        const probingModel = { ...baseModel(), probing: true };
+        sidebar?.render(probingModel);
+        if (enabled) statusBar.render(probingModel);
+        else statusBar.hide();
+      }
       lastReach = await probeProxy(proxy, { tcpOnly: true, timeoutMs: 3000, t: tr });
     }
     const finalModel = baseModel();
@@ -260,7 +265,9 @@ function activate(context) {
   });
 
   const openLogsFolder = async () => {
-    if (fs.existsSync(info.logsDir)) await vscode.env.openExternal(vscode.Uri.file(info.logsDir));
+    // DLL 写不进安装目录（如装在 Program Files）时日志在 %TEMP%\antigravity-proxy-logs：按与日志窗口相同的候选顺序取第一个存在的目录
+    const dir = candidateLogDirs(info.installDir).find((d) => fs.existsSync(d));
+    if (dir) await vscode.env.openExternal(vscode.Uri.file(dir));
     else void vscode.window.showWarningMessage(tr("ext.logsNotFound", { path: info.logsDir }));
   };
 
@@ -357,6 +364,8 @@ function activate(context) {
     vscode,
     extensionUri: context.extensionUri,
     info,
+    // 配置面板的「打开日志」与命令共用同一套目录查找（含 %TEMP% 回退）
+    openLogsFolder,
     store,
     guard,
     isPendingRestart,
@@ -694,29 +703,39 @@ function activate(context) {
         if (!manual && clientPrompted.get(dirKey) === missingKey) continue;
         clientPrompted.set(dirKey, missingKey);
         log("warn", `桌面客户端补丁缺失：${dir}（${missingKey}）`);
-        const pick = await vscode.window.showWarningMessage(
-          tr("client.patchMissing", { files: status.missing.join(tr("common.listSep")) }),
-          tr("client.copyPatch"),
-          tr("common.later"),
-          tr("client.neverAsk"),
-        );
-        if (pick === tr("client.neverAsk")) {
-          await context.globalState.update(CLIENT_NEVER_ASK_KEY, true);
-          return;
-        }
-        if (pick !== tr("client.copyPatch")) continue;
-        const r = deployClientPatch(dir, clientPatchSources(), tr);
-        if (r.ok) {
-          log("info", `桌面客户端补丁已复制：${r.restored.join(", ")} → ${dir}`);
-          void vscode.window.showInformationMessage(tr("client.deployed", { files: r.restored.join(tr("common.listSep")), dir }));
-        } else {
-          reportClientDeployFailure(r);
-        }
+        // 提示不 await：没人点的通知（收进通知中心 / 勿扰）不能一直占着检测锁，否则手动检测没反应、定时复检也停了
+        void promptClientPatch(dir, status.missing);
       }
     } catch (e) {
       log("warn", `桌面客户端补丁检测失败：${/** @type {Error} */ (e).message || String(e)}`);
     } finally {
       clientChecking = false;
+    }
+  };
+
+  /** 缺补丁提示与用户选择的处理（在检测锁之外进行） @param {string} dir @param {string[]} missing */
+  const promptClientPatch = async (dir, missing) => {
+    try {
+      const pick = await vscode.window.showWarningMessage(
+        tr("client.patchMissing", { files: missing.join(tr("common.listSep")) }),
+        tr("client.copyPatch"),
+        tr("common.later"),
+        tr("client.neverAsk"),
+      );
+      if (pick === tr("client.neverAsk")) {
+        await context.globalState.update(CLIENT_NEVER_ASK_KEY, true);
+        return;
+      }
+      if (pick !== tr("client.copyPatch")) return;
+      const r = deployClientPatch(dir, clientPatchSources(), tr);
+      if (r.ok) {
+        log("info", `桌面客户端补丁已复制：${r.restored.join(", ")} → ${dir}`);
+        void vscode.window.showInformationMessage(tr("client.deployed", { files: r.restored.join(tr("common.listSep")), dir }));
+      } else {
+        reportClientDeployFailure(r);
+      }
+    } catch (e) {
+      log("warn", `桌面客户端补丁处理失败：${/** @type {Error} */ (e).message || String(e)}`);
     }
   };
 
@@ -1077,10 +1096,15 @@ function activate(context) {
         syncClientI18nPref();
       }
       if (e.affectsConfiguration(CONFIG_SECTION)) {
-        scheduleTimers();
-        updater.stop();
-        updater.start();
-        void refresh(false);
+        // 按配置段触发：聊天页的摘要设置会逐项频繁写入，以前每改一项都会重启自更新（约 20 秒后请求一次 GitHub、侧栏闪「检查中」）
+        // 并重置出口 IP / Gemini / 公告定时器，导致这些检测被一直往后推
+        const hit = (/** @type {string} */ k) => e.affectsConfiguration(`${CONFIG_SECTION}.${k}`);
+        if (["statusBar", "egress", "gemini", "monitor"].some(hit)) scheduleTimers();
+        if (hit("update")) {
+          updater.stop();
+          updater.start();
+        }
+        if (!hit("summary")) void refresh(false);
       }
     }),
   );
@@ -1098,7 +1122,7 @@ function activate(context) {
     if (geminiTimer) clearInterval(geminiTimer);
     const s = getSettings();
     // 状态栏端口探测：间隔可配置；0 表示仅启动与保存后检测（保持原有行为）
-    statusTimer = s.statusProbeSeconds > 0 ? setInterval(() => void refresh(true), Math.max(10, s.statusProbeSeconds) * 1000) : undefined;
+    statusTimer = s.statusProbeSeconds > 0 ? setInterval(() => void refresh(true, true), Math.max(10, s.statusProbeSeconds) * 1000) : undefined;
     // 出口 IP：免费额度有限，最小 60 秒；0 表示仅手动刷新
     egressTimer = s.egressIntervalSeconds > 0 ? setInterval(() => void ipInfo.get({ force: true }), Math.max(60, s.egressIntervalSeconds) * 1000) : undefined;
     // Gemini：默认 5 分钟，最小 60 秒；0 表示关闭定时检测（仍可手动）
@@ -1187,9 +1211,12 @@ function activate(context) {
         return;
       }
       log("warn", `DLL 加载状态：配置读取失败，已进入 BYPASS 模式（${status.process || "?"}，PID ${status.pid}）`);
+      // 进入 BYPASS（代理完全不生效）时给出修复入口：配置面板会显示 JSON 解析错误，并能一键生成默认配置
       const openLogs = tr("load.openLogs");
-      const pick = await vscode.window.showWarningMessage(tr("load.failed"), openLogs);
-      if (pick === openLogs) await openLogsFolder();
+      const fix = tr("common.openSettings");
+      const pick = await vscode.window.showWarningMessage(tr("load.failed"), fix, openLogs);
+      if (pick === fix) openSettings();
+      else if (pick === openLogs) await openLogsFolder();
     } catch (e) {
       log("warn", `读取 DLL 加载状态失败：${/** @type {Error} */ (e).message || String(e)}`);
     }

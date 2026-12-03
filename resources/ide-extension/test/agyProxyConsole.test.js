@@ -96,6 +96,64 @@ test("restart：调用重启器（传入客户端主程序路径）并清除待�
   assert.match(e.text, /spawnFailed/);
 });
 
+/** 最小 PE 头（Machine 字段在 e_lfanew+4）：让架构校验通过 */
+function makePe(/** @type {number} */ machine, /** @type {number} */ tag = 0) {
+  const buf = Buffer.alloc(512);
+  buf.writeUInt32LE(0x80, 0x3c);
+  Buffer.from([0x50, 0x45, 0x00, 0x00]).copy(buf, 0x80);
+  buf.writeUInt16LE(machine, 0x84);
+  buf.writeUInt8(tag, 0x100);
+  return buf;
+}
+
+test("repair / updateDll：用插件随附的 DLL 补回缺失文件、更新不同的 DLL；没有随附 DLL 时退回 doctor.bat 提示", async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.client, "Antigravity.exe"), makePe(0x8664));
+  fs.writeFileSync(path.join(f.client, "version.dll"), makePe(0x8664, 1));
+  // 没有随附 DLL：保持旧提示，不动客户端目录
+  const [hint] = await f.console.handle({ type: "repair" });
+  assert.equal(hint.kind, "warn");
+  assert.match(hint.text, /doctor.bat/);
+  const [m0] = await f.console.handle({ type: "ready" });
+  assert.equal(m0.meta.patch.dllStatus, "noPayload");
+
+  const payloadDll = path.join(f.root, "payload", "version.dll");
+  fs.mkdirSync(path.dirname(payloadDll), { recursive: true });
+  fs.writeFileSync(payloadDll, makePe(0x8664, 2));
+  const snap = path.join(f.root, "guard", "config.json");
+  fs.mkdirSync(path.dirname(snap), { recursive: true });
+  fs.writeFileSync(snap, JSON.stringify(f.raw));
+  const c = createProxyConsole({ ...f.deps, payloadDll, configSources: () => [snap] });
+  const [m1] = await c.handle({ type: "ready" });
+  assert.equal(m1.meta.patch.dllStatus, "different");
+
+  // 更新：旧 DLL 改名保留，新文件换入，标记待重启
+  const [u, um] = await c.handle({ type: "updateDll" });
+  assert.equal(u.kind, "info");
+  assert.equal(um.meta.patch.dllStatus, "same");
+  assert.equal(um.meta.pendingRestart, true);
+  assert.ok(fs.readdirSync(f.client).some((n) => n.startsWith("version.dll.agp-old-")));
+  const [same] = await c.handle({ type: "updateDll" });
+  assert.equal(same.kind, "info");
+
+  // 修复：DLL 与 config.json 都缺失时一起补回（config 取补丁守护的快照）
+  fs.unlinkSync(path.join(f.client, "version.dll"));
+  fs.unlinkSync(path.join(f.client, "config.json"));
+  const [init, toast] = await c.handle({ type: "repair" });
+  assert.equal(init.type, "init");
+  assert.equal(init.meta.patch.dllExists, true);
+  assert.equal(init.read.status, "ok");
+  assert.equal(toast.kind, "info");
+  assert.deepEqual(fs.readFileSync(path.join(f.client, "version.dll")), fs.readFileSync(payloadDll));
+
+  // 架构不一致：拒绝复制并如实提示，不留半成品
+  fs.unlinkSync(path.join(f.client, "version.dll"));
+  fs.writeFileSync(payloadDll, makePe(0x14c));
+  const [bad] = await c.handle({ type: "repair" });
+  assert.equal(bad.kind, "error");
+  assert.equal(fs.existsSync(path.join(f.client, "version.dll")), false);
+});
+
 test("setTarget 被忽略（只配置客户端，页面无法切到 IDE 配置）；setLanguage 写回桌面设置的 clientUiLang", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await f.console.handle({ type: "setTarget", target: "ide" }), []);
@@ -119,7 +177,8 @@ test("probe / scan / export / 打开文件：探测与扫描转交注入的实�
   assert.equal(s.type, "scanResult");
   assert.equal(s.result.current.port, 7890);
   const [ex] = await f.console.handle({ type: "export", raw: f.raw });
-  const exported = path.join(f.client, "config.export-20261202-090507.json");
+  // 导出到插件自己的目录，不放进会被客户端更新重建的安装目录
+  const exported = path.join(f.home, ".gemini", "antigravity-proxy", "config-exports", "config.export-20261202-090507.json");
   assert.ok(fs.existsSync(exported));
   assert.match(ex.text, /config\.export-20261202-090507\.json/);
   // 同一秒再导出不会覆盖已有文件

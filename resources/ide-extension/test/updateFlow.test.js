@@ -319,3 +319,17 @@ test("桌面插件定时复检 autoUpgrade：先用已装版本与安装包 plug
   assert.equal(await fresh.hub.autoUpgrade(), false);
   assert.equal(fresh.calls.inspects, 0);
 });
+
+test("自更新残留清理：只保留刚装好的版本目录，非版本名的条目不碰", () => {
+  const { pruneUpdates } = require("../lib/updater");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agp-updates-"));
+  try {
+    for (const n of ["v2.6.13", "v2.6.14", "v2.6.15", "notes"]) fs.mkdirSync(path.join(root, n));
+    fs.writeFileSync(path.join(root, "v2.6.14", "a.vsix"), "x");
+    pruneUpdates(root, "v2.6.15");
+    assert.deepEqual(fs.readdirSync(root).sort(), ["notes", "v2.6.15"]);
+    pruneUpdates(path.join(root, "missing"), "v1");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

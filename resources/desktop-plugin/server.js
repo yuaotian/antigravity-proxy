@@ -177,10 +177,11 @@ function createDesktopMcpServer(opts = {}) {
   });
   // 客户端补丁守护：客户端更新会清掉 version.dll / config.json；确认由桌面客户端启动后稍等 3 秒检查一次，
   // 用插件自带的 DLL 副本与配置快照恢复，并弹原生提示询问是否重启（见 patch-guard.js）
+  const payloadDll = path.join(__dirname, "payload", "version.dll");
   const guardRoot = path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "antigravity-proxy");
   const patchGuard = opts.patchGuard || createPatchGuard({
     clientDir: netClientDir,
-    payloadDll: path.join(__dirname, "payload", "version.dll"),
+    payloadDll,
     guardDir: path.join(guardRoot, "client-guard"),
     ClientPatch,
     defaultConfig: () => ConfigCore.exportObject(ConfigCore.defaultForm(), {}),
@@ -214,6 +215,9 @@ function createDesktopMcpServer(opts = {}) {
     getUiLang: () => { try { return usageClient.getConfig().lang || "zh"; } catch { return "zh"; } },
     getUiLangPref: () => { try { return usageClient.getConfig().clientUiLang || "auto"; } catch { return "auto"; } },
     setUiLangPref: async (pref) => Boolean((await usageClient.saveConfig({ clientUiLang: pref }))?.ok),
+    // 「修复 / 更新 DLL」与补丁守护同源：随附 DLL + 配置快照（无快照时写出默认配置）
+    payloadDll,
+    configSources: () => (typeof patchGuard.configSources === "function" ? patchGuard.configSources() : []),
   });
   /** 设置页需要当前的界面翻译语言（zh-cn / ru / off）；只读本地偏好文件 */
   const withTranslation = (usage) => {

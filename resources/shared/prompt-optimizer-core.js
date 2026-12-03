@@ -140,6 +140,8 @@ function sanitizeConfig(raw) {
  * @param {string} raw
  * @returns {{ host: string, port: number, type: "socks5" | "http", username?: string, password?: string } | null}
  */
+/** 回传页面时代理账号的打码占位（applyPatch 据此识别「没改账号」） */
+const PROXY_MASK = "••••";
 function parseProxyUrl(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;
@@ -215,8 +217,15 @@ function applyPatch(cfg, patch) {
     if ("mode" in p) { if (!ENUMS.proxyMode.includes(p.mode)) bad("proxy.mode"); next.proxy.mode = p.mode; }
     if ("url" in p) {
       if (typeof p.url !== "string" || p.url.length > 300) bad("proxy.url");
-      if (p.url.trim() && !parseProxyUrl(p.url)) bad("proxy.url");
-      next.proxy.url = p.url.trim();
+      const parsed = p.url.trim() ? parseProxyUrl(p.url) : null;
+      if (p.url.trim() && !parsed) bad("proxy.url");
+      // 页面拿到的是打码地址（••••@主机:端口，见 publicConfig）：只改了主机 / 端口 / 协议时沿用已保存的账号密码，
+      // 免得改个端口就把账密覆盖成「••••」、之后代理认证全部失败
+      const old = parseProxyUrl(cfg.proxy.url);
+      if (parsed && parsed.username === PROXY_MASK && !parsed.password && old && old.username) {
+        const auth = `${encodeURIComponent(old.username)}${old.password ? `:${encodeURIComponent(old.password)}` : ""}@`;
+        next.proxy.url = `${parsed.type}://${auth}${parsed.host.includes(":") ? `[${parsed.host}]` : parsed.host}:${parsed.port}`;
+      } else next.proxy.url = p.url.trim();
     }
   }
   if ("history" in patch) {
@@ -245,7 +254,7 @@ function maskConfig(cfg) {
   if (out.custom.resolved) delete out.custom.resolved.fp;
   // 代理地址里可能带账号密码：只回传主机与端口
   const p = parseProxyUrl(cfg.proxy.url);
-  out.proxy.url = p ? `${p.type === "socks5" ? "socks5" : "http"}://${p.username ? "••••@" : ""}${p.host}:${p.port}` : "";
+  out.proxy.url = p ? `${p.type === "socks5" ? "socks5" : "http"}://${p.username ? `${PROXY_MASK}@` : ""}${p.host}:${p.port}` : "";
   out.proxy.hasAuth = Boolean(p && p.username);
   return out;
 }
@@ -601,17 +610,20 @@ async function runOptimize(p) {
       check();
       rounds = round;
       emit({ type: "step", step: "search", round, total: maxRounds, keywords });
-      for (const k of keywords) used.add(k.toLowerCase());
       const r = Project.searchKeywords(list.files, keywords, { cache, seen, maxChars: Math.min(12000, CONTEXT_MAX_CHARS - chars) });
+      // 只把真正检索过的关键字记为已用；被本轮字数预算挡掉的留到下一轮（以前会被一并记为已用，之后再也不搜）
+      const done = Array.isArray(r.searched) ? r.searched : keywords;
+      for (const k of done) used.add(k.toLowerCase());
+      const missed = keywords.filter((k) => !done.includes(k));
       hits += r.count;
       if (r.text) {
-        const sec = `## 第 ${round} 轮（${keywords.join(", ")}）\n${r.text}`;
+        const sec = `## 第 ${round} 轮（${done.join(", ")}）\n${r.text}`;
         pending = pending ? `${pending}\n\n${sec}` : sec;
         chars += sec.length;
       }
       emit({ type: "info", step: "search", round, hits: r.count, totalHits: hits });
       // 历史里保存本轮命中的文件、行号与代码片段
-      trace({ kind: "search", round, keywords, count: r.count, partial: r.partial, hits: r.hits });
+      trace({ kind: "search", round, keywords, ...(missed.length ? { missed } : {}), count: r.count, partial: r.partial, hits: r.hits });
       // 停止条件（第 7 条）：最大轮数只是上限；本轮没有新命中、上下文预算不够再检索一轮时不再判断，直接生成
       if (round > 1 && r.count === 0) stop = "noHits";
       else if (round === maxRounds) stop = "maxRounds";
@@ -628,11 +640,14 @@ async function runOptimize(p) {
       const jj = await turnJson("judge", judgeAsk, (j) => typeof j.confidence === "number" || typeof j.confidence === "string" || typeof j.sufficient === "boolean");
       // 判断失败按“已理解”处理，避免卡在检索环节
       const d = jj ? judgeDecision(jj, used) : { stop: "judgeFail", confidence: null, coverage: null, gaps: [], keywords: [] };
+      // 模型没给新关键字、但本轮还有没来得及搜的：继续一轮把它们搜完，而不是以 noKeywords 结束
+      const st = d.stop === "noKeywords" && missed.length ? "" : d.stop;
+      const next = st ? [] : [...missed, ...d.keywords.filter((k) => !missed.some((m) => m.toLowerCase() === k.toLowerCase()))].slice(0, 8);
       const understanding = jj ? String(jj.understanding || "").slice(0, 600) : "";
-      emit({ type: "info", step: "search", round, confidence: d.confidence, understanding: understanding.slice(0, 300), stop: d.stop, sufficient: Boolean(d.stop) });
-      trace({ kind: "judge", round, parsed: Boolean(jj), sufficient: Boolean(d.stop), stop: d.stop, confidence: d.confidence, coverage: d.coverage, gaps: d.gaps, understanding, keywords: d.stop ? [] : d.keywords });
-      if (d.stop) { stop = d.stop; break; }
-      keywords = d.keywords;
+      emit({ type: "info", step: "search", round, confidence: d.confidence, understanding: understanding.slice(0, 300), stop: st, sufficient: Boolean(st) });
+      trace({ kind: "judge", round, parsed: Boolean(jj), sufficient: Boolean(st), stop: st, confidence: d.confidence, coverage: d.coverage, gaps: d.gaps, understanding, keywords: next });
+      if (st) { stop = st; break; }
+      keywords = next;
     }
 
     check();
@@ -663,8 +678,14 @@ async function runOptimize(p) {
 const PROMO_RAW = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/resources/promo/gift.json";
 /** 直连优先，失败依次走镜像（与在线安装脚本 / 插件更新使用的镜像一致） */
 const PROMO_URLS = Object.freeze([PROMO_RAW, `https://gh-proxy.com/${PROMO_RAW}`, `https://wget.la/${PROMO_RAW}`]);
-const PROMO_TTL_MS = 6 * 3600000;
-const PROMO_RETRY_MS = 30 * 60000;
+// 缓存 5 分钟：改完 gift.json 推送后很快就能看到；只在打开设置面板时才拉取，不在后台定时联网
+const PROMO_TTL_MS = 5 * 60000;
+const PROMO_RETRY_MS = 5 * 60000;
+/** 手动刷新的最短间隔（防止连点把镜像打爆） */
+const PROMO_REFRESH_GAP_MS = 10000;
+/** 礼物（轮播项）上限与单张图片大小上限 */
+const MAX_PROMO_SLIDES = 8;
+const MAX_PROMO_IMAGE_BYTES = 300 * 1024;
 /**
  * 内置默认内容（在线 JSON 取不到时使用）。平台名称、套餐内容、领取链接待补充：
  * 改 resources/promo/gift.json 并推送到 main 分支即可在线生效；正式发布前把这里同步成最终文案。
@@ -694,18 +715,61 @@ function sanitizePromo(raw) {
     if (v && typeof v === "object") for (const k of ["zh", "en", "ru"]) { const t = s(v[k], max); if (t) out[k] = t; }
     return out;
   };
-  let url = "";
-  try {
-    const u = new URL(s(r.url, 500));
-    if (u.protocol === "https:" && !u.username && !u.password) url = u.toString();
-  } catch { url = ""; }
   const until = s(r.until, 40);
   const expired = until && Number.isFinite(Date.parse(until)) && Date.parse(until) < Date.now();
+  // 多个礼物（轮播）：每项 = 图片 + 一行介绍 + 链接；图片写仓库内相对路径（与 gift.json 同目录、走同一组镜像）或 https 地址
+  /** @type {{ image: string, text: Record<string, string>, url: string }[]} */
+  const slides = [];
+  if (Array.isArray(r.slides)) {
+    for (const it of r.slides.slice(0, MAX_PROMO_SLIDES)) {
+      if (!it || typeof it !== "object" || Array.isArray(it)) continue;
+      const image = promoImageRef(s(it.image, 500));
+      const text = map(it.text, 60);
+      if (!image && !Object.keys(text).length) continue;
+      slides.push({ image, text, url: httpsUrl(s(it.url, 500)) });
+    }
+  }
+  const iv = Number(r.interval);
   return {
-    v: 1, enabled: r.enabled === true && !expired, id: s(r.id, 60) || "default",
-    platform: s(r.platform, 60), package: s(r.package, 80), url, code: s(r.code, 80),
+    // hidden=true 与 enabled=false 等效：不显示礼物图标
+    v: 1, enabled: r.enabled === true && r.hidden !== true && !expired, id: s(r.id, 60) || "default",
+    platform: s(r.platform, 60), package: s(r.package, 80), url: httpsUrl(s(r.url, 500)), code: s(r.code, 80),
     title: map(r.title, 120), body: map(r.body, 600), button: map(r.button, 30),
+    slides, interval: Number.isFinite(iv) ? Math.min(15, Math.max(3, Math.round(iv))) : 5,
   };
+}
+
+/** 只接受不带账号的 https 链接（页面不会拿到任意地址去打开） @param {string} v */
+function httpsUrl(v) {
+  try {
+    const u = new URL(v);
+    return u.protocol === "https:" && !u.username && !u.password ? u.toString() : "";
+  } catch { return ""; }
+}
+
+/**
+ * 礼物图片引用：https 地址，或仓库内相对路径（只允许 png / jpg / webp / gif，不允许 ..，不接受 svg——svg 可带脚本）
+ * @param {string} v @returns {string}
+ */
+function promoImageRef(v) {
+  if (/^https:\/\//i.test(v)) return /\.svg(\?|#|$)/i.test(v) ? "" : httpsUrl(v);
+  return /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,150}\.(png|jpe?g|webp|gif)$/i.test(v) ? v : "";
+}
+
+/** 图片的下载地址：相对路径按 gift.json 的目录解析，直连失败依次走镜像 @param {string} ref */
+function promoImageUrls(ref) {
+  if (/^https:\/\//i.test(ref)) return [ref];
+  const raw = PROMO_RAW.slice(0, PROMO_RAW.lastIndexOf("/") + 1) + ref;
+  return [raw, `https://gh-proxy.com/${raw}`, `https://wget.la/${raw}`];
+}
+
+/** 按文件头识别图片格式（镜像返回的 Content-Type 不可靠）；不是图片返回 "" @param {Buffer} b */
+function imageMime(b) {
+  if (b.length > 8 && b[0] === 0x89 && b.toString("latin1", 1, 4) === "PNG") return "image/png";
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length > 6 && b.toString("latin1", 0, 4) === "GIF8") return "image/gif";
+  if (b.length > 12 && b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  return "";
 }
 
 /** 进程退出时要同步执行的收尾（多个服务实例共用一个 exit 监听，避免监听器堆积） */
@@ -823,10 +887,22 @@ function createOptimizerService(deps = {}) {
   };
   const flushAll = () => { for (const id of [...pendingHist.keys()]) flushHist(id); };
   onProcessExit(flushAll);
-  /** 礼物活动缓存：成功后 6 小时内不再请求；失败 30 分钟内不重试（期间用上次结果或内置默认） */
-  const promoState = { at: 0, tried: 0, /** @type {any} */ data: null };
-  async function loadPromo() {
+  /**
+   * 礼物活动缓存：成功后 5 分钟内不再请求；失败 5 分钟内不重试（期间用上次结果或内置默认）。
+   * force（手动刷新）跳过缓存并清空图片缓存，但两次强制刷新至少间隔 PROMO_REFRESH_GAP_MS。
+   */
+  const promoState = { at: 0, tried: 0, forced: 0, /** @type {any} */ data: null };
+  /** 图片缓存：图片引用 → data URL（只留当前活动用到的）；手动刷新时清空 */
+  /** @type {Map<string, Promise<string>>} */
+  const promoImgs = new Map();
+  async function loadPromo(force = false) {
     const t = Date.now();
+    if (force && t - promoState.forced >= PROMO_REFRESH_GAP_MS) {
+      promoState.forced = t;
+      promoState.at = 0;
+      promoState.tried = 0;
+      promoImgs.clear();
+    }
     if (promoState.data && t - promoState.at < PROMO_TTL_MS) return promoState.data;
     if (deps.request && t - promoState.tried >= PROMO_RETRY_MS) {
       promoState.tried = t;
@@ -835,11 +911,35 @@ function createOptimizerService(deps = {}) {
           const res = await /** @type {any} */ (deps.request)(url, { method: "GET", accept: "application/json", proxy: proxyFor(load()), timeoutMs: 8000, maxBytes: 64 * 1024 });
           if (!res || res.status !== 200) continue;
           const p = sanitizePromo(JSON.parse(Buffer.isBuffer(res.body) ? res.body.toString("utf8") : String(res.body || "")));
-          if (p) { promoState.data = p; promoState.at = t; return p; }
+          if (p) {
+            promoState.data = p;
+            promoState.at = t;
+            // 活动换了图片：丢掉不再用到的缓存
+            const keep = new Set(p.slides.map((/** @type {any} */ x) => x.image));
+            for (const k of [...promoImgs.keys()]) if (!keep.has(k)) promoImgs.delete(k);
+            return p;
+          }
         } catch { /* 换下一个地址 */ }
       }
     }
     return promoState.data || sanitizePromo(DEFAULT_PROMO);
+  }
+  /**
+   * 下载一张礼物图片并转成 data URL（宿主页面的 CSP 允许 data:；走用户配置的代理与镜像，不让页面直连图床）。
+   * 只认 png / jpeg / gif / webp 文件头，超过 MAX_PROMO_IMAGE_BYTES 放弃；全部地址失败抛 notFound。
+   * @param {string} ref
+   */
+  async function fetchPromoImage(ref) {
+    if (!deps.request) throw optError("unsupported", "request");
+    for (const url of promoImageUrls(ref)) {
+      try {
+        const res = await /** @type {any} */ (deps.request)(url, { method: "GET", accept: "image/*", proxy: proxyFor(load()), timeoutMs: 8000, maxBytes: MAX_PROMO_IMAGE_BYTES });
+        if (!res || res.status !== 200 || !Buffer.isBuffer(res.body)) continue;
+        const mime = imageMime(res.body);
+        if (mime) return `data:${mime};base64,${res.body.toString("base64")}`;
+      } catch { /* 换下一个地址 */ }
+    }
+    throw optError("notFound", ref);
   }
 
   return {
@@ -1091,13 +1191,33 @@ function createOptimizerService(deps = {}) {
       return book.link(ids, sessionId, (r) => r.at - r.ms <= created + 2000 && created - r.at <= 30 * 60 * 1000);
     },
     /** 礼物活动内容（第 3 条）：在线 JSON → 内置默认；页面只拿到校验后的字段 */
-    promo: () => loadPromo(),
-    /** 打开活动领取链接：只打开宿主校验过的当前活动链接，不接受页面传入的地址 */
-    async promoOpen() {
+    /** 礼物活动；refresh=true 为面板上的手动刷新（跳过 5 分钟缓存，连点时 10 秒内只生效一次） @param {{ refresh?: boolean }} [o] */
+    promo: (o) => loadPromo(Boolean(o && o.refresh)),
+    /** 第 i 个礼物的图片（data URL）；同一张图并发请求只下载一次，失败不缓存 @param {number} i */
+    async promoImage(i) {
       const p = await loadPromo();
-      if (!p || !p.url) throw optError("noPromoUrl");
+      const s = p && Array.isArray(p.slides) ? p.slides[i] : null;
+      if (!s || !s.image) throw optError("notFound", String(i));
+      let job = promoImgs.get(s.image);
+      if (!job) {
+        job = fetchPromoImage(s.image);
+        promoImgs.set(s.image, job);
+        job.catch(() => promoImgs.delete(s.image));
+      }
+      return { image: await job };
+    },
+    /**
+     * 打开领取链接：只打开宿主校验过的链接，不接受页面传入的地址。
+     * 传 i 时打开第 i 个礼物的链接，否则打开活动本身的链接（旧版单活动）。
+     * @param {{ i?: number }} [o]
+     */
+    async promoOpen(o) {
+      const p = await loadPromo();
+      const i = o && Number.isInteger(o.i) ? o.i : -1;
+      const url = i >= 0 ? (p && p.slides && p.slides[i] ? p.slides[i].url : "") : (p ? p.url : "");
+      if (!url) throw optError("noPromoUrl");
       if (!deps.openUrl) throw optError("unsupported", "openUrl");
-      await deps.openUrl(p.url);
+      await deps.openUrl(url);
       return { opened: true };
     },
     /** 优化历史：有记录的日期与文件（两端合并） */
@@ -1140,6 +1260,10 @@ module.exports = {
   sanitizePromo,
   DEFAULT_PROMO,
   PROMO_URLS,
+  promoImageUrls,
+  imageMime,
+  PROMO_TTL_MS,
+  MAX_PROMO_IMAGE_BYTES,
   CONFIDENT,
   MIN_ROUND_CHARS,
   MAX_FALLBACK,

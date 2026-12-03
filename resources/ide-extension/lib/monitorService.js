@@ -15,6 +15,8 @@ const { request, describeNetworkError } = require("./httpClient");
 const { MonitorCore, AnnouncementCore, SessionReaderMod } = require("./monitorShared");
 
 const ANNOUNCEMENT_TIMEOUT_MS = 10000;
+/** 只有侧栏可见时的会话轮询下限（秒）：侧栏只显示计数，不需要监控页的秒级刷新 */
+const SIDEBAR_ONLY_POLL_SECONDS = 30;
 
 class MonitorService {
   /**
@@ -266,7 +268,9 @@ class MonitorService {
     if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollTimer = undefined;
     if (this.pollSeconds > 0 && this.hasVisibleSurface()) {
-      const intervalMs = Math.max(2, this.pollSeconds) * 1000;
+      // 除侧栏外没有其它可见视图时放慢到不短于 30 秒；监控页等可见时保持原频率
+      const onlySidebar = !Array.from(this.visibleSurfaces).some(([id, vis]) => vis && id !== "ide-sidebar");
+      const intervalMs = Math.max(onlySidebar ? SIDEBAR_ONLY_POLL_SECONDS : 2, this.pollSeconds) * 1000;
       this.pollTimer = setInterval(() => this.refreshSessions(), intervalMs);
       if (typeof this.pollTimer.unref === "function") this.pollTimer.unref();
     }

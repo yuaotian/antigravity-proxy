@@ -67,8 +67,8 @@
 
   const STR = {
     zh: {
-      iconTitle: "语义优化：{mode}（右键或点箭头选择模式）", iconBusy: "正在优化，点击取消（Esc）",
-      modeNormal: "普通优化", modeDeep: "深层优化", menuSettings: "优化设置…", deepRounds: "最多 {n} 轮检索", isDefault: "默认",
+      iconTitle: "语义优化：{mode}（右键或点箭头选择模式；快捷键 {key}，加 Shift 为深层）", iconBusy: "正在优化，点击取消（Esc）",
+      modeNormal: "普通优化", modeDeep: "深层优化", menuSettings: "优化设置…", deepRounds: "理解即停 · 最多 {n} 轮", isDefault: "默认",
       "step.project": "确认项目路径", "step.connect": "连接模型", "step.tree": "获取项目结构", "step.keywords": "提取专属关键字",
       "step.search": "检索上下文 · 第 {r} 轮（上限 {n}）", "step.thinking": "正在思考", "step.generating": "正在生成", "step.optimize": "正在优化",
       short_connect: "连接", short_tree: "结构", short_keywords: "关键字", short_search: "检索", short_thinking: "思考", short_optimize: "优化",
@@ -130,20 +130,20 @@
       fbUp: "上移", fbDown: "下移", fbRemove: "移除", fbGBuiltin: "Antigravity 内置", fbGCustom: "自定义接口（同一地址与 Key）",
       fbHint: "主模型失败（语言服务器不可用、超时、额度不足、接口报错等）时按顺序改用；上限 = 内置模型数 + 第三方模型数",
       // 礼物入口（第 3 条）
-      giftTitle: "领取赠送额度", giftCopy: "复制邀请码", giftNoUrl: "领取链接即将公布", "err.noPromoUrl": "活动链接暂未公布",
+      giftTitle: "领取赠送额度", giftList: "限时福利", giftRefresh: "刷新（立即重新获取礼物与图片）", giftPrev: "上一个", giftNext: "下一个", giftSlide: "第 {i} 个，共 {n} 个", giftImgFail: "图片加载失败", giftCopy: "复制邀请码", giftNoUrl: "领取链接即将公布", "err.noPromoUrl": "活动链接暂未公布",
       "err.noInput": "输入框为空", "err.noProject": "当前对话不在任何项目中，无法优化（请在项目里打开对话）",
       "err.noHub": "找不到本机 Antigravity 语言服务器，请确认客户端或 IDE 正在运行", "err.notConfigured": "模型未配置完整，请在优化设置中填写",
       "err.modelMissing": "所选模型不存在或已下线，请在优化设置中重新选择", "err.modelDisabled": "所选模型当前不可用，请换一个模型",
       "err.auth": "API Key 无效或没有权限", "err.notFound": "接口地址或模型不存在（404）", "err.rateLimited": "请求过于频繁或额度不足（429）",
       "err.http": "接口返回错误", "err.network": "网络连接失败", "err.timeout": "请求超时", "err.badUrl": "接口地址格式不正确",
-      "err.emptyResult": "模型没有返回内容", "err.lsUnsupported": "当前 Antigravity 版本不支持内置模型调用，请改用自定义接口",
+      "err.emptyResult": "模型没有返回内容", "err.truncated": "模型输出被截断（达到长度上限），未写入输入框", "err.lsUnsupported": "当前 Antigravity 版本不支持内置模型调用，请改用自定义接口",
       "err.lsError": "内置模型调用失败", "err.disabled": "提示词优化已关闭", "err.inputTooLong": "输入内容过长（超过 32000 字）",
       "err.busy": "已有优化正在进行", "err.badConfig": "设置值不合法", "err.noModel": "请先填写模型名", "err.noProxy": "没有可用的代理配置",
       "err.noBridge": "插件数据桥未连接（请确认 Antigravity Proxy 插件已启用）", "err.noHistoryDir": "找不到可用的历史目录", "err.unsupported": "当前宿主不支持此操作", "err.internal": "内部错误", "err.default": "未知错误",
     },
     en: {
-      iconTitle: "Optimize prompt: {mode} (right-click or arrow to choose)", iconBusy: "Optimizing — click to cancel (Esc)",
-      modeNormal: "Quick optimize", modeDeep: "Deep optimize", menuSettings: "Optimizer settings…", deepRounds: "Up to {n} search rounds", isDefault: "default",
+      iconTitle: "Optimize prompt: {mode} (right-click or arrow to choose; shortcut {key}, add Shift for deep)", iconBusy: "Optimizing — click to cancel (Esc)",
+      modeNormal: "Quick optimize", modeDeep: "Deep optimize", menuSettings: "Optimizer settings…", deepRounds: "Stops once understood · up to {n} rounds", isDefault: "default",
       "step.project": "Locating project", "step.connect": "Connecting to model", "step.tree": "Reading project structure", "step.keywords": "Extracting keywords",
       "step.search": "Searching context · round {r} (max {n})", "step.thinking": "Thinking", "step.generating": "Generating", "step.optimize": "Applying",
       short_connect: "Connect", short_tree: "Tree", short_keywords: "Keywords", short_search: "Search", short_thinking: "Think", short_optimize: "Apply",
@@ -200,20 +200,20 @@
       fbTitle: "On failure use", fbAdd: "+ Add a fallback model…", fbEmpty: "None: fail when the main model fails", fbCount: "{n}/{max}",
       fbUp: "Move up", fbDown: "Move down", fbRemove: "Remove", fbGBuiltin: "Antigravity built-in", fbGCustom: "Custom API (same URL and key)",
       fbHint: "Tried in order when the main model fails (no language server, timeout, out of quota, API error…); limit = built-in models + third-party models",
-      giftTitle: "Claim free credit", giftCopy: "Copy code", giftNoUrl: "Claim link coming soon", "err.noPromoUrl": "The claim link is not available yet",
+      giftTitle: "Claim free credit", giftList: "Gifts", giftRefresh: "Refresh (fetch gifts and images now)", giftPrev: "Previous", giftNext: "Next", giftSlide: "{i} of {n}", giftImgFail: "Image failed to load", giftCopy: "Copy code", giftNoUrl: "Claim link coming soon", "err.noPromoUrl": "The claim link is not available yet",
       "err.noInput": "The input box is empty", "err.noProject": "This conversation is not in a project, so it cannot be optimized",
       "err.noHub": "Cannot find the local Antigravity language server; make sure the app or IDE is running", "err.notConfigured": "The model is not fully configured; open the optimizer settings",
       "err.modelMissing": "The selected model no longer exists; choose another one in the settings", "err.modelDisabled": "The selected model is currently unavailable",
       "err.auth": "Invalid API key or no permission", "err.notFound": "API URL or model not found (404)", "err.rateLimited": "Rate limited or out of quota (429)",
       "err.http": "The API returned an error", "err.network": "Network error", "err.timeout": "Request timed out", "err.badUrl": "Invalid API URL",
-      "err.emptyResult": "The model returned nothing", "err.lsUnsupported": "This Antigravity version does not support built-in model calls; use a custom API",
+      "err.emptyResult": "The model returned nothing", "err.truncated": "The model output was cut off (length limit); nothing was written", "err.lsUnsupported": "This Antigravity version does not support built-in model calls; use a custom API",
       "err.lsError": "Built-in model call failed", "err.disabled": "The prompt optimizer is turned off", "err.inputTooLong": "The input is too long (over 32000 characters)",
       "err.busy": "Another optimization is running", "err.badConfig": "Invalid setting", "err.noModel": "Enter a model name first", "err.noProxy": "No proxy configured",
       "err.noBridge": "The plugin bridge is not connected (make sure the Antigravity Proxy plugin is enabled)", "err.noHistoryDir": "No usable history folder", "err.unsupported": "Not supported by this host", "err.internal": "Internal error", "err.default": "Unknown error",
     },
     ru: {
-      iconTitle: "Оптимизировать запрос: {mode} (ПКМ или стрелка — выбор режима)", iconBusy: "Идёт оптимизация — нажмите для отмены (Esc)",
-      modeNormal: "Быстрая оптимизация", modeDeep: "Глубокая оптимизация", menuSettings: "Настройки оптимизации…", deepRounds: "До {n} раундов поиска", isDefault: "по умолчанию",
+      iconTitle: "Оптимизировать запрос: {mode} (ПКМ или стрелка — выбор режима; клавиши {key}, с Shift — глубокая)", iconBusy: "Идёт оптимизация — нажмите для отмены (Esc)",
+      modeNormal: "Быстрая оптимизация", modeDeep: "Глубокая оптимизация", menuSettings: "Настройки оптимизации…", deepRounds: "До понимания · не более {n} раундов", isDefault: "по умолчанию",
       "step.project": "Определение проекта", "step.connect": "Подключение к модели", "step.tree": "Чтение структуры проекта", "step.keywords": "Извлечение ключевых слов",
       "step.search": "Поиск контекста · раунд {r} (макс. {n})", "step.thinking": "Размышление", "step.generating": "Генерация", "step.optimize": "Применение",
       short_connect: "Связь", short_tree: "Дерево", short_keywords: "Слова", short_search: "Поиск", short_thinking: "Мысль", short_optimize: "Итог",
@@ -270,13 +270,13 @@
       fbTitle: "При сбое", fbAdd: "+ Добавить резервную модель…", fbEmpty: "Не задано: при сбое основной модели — ошибка", fbCount: "{n}/{max}",
       fbUp: "Выше", fbDown: "Ниже", fbRemove: "Удалить", fbGBuiltin: "Встроенные Antigravity", fbGCustom: "Свой API (тот же адрес и ключ)",
       fbHint: "Используются по порядку при сбое основной модели (нет языкового сервера, тайм-аут, нет квоты, ошибка API…); предел = встроенные + сторонние модели",
-      giftTitle: "Получить бесплатный пакет", giftCopy: "Копировать код", giftNoUrl: "Ссылка скоро появится", "err.noPromoUrl": "Ссылка акции пока недоступна",
+      giftTitle: "Получить бесплатный пакет", giftList: "Подарки", giftRefresh: "Обновить (загрузить подарки и изображения заново)", giftPrev: "Назад", giftNext: "Далее", giftSlide: "{i} из {n}", giftImgFail: "Не удалось загрузить изображение", giftCopy: "Копировать код", giftNoUrl: "Ссылка скоро появится", "err.noPromoUrl": "Ссылка акции пока недоступна",
       "err.noInput": "Поле ввода пустое", "err.noProject": "Этот диалог не относится к проекту, оптимизация невозможна",
       "err.noHub": "Не найден локальный языковой сервер Antigravity; убедитесь, что приложение или IDE запущены", "err.notConfigured": "Модель настроена не полностью; откройте настройки",
       "err.modelMissing": "Выбранная модель больше недоступна; выберите другую", "err.modelDisabled": "Выбранная модель сейчас недоступна",
       "err.auth": "Неверный API-ключ или нет доступа", "err.notFound": "Адрес API или модель не найдены (404)", "err.rateLimited": "Слишком много запросов или закончилась квота (429)",
       "err.http": "API вернул ошибку", "err.network": "Ошибка сети", "err.timeout": "Превышено время ожидания", "err.badUrl": "Неверный адрес API",
-      "err.emptyResult": "Модель ничего не вернула", "err.lsUnsupported": "Эта версия Antigravity не поддерживает вызов встроенных моделей; используйте свой API",
+      "err.emptyResult": "Модель ничего не вернула", "err.truncated": "Ответ модели обрезан (достигнут лимит длины); в поле ввода ничего не записано", "err.lsUnsupported": "Эта версия Antigravity не поддерживает вызов встроенных моделей; используйте свой API",
       "err.lsError": "Ошибка вызова встроенной модели", "err.disabled": "Оптимизация запросов выключена", "err.inputTooLong": "Слишком длинный текст (более 32000 символов)",
       "err.busy": "Уже выполняется другая оптимизация", "err.badConfig": "Недопустимое значение настройки", "err.noModel": "Сначала укажите имя модели", "err.noProxy": "Прокси не настроен",
       "err.noBridge": "Мост плагина не подключён (проверьте, что плагин Antigravity Proxy включён)", "err.noHistoryDir": "Папка истории недоступна", "err.unsupported": "Не поддерживается в этом окружении", "err.internal": "Внутренняя ошибка", "err.default": "Неизвестная ошибка",
@@ -640,6 +640,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 .agp-opt-gift{position:relative;color:#e5c07b}
 .agp-opt-gift:hover:not(:disabled){color:#f0d08f}
 .agp-opt-light .agp-opt-gift{color:#a86b00}
+.agp-opt-light .agp-opt-gift:hover:not(:disabled){color:#8a5800}
 .agp-opt-gift[data-wiggle="1"] .agp-opt-ic{transform-origin:50% 35%;animation:agp-opt-wiggle 6s ease-in-out infinite}
 .agp-opt-gift[data-wiggle="1"]::after{content:"";position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--o-crit);box-shadow:0 0 0 2px var(--o-bg)}
 @keyframes agp-opt-wiggle{0%,84%,100%{transform:rotate(0)}86%{transform:rotate(-14deg)}88%{transform:rotate(12deg)}90%{transform:rotate(-9deg)}92%{transform:rotate(6deg)}94%{transform:rotate(-3deg)}96%{transform:rotate(0)}}
@@ -654,6 +655,32 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 .agp-opt-gbtn:hover:not(:disabled){background:#f0d08f}
 .agp-opt-light .agp-opt-gbtn{background:#a86b00;color:#fff}
 .agp-opt-gbtn:disabled{background:var(--o-tile);color:var(--o-fg3);cursor:default}
+.agp-opt-gcnt{flex:0 0 auto;color:var(--o-fg3);font-size:11px;font-variant-numeric:tabular-nums;line-height:24px}
+.agp-opt-gcard-h .agp-opt-ib{flex:0 0 auto}
+.agp-opt-gspin svg{animation:agp-opt-gspin .7s linear infinite}
+@keyframes agp-opt-gspin{to{transform:rotate(360deg)}}
+.agp-opt-gmedia{position:relative}
+.agp-opt-ghit{appearance:none;display:block;width:100%;padding:0;border:0;background:none;cursor:pointer}
+.agp-opt-ghit[hidden],.agp-opt-gtxt[hidden]{display:none}
+.agp-opt-gimg{display:grid;place-items:center;width:100%;aspect-ratio:2/1;border-radius:8px;overflow:hidden;background:var(--o-tile);color:color-mix(in srgb,#e5c07b 55%,var(--o-fg3))}
+.agp-opt-gimg img{display:block;width:100%;height:100%;object-fit:cover}
+.agp-opt-gimg[data-s="loading"]{background:linear-gradient(100deg,var(--o-tile) 40%,var(--o-hover) 50%,var(--o-tile) 60%) 0 0/200% 100%;animation:agp-opt-gshim 1.2s linear infinite}
+@keyframes agp-opt-gshim{to{background-position:-200% 0}}
+.agp-opt-gtxt{appearance:none;display:flex;align-items:center;gap:4px;width:100%;margin:0;padding:0;border:0;background:none;color:var(--o-fg);font:inherit;font-size:12px;text-align:left;white-space:nowrap;cursor:pointer}
+.agp-opt-gtxt span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.agp-opt-gtxt i{flex:0 0 auto;font-style:normal;color:var(--o-fg3)}
+.agp-opt-gtxt:hover span{color:var(--o-accent);text-decoration:underline}
+.agp-opt-gtxt.agp-opt-nolink{cursor:default}
+.agp-opt-gtxt.agp-opt-nolink:hover span{color:inherit;text-decoration:none}
+.agp-opt-garr{position:absolute;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:13px;background:rgba(0,0,0,.45);color:#fff;cursor:pointer;opacity:0;transition:opacity .15s}
+.agp-opt-gmedia:hover .agp-opt-garr,.agp-opt-garr:focus-visible{opacity:1}
+.agp-opt-garr.agp-opt-l{left:6px}.agp-opt-garr.agp-opt-r{right:6px}
+.agp-opt-gdots{display:flex;justify-content:center;gap:6px}
+.agp-opt-gdot{appearance:none;width:6px;height:6px;padding:0;border:0;border-radius:3px;background:color-mix(in srgb,var(--o-fg) 28%,transparent);cursor:pointer;transition:width .2s,background .2s}
+.agp-opt-gdot[aria-current="true"]{width:16px;background:#e5c07b}
+.agp-opt-light .agp-opt-gdot[aria-current="true"]{background:#a86b00}
+.agp-opt-gin{animation:agp-opt-gfade .25s ease}
+@keyframes agp-opt-gfade{from{opacity:.25}to{opacity:1}}
 /* 第 1 条：失败时改用（有序列表：序号 · 模型 · 来源 · 上移 / 下移 / 移除） */
 .agp-opt-fbl{display:flex;flex-direction:column;gap:4px;margin:0 0 0 82px;padding:0;list-style:none}
 .agp-opt-fbi{display:flex;align-items:center;gap:6px;min-height:26px;padding:2px 3px 2px 8px;border-radius:6px;background:var(--o-tile)}
@@ -664,6 +691,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 /* 第 2 条：思考等级下的 models.dev 匹配信息 */
 .agp-opt-meta2{margin:-2px 0 0 82px;font-size:11px;color:var(--o-fg3);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .agp-opt-wrap{white-space:normal}
+@media (prefers-reduced-motion: reduce){.agp-opt-gin,.agp-opt-gspin svg,.agp-opt-gimg[data-s="loading"]{animation:none}.agp-opt-gdot{transition:none}}
 @media (prefers-reduced-motion: reduce){.agp-opt-gift[data-wiggle="1"] .agp-opt-ic,.agp-opt-water::after,.agp-opt-node[data-s="on"] .agp-opt-dot,.agp-opt-tick[data-s="on"],.agp-opt-spin,.agp-opt-cy-seg[data-on="1"]>i,.agp-opt-gl .agp-opt-cy-svg,.agp-opt-cap.agp-opt-k-cyber.agp-opt-gl,.agp-opt-gl .agp-opt-hd-ping,.agp-opt-tcur{animation:none}.agp-opt-cap .agp-opt-count.agp-opt-go{transition:none}}
 `;
 
@@ -986,7 +1014,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     pane.slot.dataset.busy = busy ? "1" : "0";
     pane.slot.classList.toggle("agp-opt-light", isLight());
     const btn = pane.slot.firstElementChild;
-    const title = busy ? T("iconBusy") : T("iconTitle", { mode: modeName(defaultMode()) });
+    const title = busy ? T("iconBusy") : T("iconTitle", { mode: modeName(defaultMode()), key: IS_MAC ? "⌘⌥O" : "Ctrl+Alt+O" });
     if (btn && btn.getAttribute("title") !== title) { btn.setAttribute("title", title); btn.setAttribute("aria-label", title); }
     const want = busy ? ICON_STOP : ICON_SPARK;
     const path = btn && btn.querySelector("path");
@@ -1100,6 +1128,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   function closeSettings() {
     if (!state.settings) return;
     closeDd();
+    stopGiftTimer(state.settings);
     clearTimeout(state.settings.savedT);
     state.settings.el.remove();
     if (state.settings.ac) state.settings.ac.abort();
@@ -1116,7 +1145,7 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
     state.settings = {
       el, pane, tab, ac: new AbortController(), builtin: null, customModels: null, results: {}, busy: "", adv: false, probe: null, probeOpen: false, keyEdit: false, saved: null, savedT: 0, hist: newHist(),
       /** @type {any} 第三方模型在 models.dev 里的能力（第 2 条） */ minfo: null,
-      /** @type {any} 礼物活动（第 3 条） */ promo: null, giftOpen: false,
+      /** @type {any} 礼物活动（第 3 条） */ promo: null, giftOpen: false, giftIdx: 0, giftImgs: new Map(), giftTimer: 0, giftBusy: false,
     };
     document.body.append(el);
     placePanel();
@@ -1156,12 +1185,17 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   }
 
   /** 第 3 条：礼物活动内容（宿主拉在线 JSON，取不到用内置默认；旧宿主 404 时不显示入口） */
-  async function loadPromo() {
+  /** @param {boolean} [force] 手动刷新：宿主跳过 5 分钟缓存并重新下载图片 */
+  async function loadPromo(force) {
     const s = state.settings;
     if (!s) return;
     try {
-      const j = await api("/v1/optimizer/promo", undefined, s.ac.signal);
-      if (state.settings === s) { s.promo = j.promo && j.promo.enabled ? j.promo : null; renderSettings(); }
+      const j = await api(`/v1/optimizer/promo${force ? "?refresh=1" : ""}`, undefined, s.ac.signal);
+      if (state.settings !== s) return;
+      // hidden / 过期 / 关闭后不再显示入口；礼物数量变了时从第一个开始
+      s.promo = j.promo && j.promo.enabled ? j.promo : null;
+      if (!s.promo) stopGiftTimer(s);
+      renderSettings();
     } catch { /* 没有活动或旧宿主：不显示入口 */ }
   }
 
@@ -1421,24 +1455,85 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   function toggleGift(s, open) {
     s.giftOpen = open;
     if (open && s.promo) markGiftSeen(s.promo.id);
+    if (!open) stopGiftTimer(s);
     renderSettings();
     /** @type {HTMLElement | null} */ (s.el.querySelector(open ? "#agp-opt-gift-x" : "#agp-opt-gift"))?.focus({ preventScroll: true });
   }
 
+  /** 停掉礼物轮播的自动切换（重绘 / 收起卡片 / 关闭面板时） @param {any} s */
+  function stopGiftTimer(s) {
+    if (s && s.giftTimer) { clearInterval(s.giftTimer); s.giftTimer = 0; }
+  }
+
+  /** 手动刷新：跳过宿主的 5 分钟缓存，重新获取礼物列表与图片；进行中按钮转圈，连点无效 @param {any} s */
+  async function refreshGift(s) {
+    if (s.giftBusy) return;
+    s.giftBusy = true;
+    s.giftImgs = new Map();
+    renderSettings();
+    await loadPromo(true);
+    if (state.settings !== s) return;
+    s.giftBusy = false;
+    renderSettings();
+  }
+
   /**
-   * 活动卡片：标题（{platform} / {package} 替换为活动字段）、说明、领取按钮（链接由宿主打开，页面不接触地址）、可选邀请码。
+   * 取第 i 个礼物的图片（宿主下载并校验后给 data URL）；取到后只更新卡片里对应的图片框，不重绘整个面板。
+   * @param {any} s @param {number} i
+   */
+  function loadGiftImage(s, i) {
+    if (!s.giftImgs) s.giftImgs = new Map();
+    if (s.giftImgs.has(i)) return;
+    s.giftImgs.set(i, "");
+    api(`/v1/optimizer/promo/image?i=${i}`, undefined, s.ac.signal)
+      .then((/** @type {any} */ j) => { s.giftImgs.set(i, typeof j.image === "string" && j.image.startsWith("data:image/") ? j.image : "err"); })
+      .catch(() => { s.giftImgs.set(i, "err"); })
+      .finally(() => {
+        const box = state.settings === s ? s.el.querySelector(`.agp-opt-gimg[data-gi="${i}"]`) : null;
+        if (box) paintGiftImage(s, /** @type {HTMLElement} */ (box), i);
+      });
+  }
+
+  /** 图片框：加载中显示微光占位，失败显示礼物图标占位（文字仍可点击） @param {any} s @param {HTMLElement} box @param {number} i */
+  function paintGiftImage(s, box, i) {
+    const v = s.giftImgs && s.giftImgs.get(i);
+    if (v && v !== "err") {
+      box.dataset.s = "ok";
+      box.replaceChildren(h("img", { src: v, alt: "", draggable: "false" }));
+    } else {
+      box.dataset.s = v === "err" ? "err" : "loading";
+      box.replaceChildren(v === "err" ? svgIcon(ICON_GIFT, 28) : "");
+      if (v === "err") box.setAttribute("title", T("giftImgFail"));
+    }
+  }
+
+  /**
+   * 活动卡片。有 slides 时是图文轮播（上图 2:1、下一行字；圆点 / 箭头 / ←→ 切换；悬停或焦点在卡片内暂停；
+   * 减少动态效果时不自动切换）；没有 slides 时是旧版文字卡片（标题 / 说明 / 领取按钮 / 邀请码）。
+   * 链接都由宿主按序号打开，页面不接触地址。
    * @param {any} s @param {any} p
    */
   function giftCard(s, p) {
     const pick = (/** @type {any} */ m) => (m && (m[lang] || m.en || m.zh)) || "";
     const fill = (/** @type {string} */ t) => t.replace(/\{platform\}/g, p.platform || "—").replace(/\{package\}/g, p.package || "—");
-    const title = fill(pick(p.title)) || T("giftTitle");
+    const slides = Array.isArray(p.slides) ? p.slides : [];
+    const n = slides.length;
+    const title = fill(pick(p.title)) || T(n ? "giftList" : "giftTitle");
+    if (!(s.giftIdx >= 0 && s.giftIdx < n)) s.giftIdx = 0;
+    const cnt = n > 1 ? h("span", { class: "agp-opt-gcnt", "aria-hidden": "true", text: `${s.giftIdx + 1} / ${n}` }) : null;
+    const head = h("div", { class: "agp-opt-gcard-h" },
+      h("span", { class: "agp-opt-gic", "aria-hidden": "true" }, svgIcon(ICON_GIFT, 18)),
+      h("b", { text: title }),
+      cnt,
+      h("button", {
+        id: "agp-opt-gift-r", class: `agp-opt-ib agp-opt-ib-sm${s.giftBusy ? " agp-opt-gspin" : ""}`, type: "button",
+        title: T("giftRefresh"), "aria-label": T("giftRefresh"), "aria-busy": s.giftBusy ? "true" : "false", onclick: () => void refreshGift(s),
+      }, svgIcon(ICON_REFRESH, 14)),
+      h("button", { id: "agp-opt-gift-x", class: "agp-opt-ib agp-opt-ib-sm", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: () => toggleGift(s, false) }, svgIcon(ICON_CLOSE, 14)));
+    if (n) return giftCarousel(s, title, head, cnt, slides, pick);
     const body = fill(pick(p.body));
     return h("div", { class: "agp-opt-gcard", role: "dialog", "aria-label": title },
-      h("div", { class: "agp-opt-gcard-h" },
-        h("span", { class: "agp-opt-gic", "aria-hidden": "true" }, svgIcon(ICON_GIFT, 18)),
-        h("b", { text: title }),
-        h("button", { id: "agp-opt-gift-x", class: "agp-opt-ib agp-opt-ib-sm", type: "button", title: `${T("close")} (Esc)`, "aria-label": T("close"), onclick: () => toggleGift(s, false) }, svgIcon(ICON_CLOSE, 14))),
+      head,
       body ? h("p", { text: body }) : null,
       h("div", { class: "agp-opt-gcard-a" },
         h("button", {
@@ -1449,6 +1544,75 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
         }, p.url ? (pick(p.button) || T("giftTitle")) : T("giftNoUrl")),
         p.code ? h("span", { class: "agp-opt-chip agp-opt-mono", text: p.code }) : null,
         p.code ? h("button", { class: "agp-opt-lnk", type: "button", onclick: async () => { await copyText(p.code); flash("ok", T("copied")); renderSettings(); } }, svgIcon(ICON_COPY, 13), T("giftCopy")) : null));
+  }
+
+  /**
+   * 图文轮播（布局 A：上图下字）。切换只改 DOM 属性，不重绘面板；自动切换的定时器挂在 s 上，重绘 / 收起 / 关闭时停掉。
+   * @param {any} s @param {string} title @param {HTMLElement} head @param {HTMLElement | null} cnt
+   * @param {any[]} slides @param {(m: any) => string} pick
+   */
+  function giftCarousel(s, title, head, cnt, slides, pick) {
+    const n = slides.length;
+    const open = (/** @type {number} */ i) => async () => {
+      try { await api("/v1/optimizer/promo/open", { i }); } catch (e) { flash("err", errText(/** @type {any} */ (e).code)); renderSettings(); }
+    };
+    // 图片层与文字层各一组，按序号同步显隐；图片按钮不进 Tab 顺序（文字按钮已代表同一链接）
+    const imgs = slides.map((sl, i) => {
+      const box = h("div", { class: "agp-opt-gimg", "data-gi": String(i) });
+      paintGiftImage(s, box, i);
+      return h(sl.url ? "button" : "div", {
+        class: "agp-opt-ghit", type: sl.url ? "button" : undefined, tabindex: sl.url ? "-1" : undefined, "aria-hidden": "true",
+        hidden: i !== s.giftIdx, style: sl.url ? undefined : { cursor: "default" }, onclick: sl.url ? open(i) : undefined,
+      }, box);
+    });
+    const texts = slides.map((sl, i) => h(sl.url ? "button" : "div", {
+      class: `agp-opt-gtxt${sl.url ? "" : " agp-opt-nolink"}`, type: sl.url ? "button" : undefined, hidden: i !== s.giftIdx, onclick: sl.url ? open(i) : undefined,
+    }, h("span", { text: pick(sl.text) || title }), sl.url ? h("i", { "aria-hidden": "true", text: "›" }) : null));
+    const dots = n > 1 ? slides.map((_, i) => h("button", {
+      class: "agp-opt-gdot", type: "button", "aria-label": T("giftSlide", { i: i + 1, n }), "aria-current": i === s.giftIdx ? "true" : "false",
+      onclick: () => go(i, true),
+    })) : [];
+    const media = h("div", { class: "agp-opt-gmedia" }, ...imgs,
+      n > 1 ? h("button", { class: "agp-opt-garr agp-opt-l", type: "button", title: T("giftPrev"), "aria-label": T("giftPrev"), onclick: () => go(s.giftIdx - 1, true) }, svgIcon(ICON_LEFT, 16)) : null,
+      n > 1 ? h("button", { class: "agp-opt-garr agp-opt-r", type: "button", title: T("giftNext"), "aria-label": T("giftNext"), onclick: () => go(s.giftIdx + 1, true) }, svgIcon(ICON_RIGHT, 16)) : null);
+    const card = h("div", { class: "agp-opt-gcard", role: "dialog", "aria-label": title },
+      head,
+      h("section", { class: "agp-opt-gcar", role: "region", "aria-roledescription": "carousel", "aria-label": title }, media, ...texts),
+      n > 1 ? h("div", { class: "agp-opt-gdots" }, ...dots) : null);
+    /** @param {number} i @param {boolean} [byUser] 用户切换：重新计时 */
+    function go(i, byUser) {
+      const k = ((i % n) + n) % n;
+      s.giftIdx = k;
+      imgs.forEach((el, j) => { el.hidden = j !== k; el.classList.toggle("agp-opt-gin", j === k); });
+      texts.forEach((el, j) => { el.hidden = j !== k; });
+      dots.forEach((el, j) => el.setAttribute("aria-current", j === k ? "true" : "false"));
+      if (cnt) cnt.textContent = `${k + 1} / ${n}`;
+      loadGiftImage(s, k);
+      if (n > 1) loadGiftImage(s, (k + 1) % n);
+      if (byUser) startTimer();
+    }
+    // ←/→ 切换（焦点在卡片内时）
+    card.addEventListener("keydown", (e) => {
+      if (n < 2 || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      go(s.giftIdx + (e.key === "ArrowLeft" ? -1 : 1), true);
+    });
+    // 自动切换：悬停、焦点在卡片内、页面不可见时暂停；减少动态效果时不自动切换
+    function startTimer() {
+      stopGiftTimer(s);
+      if (n < 2 || reducedMotion()) return;
+      const ms = Math.min(15, Math.max(3, Number(s.promo && s.promo.interval) || 5)) * 1000;
+      s.giftTimer = setInterval(() => {
+        if (!card.isConnected) { stopGiftTimer(s); return; }
+        if (document.hidden || card.matches(":hover") || card.contains(document.activeElement)) return;
+        go(s.giftIdx + 1);
+      }, ms);
+    }
+    loadGiftImage(s, s.giftIdx);
+    if (n > 1) loadGiftImage(s, (s.giftIdx + 1) % n);
+    startTimer();
+    return card;
   }
 
   // ---------- 第三方思考等级（第 2 条） ----------
@@ -1930,7 +2094,8 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
 
   /** @param {{ footer: Element, slot: HTMLElement }} pane @param {"normal" | "deep"} mode */
   async function startRun(pane, mode) {
-    if (state.run) { cancelRun(); return; }
+    // 另一个输入框的优化还在跑：只提示，不悄悄取消它（同一输入框再点图标的取消在按钮处理里）
+    if (state.run) { showNote(pane, "info", errText("busy")); return; }
     closeMenu();
     closeSettings();
     endUndo();
@@ -2819,6 +2984,14 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
   // 全局事件与生命周期
   // ============================================================
 
+  /** Esc 是否应取消当前运行：焦点在本次运行的输入框区域、优化浮层内，或没有聚焦任何控件 @param {any} run @param {EventTarget | null} t */
+  function escCancelsRun(run, t) {
+    if (!(t instanceof Element) || t === document.body || t === document.documentElement) return true;
+    if (t.closest(".agp-opt-scope")) return true;
+    const composer = run.ed && run.ed.composer;
+    return Boolean(composer && composer.contains(t));
+  }
+
   /** @param {KeyboardEvent} e */
   function onKeyDown(e) {
     // 模型下拉打开时：Esc 只收起下拉（这里在捕获阶段，先于下拉输入框自己的处理），其余按键交给下拉
@@ -2831,8 +3004,20 @@ background:radial-gradient(circle,color-mix(in srgb,var(--k1) 50%,transparent) 1
       }
       return;
     }
+    // 快捷键：输入框里按 Ctrl+Alt+O（Mac：⌘⌥O）按默认模式优化，加 Shift 走深层；AltGr 布局（AltGr = Ctrl+Alt）输入字符时不拦截
+    if (e.code === "KeyO" && (e.ctrlKey || e.metaKey) && e.altKey && !e.repeat && !(e.getModifierState && e.getModifierState("AltGraph"))) {
+      const pane = e.target instanceof Node ? Array.from(state.panes.values()).find((p) => { const ed = editorOf(p.footer); return Boolean(ed && ed.editor.contains(/** @type {Node} */ (e.target))); }) : null;
+      if (pane && !state.run) {
+        e.preventDefault();
+        e.stopPropagation();
+        void startRun(pane, e.shiftKey ? "deep" : defaultMode());
+        return;
+      }
+    }
     if (e.key === "Escape") {
-      if (state.run) { e.preventDefault(); e.stopPropagation(); cancelRun(); return; }
+      // 运行中只在「本次运行的输入框 / 优化浮层 / 页面空白处」按 Esc 才取消；焦点在宿主其它控件（下拉、弹窗）上时放行，
+      // 免得关个宿主弹窗就把跑了几十秒的深层优化取消掉
+      if (state.run && escCancelsRun(state.run, e.target)) { e.preventDefault(); e.stopPropagation(); cancelRun(); return; }
       if (state.menu) { closeMenu(); return; }
       if (state.settings) {
         // 礼物卡片打开时 Esc 先收起卡片

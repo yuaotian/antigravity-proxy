@@ -36,6 +36,41 @@ test("P1-2 桌面 MCP：工具内部抛错必须回 -32603，通知类消息仍�
   }
 });
 
+test("会话轮询：只开侧栏时不短于 30 秒；监控页可见时恢复 pollSeconds；全部隐藏时停表", () => {
+  const stateDir = tmp("agp-poll-");
+  const realSet = global.setInterval;
+  /** @type {number[]} */
+  const intervals = [];
+  global.setInterval = (fn, ms) => { intervals.push(ms); return realSet(() => {}, 1e9); };
+  try {
+    const svc = new MonitorService({
+      stateDir,
+      sessionReader: new SessionReader({ syntheticProvider: { listCandidates: () => [], readSnapshot: () => null } }),
+      getProxy: () => null,
+      getProxyHealth: () => null,
+      t: (k) => k,
+      log: () => {},
+      fetcher: async () => ({ status: 200, body: Buffer.from("{}") }),
+    });
+    svc.configureTimers({ pollSeconds: 5, announcementSeconds: 0 });
+    assert.deepEqual(intervals, [], "没有可见视图时不轮询");
+    svc.setSurfaceVisible("ide-sidebar", true);
+    assert.equal(intervals.at(-1), 30000);
+    svc.setSurfaceVisible("ide-monitor", true);
+    assert.equal(intervals.at(-1), 5000);
+    svc.setSurfaceVisible("ide-monitor", false);
+    assert.equal(intervals.at(-1), 30000);
+    const n = intervals.length;
+    svc.setSurfaceVisible("ide-sidebar", false);
+    assert.equal(intervals.length, n, "全部隐藏后不再新建定时器");
+    assert.equal(svc.pollTimer, undefined);
+    svc.dispose();
+  } finally {
+    global.setInterval = realSet;
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 test("P1-3 IDE 公告拉取：处理阶段抛错后必须复位 in-flight，后续刷新不被短路", async () => {
   const stateDir = tmp("agp-p13-");
   try {

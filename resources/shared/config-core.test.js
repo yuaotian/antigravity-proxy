@@ -128,3 +128,9 @@ test("ENUMS 与校验取值一致（防止 UI 下拉与校验漂移）", () => {
     assert.equal(Core.validateForm(form).errors["proxy_rules.udp_mode"], undefined);
   }
 });
+
+test("proxy.type 写成 https 时按 http 处理（与 DLL / doctor 一致；保存时不会被改写成默认的 socks5）", () => {
+  assert.equal(Core.normalizeForm({ proxy: { type: "https", host: "127.0.0.1", port: 7890 } }).proxy.type, "http");
+  assert.equal(Core.normalizeForm({ proxy: { type: " HTTPS " } }).proxy.type, "http");
+  assert.equal(Core.normalizeForm({ proxy: { type: "socks5" } }).proxy.type, "socks5");
+});

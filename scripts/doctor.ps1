@@ -30,7 +30,8 @@
 
 .PARAMETER OverwriteConfig
     允许覆盖安装目录内已有的 config.json。默认不覆盖，以保留用户配好的端口；
-    例外：已有配置的代理验证不通、而探测到了可用代理时，只改 proxy 的 host / port / type（改前备份为 config.json.bak-时间戳）。
+    例外：已有配置的代理验证不通、而探测到了可用代理时，只改 proxy 的 host / port / type
+    （改前备份到 %LOCALAPPDATA%\antigravity-proxy\config-backups，最多保留 10 份）。
 
 .PARAMETER WindowHours
     日志比对窗口（小时），默认 24。
@@ -312,7 +313,17 @@ function Read-JsonFile {
 function Write-JsonFile {
     param([string]$Path, [Parameter(Mandatory = $true)]$Object)
     $text = ($Object | ConvertTo-Json -Depth 20)
-    [IO.File]::WriteAllText($Path, $text, $script:Utf8NoBom)
+    # 先写同目录临时文件再替换：写入中途出错（磁盘满、被占用）时原文件内容不变
+    $tmp = "{0}.doctor-{1}.tmp" -f $Path, [guid]::NewGuid().ToString('N').Substring(0, 8)
+    try {
+        [IO.File]::WriteAllText($tmp, $text, $script:Utf8NoBom)
+        # 目标已存在用 Replace（同卷原子替换并保留原文件的 ACL）；传 [NullString] 表示不另留备份（PowerShell 会把 $null 转成空串）
+        if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        else { [IO.File]::Move($tmp, $Path) }
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw
+    }
 }
 
 function Read-FileTail {
@@ -389,6 +400,8 @@ function Test-ProxyProtocol {
 $script:ProxyProbeTarget = @{ Host = "www.gstatic.com"; Port = 443 }
 # 未指定端口时是否自动探测“真正可用”的代理（测试脚本可关掉，避免依赖本机代理环境）
 $script:ProxyAutoDetect = $true
+# 自动修正代理前的 config.json 备份目录（测试脚本改到临时目录）
+$script:ConfigBackupDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "antigravity-proxy\config-backups"
 
 # 通过代理与目标站点建立完整隧道：SOCKS5 走 RFC 1928 CONNECT（域名交给代理解析，支持 RFC 1929 账密），HTTP 走 CONNECT（支持 Basic 账密）。
 # 只判断隧道是否建立（SOCKS5 回 REP=00 / HTTP 回 200），不发送任何业务数据。
@@ -538,6 +551,8 @@ function Find-WorkingProxy {
         if (-not $detected) { $detected = [string]$c.Hint }
         if (-not $detected) { continue }
         $types = if ($detected -eq "socks5") { @("socks5", "http") } else { @("http") }
+        # 已有配置：先试配置里写的协议（混合端口两种都通时不无谓改动它）
+        if ($c.Source -eq "config" -and $c.Hint -and ($types -contains $c.Hint)) { $types = @($c.Hint) + @($types | Where-Object { $_ -ne $c.Hint }) }
         foreach ($t in $types) {
             if (Test-ProxyTunnel -ComputerName $c.Host -Port $c.Port -Type $t -TimeoutMs $TimeoutMs -Username ([string]$c.Username) -Password ([string]$c.Password)) {
                 return [pscustomobject]@{ Host = $c.Host; Port = [int]$c.Port; Type = $t; Source = $c.Source }
@@ -547,15 +562,22 @@ function Find-WorkingProxy {
     return $null
 }
 
-# 只改已有 config.json 的代理三要素（host / port / type），其它设置保持不变；同一端点才保留账密；改前备份为 config.json.bak-时间戳。
+# 只改已有 config.json 的代理三要素（host / port / type），其它设置保持不变；同一端点才保留账密。
+# 改前备份到 $script:ConfigBackupDir（安装目录会被客户端 / IDE 更新重建，备份不能放在那里），文件名带安装目录名与时间，最多保留 10 份。
 # 返回备份文件路径；读不到原文件返回空串。
 function Update-ConfigProxy {
     param([string]$Path, $Proxy)
     $cfg = Read-JsonFile $Path
     if (-not $cfg) { return "" }
     $old = $cfg.proxy
-    $backup = "{0}.bak-{1}" -f $Path, (Get-Date -Format "yyyyMMddHHmmss")
+    New-Item -ItemType Directory -Path $script:ConfigBackupDir -Force | Out-Null
+    $owner = (Split-Path -Leaf (Split-Path -Parent $Path)) -replace '[^\w.-]', '_'
+    $backup = Join-Path $script:ConfigBackupDir ("{0}-config-{1}.json" -f $owner, (Get-Date -Format "yyyyMMddHHmmssfff"))
     Copy-Item -LiteralPath $Path -Destination $backup -Force
+    # 只清理本函数生成的备份（名称以时间结尾，按时间排序）
+    Get-ChildItem -LiteralPath $script:ConfigBackupDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '-config-\d{17}\.json$' } | Sort-Object { $_.Name.Substring($_.Name.Length - 22) } -Descending |
+        Select-Object -Skip 10 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     $newProxy = [pscustomobject]@{ type = $Proxy.Type; host = $Proxy.Host; port = [int]$Proxy.Port }
     $sameEndpoint = $old -and ([string]$old.host -eq [string]$Proxy.Host) -and ([int]$old.port -eq [int]$Proxy.Port)
     if ($sameEndpoint) {
@@ -1206,15 +1228,38 @@ function Copy-PatchFile {
     if (-not (Test-FileExists $src)) { throw "母本缺少文件: $src" }
 
     $temp = Join-Path $BaseDir ("{0}.doctor-{1}.tmp" -f $FileName, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $old = ""
     try {
         Copy-Item -LiteralPath $src -Destination $temp -Force
         $srcHash = Get-FileSha256 $src
         $tempHash = Get-FileSha256 $temp
         if ($srcHash -ne $tempHash) { throw "写入后 SHA256 与母本不一致" }
+        if (Test-FileExists $dst) {
+            if ((Get-FileSha256 $dst) -eq $srcHash) {
+                # 内容已一致：不动目标文件（可能正被运行中的进程加载）
+                Remove-Item -LiteralPath $temp -Force
+                return $dst
+            }
+            if ($FileName -match '\.(dll|exe)$') {
+                # 运行中的 DLL / EXE 不能覆盖、但可以改名：旧文件改名保留，再换入新文件（与 client-patch-core.js updateClientDll 同一做法），
+                # 新文件在应用下次启动时加载；不再要求先完全退出应用
+                # 时间精确到毫秒：同一秒内连续换入两次时不撞名
+                $old = Join-Path $BaseDir ("{0}.agp-old-{1}" -f $FileName, (Get-Date -Format "yyyyMMddHHmmssfff"))
+                Rename-Item -LiteralPath $dst -NewName (Split-Path -Leaf $old)
+            }
+        }
         Move-Item -LiteralPath $temp -Destination $dst -Force
     } catch {
+        # 换入失败：把改名保留的旧文件改回原名
+        if ($old -and -not (Test-FileExists $dst) -and (Test-FileExists $old)) { Rename-Item -LiteralPath $old -NewName $FileName -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
         throw
+    }
+    if ($old) {
+        # 只保留最近 3 份改名的旧文件；仍被运行中的进程占用而删不掉时跳过
+        Get-ChildItem -LiteralPath $BaseDir -File -Filter ("{0}.agp-old-*" -f $FileName) -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -Skip 3 |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     }
     return $dst
 }
@@ -1596,6 +1641,10 @@ function Install-DesktopPlugin {
             $backup = Join-Path $env:USERPROFILE (".gemini\antigravity-proxy\plugin-backup\doctor-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
             New-Item -ItemType Directory -Path $backup -Force | Out-Null
             Copy-Item -LiteralPath $dest -Destination $backup -Recurse -Force
+            # 只保留最近 3 份 doctor-<时间> 备份（名称即时间，按名称排序）；IDE 插件的备份另行计数，不在这里清理
+            Get-ChildItem -LiteralPath (Split-Path -Parent $backup) -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^doctor-\d{8}-\d{6}$' } | Sort-Object Name -Descending | Select-Object -Skip 3 |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
         }
         New-Item -ItemType Directory -Path $dest -Force | Out-Null
         # /MIR：目标与安装源保持一致（插件目录只放本插件文件，用户数据在 plugin_data 下，不受影响）
@@ -1785,8 +1834,11 @@ function Resolve-ProxySettings {
     $existingWorks = $null
     if ($portValue -eq 0 -and [string]::IsNullOrWhiteSpace($hostValue) -and $script:ProxyAutoDetect) {
         $verified = Find-WorkingProxy -Candidates (Get-ProxyCandidates -ExistingProxy $existingProxy)
-        # 已有配置的代理是否可用：找到的可用代理就是它本身才算可用（候选顺序里它排第一）
-        if ($existingProxy -and [int]$existingProxy.port -gt 0) { $existingWorks = [bool]($verified -and $verified.Source -eq "config") }
+        # 已有配置的代理是否可用：找到的可用代理就是它本身、且协议与配置一致才算可用（候选顺序里它排第一）。
+        # 端点通但协议写错（如 socks5 配到 HTTP 端口）时判为不可用，交给自动修正只改 type（同一端点保留账密）
+        if ($existingProxy -and [int]$existingProxy.port -gt 0) {
+            $existingWorks = [bool]($verified -and $verified.Source -eq "config" -and $verified.Type -eq (Get-NormalizedProxyType ([string]$existingProxy.type)))
+        }
     }
     if ($verified) {
         if ([string]::IsNullOrWhiteSpace($typeValue)) { $typeValue = $verified.Type }
@@ -1869,7 +1921,7 @@ function Invoke-Setup {
     if (($state.HostRunning + $state.ChildRunning) -gt 0) {
         Add-Finding -Level "Warn" -Code "AppRunningDuringSetup" `
             -Message "检测到 Antigravity 相关进程正在运行。" `
-            -Hint "部署会照常写入文件，但正在运行的进程不会加载新补丁；若提示文件被占用，请先完全退出应用。"
+            -Hint "部署会照常写入文件（正在使用的 DLL 会改名保留后换入新文件），但正在运行的进程要重启后才加载新补丁；若仍提示文件被占用，请先完全退出应用。"
     }
 
     if (-not $Yes -and [Environment]::UserInteractive) {

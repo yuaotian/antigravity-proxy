@@ -27,6 +27,7 @@ const { ConfigStore } = load("shared/configStore.js", "../ide-extension/lib/conf
 const { probeProxy } = load("shared/proxyProbe.js", "../ide-extension/lib/proxyProbe.js");
 const { scanLocalProxies } = load("shared/proxyScan.js", "../ide-extension/lib/proxyScan.js");
 const ConfigCore = load("shared/config-core.js", "../shared/config-core.js");
+const ClientPatch = load("shared/client-patch-core.js", "../shared/client-patch-core.js");
 const I18n = load("media/i18n.js", "../ide-extension/media/i18n.js");
 
 /** 面板语言偏好（auto / zh-cn / en / ru）与桌面设置 clientUiLang（auto / zh / en / ru）互转 */
@@ -116,6 +117,8 @@ function revealPath(target, select) {
  *   probe?: typeof probeProxy,
  *   scan?: typeof scanLocalProxies,
  *   now?: () => number,
+ *   payloadDll?: string,                // 插件随附的 version.dll；缺省时「修复 / 更新 DLL」退回 doctor.bat 提示
+ *   configSources?: () => string[],     // 修复缺失 config.json 时的来源（补丁守护的快照 / 默认配置）
  * }} deps
  */
 function createProxyConsole(deps) {
@@ -136,6 +139,8 @@ function createProxyConsole(deps) {
   const lang = () => toPanelLang(deps.getUiLang());
   const t = (/** @type {string} */ key, /** @type {any} */ params) => I18n.createT(lang())(key, params);
   const dir = () => deps.getClientDir() || "";
+  /** 随附 DLL 的路径；文件不在（开发环境 / 安装包不完整）时返回空串 */
+  const payload = () => (deps.payloadDll && fs.existsSync(deps.payloadDll) ? deps.payloadDll : "");
 
   /** 客户端配置的 ConfigStore；备份放在 ~/.gemini/antigravity-proxy/config-backups/client，与 IDE 插件的备份互不干扰 */
   function store() {
@@ -156,10 +161,17 @@ function createProxyConsole(deps) {
       clientAvailable: false,
       installDir: d,
       configPath: d ? path.join(d, "config.json") : "",
-      // 本页拿不到插件内置 DLL，也无法判断 DLL 是否已被客户端加载：只报告文件是否存在
-      patch: { dllExists: Boolean(d) && fs.existsSync(path.join(d, "version.dll")), dllLoaded: null, dllStatus: "noPayload" },
+      // 与插件随附的 DLL 比对（same / different / missing）；无法判断 DLL 是否已被客户端加载，dllLoaded 恒为 null
+      patch: { dllExists: Boolean(d) && fs.existsSync(path.join(d, "version.dll")), dllLoaded: null, dllStatus: d && payload() ? ClientPatch.compareClientDll(d, payload()).status : "noPayload" },
       pendingRestart: pending,
     };
+  }
+
+  /** 补丁复制 / 更新失败的提示文案（与 IDE 侧 reportClientDeployFailure 同一套键） */
+  function patchFailText(/** @type {{ reason: string, error?: string }} */ r) {
+    if (r.reason === "noDllSource" || r.reason === "noConfigSource") return t("client.noSource");
+    if (r.reason === "archMismatch") return t("client.archMismatch", { detail: r.error || "" });
+    return t("client.deployFailed", { error: r.error || r.reason });
   }
 
   function init(intent) {
@@ -211,10 +223,27 @@ function createProxyConsole(deps) {
           pending = false;
           return [{ type: "toast", kind: "info", text: t("agp.restartScheduled") }, { type: "meta", meta: meta() }];
         }
-        case "repair":
-        case "updateDll":
-          // 桌面插件不随附 DLL：补回 / 更新 DLL 交给发布包里的 doctor.bat 或 IDE 插件
-          return [{ type: "toast", kind: "warn", text: t("agp.repairHint") }];
+        case "repair": {
+          // 用插件随附的 version.dll（与补丁守护同一来源）补回缺失文件；没有随附 DLL（开发环境）时退回 doctor.bat 提示
+          const d = dir();
+          if (!d) return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
+          if (!payload()) return [{ type: "toast", kind: "warn", text: t("agp.repairHint") }];
+          const r = ClientPatch.deployClientPatch(d, { dll: [payload()], config: deps.configSources ? deps.configSources() : [] }, t);
+          if (!r.ok) return [{ type: "toast", kind: "error", text: patchFailText(r) }, { type: "meta", meta: meta() }];
+          if (r.restored.length) pending = true;
+          const text = r.restored.length ? t("client.deployed", { files: r.restored.join(t("common.listSep")), dir: d }) : t("client.allGood");
+          return [init(), { type: "toast", kind: "info", text }];
+        }
+        case "updateDll": {
+          // 用户点击才执行：旧 DLL 改名保留、新文件换入，客户端下次启动才加载（见 client-patch-core updateClientDll）
+          const d = dir();
+          if (!d) return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
+          if (!payload()) return [{ type: "toast", kind: "warn", text: t("client.dllNoPayload") }];
+          const r = ClientPatch.updateClientDll(d, payload(), t);
+          if (!r.ok) return [{ type: "toast", kind: "error", text: patchFailText(r) }, { type: "meta", meta: meta() }];
+          if (r.changed) pending = true;
+          return [{ type: "toast", kind: "info", text: t(r.changed ? "client.dllUpdated" : "client.dllUpToDate") }, { type: "meta", meta: meta() }];
+        }
         case "createDefault": {
           if (!dir()) return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
           const r = store().write(ConfigCore.exportObject(ConfigCore.defaultForm(), {}));
@@ -235,12 +264,15 @@ function createProxyConsole(deps) {
           return [];
         }
         case "export": {
-          // 沙箱页面里无法弹保存对话框：导出到配置同目录（带时间戳，不覆盖现有文件）并在资源管理器中定位
+          // 沙箱页面里无法弹保存对话框：导出到 ~/.gemini/antigravity-proxy/config-exports（客户端更新会重建安装目录，不能放那里），
+          // 带时间戳、不覆盖现有文件，并在资源管理器中定位
           const d0 = dir();
           if (!d0 || !msg.raw || typeof msg.raw !== "object") return [{ type: "toast", kind: "warn", text: t("client.notFound") }];
           const d = new Date(now());
           const p2 = (/** @type {number} */ n) => String(n).padStart(2, "0");
-          const file = path.join(d0, `config.export-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.json`);
+          const outDir = path.join(home, ".gemini", "antigravity-proxy", "config-exports");
+          fs.mkdirSync(outDir, { recursive: true });
+          const file = path.join(outDir, `config.export-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.json`);
           fs.writeFileSync(file, JSON.stringify(msg.raw, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
           reveal(file, true);
           return [{ type: "toast", kind: "info", text: t("host.exported", { path: file }) }];

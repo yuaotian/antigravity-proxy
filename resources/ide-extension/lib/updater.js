@@ -36,6 +36,21 @@ const DOWNLOAD_TIMEOUT_MS = 60000;
 const CLI_TIMEOUT_MS = 180000;
 
 /**
+ * 安装成功后清理 updates/ 下其它版本的下载目录（每次更新一份 VSIX，只增不删）。
+ * 只删名称形如 v1.2.3 的目录，其它条目不碰；删除失败静默跳过。
+ * @param {string} root updates 根目录
+ * @param {string} keepTag 刚装好的版本（保留）
+ */
+function pruneUpdates(root, keepTag) {
+  let names;
+  try { names = fs.readdirSync(root); } catch { return; }
+  for (const n of names) {
+    if (n === keepTag || !/^v\d+(\.\d+)*$/i.test(n)) continue;
+    try { fs.rmSync(path.join(root, n), { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+}
+
+/**
  * @typedef {Object} UpdateState
  * @property {"idle" | "checking" | "uptodate" | "available" | "downloading" | "installing" | "installed" | "error" | "disabled"} status
  * @property {string} currentVersion
@@ -347,6 +362,7 @@ class ExtensionUpdater {
               // 记下已装好的版本，其它窗口的检查据此只提示重载
               await this.context.globalState.update(INSTALLED_KEY, this.state.latestTag);
               this.log("info", this.t("upd.installedLog", { tag: this.state.latestTag }));
+              pruneUpdates(path.dirname(targetDir), release.tag);
               return;
             } catch (e) {
               lastError = this.t("upd.sourceFailed", { source: candidate.label, error: /** @type {Error} */ (e).message || String(e) });
@@ -481,4 +497,4 @@ class ExtensionUpdater {
   }
 }
 
-module.exports = { ExtensionUpdater, DEFAULT_MIRRORS };
+module.exports = { ExtensionUpdater, DEFAULT_MIRRORS, pruneUpdates };

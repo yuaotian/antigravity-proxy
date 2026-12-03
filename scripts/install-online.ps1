@@ -162,6 +162,7 @@ $script:Msg = @{
     PluginNone      = @("未安装", "not installed", "не установлен")
     PluginNa        = @("无配套插件", "no companion plugin", "без сопутствующего плагина")
     NextRepair      = @("应用更新后补丁丢失时运行：", "If an app update removes the patch, run:", "Если обновление удалило патч, выполните:")
+    PrunedOld       = @("已清理旧版本目录：{0}", "Removed old version folder: {0}", "Удалена папка старой версии: {0}")
     ExtTitle        = @("Antigravity Proxy 配套插件安装（只装插件，不修改 DLL 与配置）", "Antigravity Proxy companion extension install (extension only; DLL and config untouched)", "Установка расширения Antigravity Proxy (только расширение; DLL и конфигурация не меняются)")
     ExtIdeNotFound  = @("未找到 Antigravity IDE（Antigravity IDE.exe）。可用 -InstallDir 指定安装目录。", "Antigravity IDE (Antigravity IDE.exe) not found. Use -InstallDir to specify it.", "Antigravity IDE (Antigravity IDE.exe) не найдена. Укажите каталог через -InstallDir.")
     ExtCliMissing   = @("IDE 命令行工具不存在：{0}", "IDE command-line tool not found: {0}", "Не найден инструмент командной строки IDE: {0}")
@@ -608,6 +609,27 @@ function Get-RunningFrom($Target) {
     })
 }
 
+# 清理旧版本目录（每次安装一份，只增不删）：只处理 $script:Root 下形如 v1.2.3 的目录；
+# 保留本次版本、其余版本中最新的一个（上一版本），以及 doctor-state.json 记录的源目录所在版本（doctor -Action Repair 要用）
+function Remove-OldPackages([string]$KeepTag) {
+    try {
+        $keep = @{ $KeepTag.ToLowerInvariant() = $true }
+        $state = Read-JsonSafe (Join-Path $script:Root "doctor-state.json")
+        $sources = @()
+        if ($state -and $state.sources) { $sources = @($state.sources | ForEach-Object { [string]$_.source_dir } | Where-Object { $_ }) }
+        $dirs = @(Get-ChildItem -LiteralPath $script:Root -Directory -ErrorAction Stop | Where-Object { $_.Name -match '^v\d+(\.\d+)+$' })
+        # 版本号无法解析时整体放弃清理（异常落到 catch），宁可留着也不误删
+        $older = @($dirs | Where-Object { -not $keep.ContainsKey($_.Name.ToLowerInvariant()) } | Sort-Object { [version]$_.Name.Substring(1) } -Descending)
+        if ($older.Count -gt 0) { $keep[$older[0].Name.ToLowerInvariant()] = $true }
+        foreach ($d in $dirs) {
+            if ($keep.ContainsKey($d.Name.ToLowerInvariant())) { continue }
+            if (@($sources | Where-Object { Test-PathUnder $_ $d.FullName }).Count -gt 0) { continue }
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $d.FullName)) { Write-Dim ((T "PrunedOld") -f $d.Name) }
+        }
+    } catch { }
+}
+
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
@@ -721,6 +743,8 @@ function Invoke-OnlineInstall {
         foreach ($pkg in @($deployed | ForEach-Object { $_.Pkg } | Select-Object -Unique)) {
             Write-Dim ("  powershell -ExecutionPolicy Bypass -File `"{0}`" -Action Repair" -f (Join-Path $pkg "doctor.ps1"))
         }
+        # 新版本已部署成功（doctor 也已记下新的源目录）后再清理旧版本目录
+        Remove-OldPackages $tag
     }
     if (@($results | Where-Object { $_.Status -eq "fail" }).Count -gt 0) { $script:ExitCode = 2 }
 }
@@ -785,6 +809,7 @@ function Invoke-ExtensionOnlyInstall {
     }
     if ($code -eq 0) {
         Write-Ok (T "ExtInstalled")
+        Remove-OldPackages $tag
     } else {
         Write-Err ((T "ExtInstallFailed") -f $code, $vsix)
         $script:ExitCode = 2

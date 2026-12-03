@@ -434,6 +434,36 @@ function httpError(status, j, raw) {
   return Object.assign(optError(code, `HTTP ${status} ${errorMessage(j, raw)}`.trim()), { status });
 }
 
+/** 结束原因里表示「输出没写完」的取值（max_tokens / 长度上限 / 内容过滤 / Responses 的 incomplete） */
+const TRUNCATED_STOPS = new Set(["length", "max_tokens", "max_output_tokens", "content_filter", "incomplete"]);
+
+/** 流里的错误事件（三种协议通用）：Chat 中转的 {"error":…}、Anthropic 的 type=error、Responses 的 response.failed / error @param {any} j */
+function streamError(j) {
+  const t = String(j.type || "");
+  if (!(j.error || t === "error" || t === "response.failed")) return "";
+  const e = j.error || (j.response && j.response.error) || {};
+  return String((e && (e.message || e.type || e.code)) || t || "error").slice(0, 300);
+}
+
+/** 本条事件携带的结束原因（没有则返回 ""） @param {string} protocol @param {any} j */
+function streamStop(protocol, j) {
+  if (protocol === "chat") {
+    const c = Array.isArray(j.choices) && j.choices[0];
+    return c && c.finish_reason ? String(c.finish_reason) : "";
+  }
+  if (protocol === "anthropic") return j.type === "message_delta" && j.delta && j.delta.stop_reason ? String(j.delta.stop_reason) : "";
+  if (j.type === "response.incomplete") return "incomplete";
+  return "";
+}
+
+/** 非流式响应的结束原因（与 streamStop 同口径） @param {string} protocol @param {any} j */
+function bodyStop(protocol, j) {
+  if (!j || typeof j !== "object") return "";
+  if (protocol === "chat") { const c = Array.isArray(j.choices) && j.choices[0]; return c && c.finish_reason ? String(c.finish_reason) : ""; }
+  if (protocol === "anthropic") return j.stop_reason ? String(j.stop_reason) : "";
+  return j.status === "incomplete" ? "incomplete" : "";
+}
+
 /**
  * SSE 增量解析（第 6 条：流式统计思考 / 生成字数；与 promptfmt codec 实测的三种格式一致）：
  * - chat：choices[0].delta.content / reasoning_content | reasoning，最后一块带 usage（stream_options.include_usage）；
@@ -446,7 +476,8 @@ function createSseReader(protocol, onDelta) {
   const dec = new StringDecoder("utf8");
   let buf = "";
   let fed = false;
-  const out = { text: "", think: "", thinking: false, /** @type {Usage | null} */ usage: null };
+  // stop：结束原因（length / max_tokens / incomplete 等表示被截断）；failed：流里的错误事件（中转上游出错时常以 200 结束流）
+  const out = { text: "", think: "", thinking: false, /** @type {Usage | null} */ usage: null, stop: "", failed: "" };
   /** @type {any} */ let aStart = null;
   /** @type {any} */ let aOut = null;
   /** @param {string} data */
@@ -455,6 +486,10 @@ function createSseReader(protocol, onDelta) {
     /** @type {any} */ let j;
     try { j = JSON.parse(data); } catch { return; }
     if (!j || typeof j !== "object") return;
+    const failed = streamError(j);
+    if (failed) { out.failed = failed; return; }
+    const stop = streamStop(protocol, j);
+    if (stop) out.stop = stop;
     let dt = "";
     let dk = "";
     if (protocol === "chat") {
@@ -534,7 +569,7 @@ function isLoopbackUrl(url) {
  * @param {CustomConfig} cfg
  * @param {GenPayload} payload
  * @param {CustomDeps} deps
- * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void }} opts
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）
  */
 async function customGenerate(target, cfg, payload, deps, opts) {
   const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
@@ -545,14 +580,15 @@ async function customGenerate(target, cfg, payload, deps, opts) {
   } catch (e) {
     const status = /** @type {any} */ (e).status;
     if (!(stream || payload.reasoning) || !(status === 400 || status === 422)) throw e;
-    return customOnce(target, cfg, { ...payload, stream: false, reasoning: null }, deps, { ...opts, onDelta: undefined });
+    // degraded：去掉流式与思考参数后才成功——调用方据此在本次运行里不再发这两项（免得每次调用都先失败一次）
+    return { ...(await customOnce(target, cfg, { ...payload, stream: false, reasoning: null }, deps, { ...opts, onDelta: undefined })), degraded: true };
   }
 }
 
 /**
  * 发一次请求并解析（流式 / 非流式）。
  * @param {{ protocol: string, root: string }} target @param {CustomConfig} cfg @param {GenPayload} payload @param {CustomDeps} deps
- * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void }} opts
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）
  */
 async function customOnce(target, cfg, payload, deps, opts) {
   const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
@@ -579,8 +615,11 @@ async function customOnce(target, cfg, payload, deps, opts) {
   const raw = res.body.toString("utf8");
   if (sse && res.status < 400 && isSseResponse(res, raw)) {
     const s = sse.finish(raw);
+    // 流里带了错误事件：即使已有部分正文也按失败处理（不能把半截结果写进输入框；配了回退链会换模型）
+    if (s.failed) throw optError("http", s.failed);
     const r = stripThink({ text: s.text, thinking: s.thinking });
     if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
+    if (opts.strict && TRUNCATED_STOPS.has(s.stop)) throw optError("truncated", s.stop);
     return { ...r, usage: s.usage };
   }
   let j = null;
@@ -588,6 +627,8 @@ async function customOnce(target, cfg, payload, deps, opts) {
   if (res.status >= 400 || !j) throw httpError(res.status, j, raw);
   const r = stripThink(a.parse(j));
   if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
+  const stop = bodyStop(target.protocol, j);
+  if (opts.strict && TRUNCATED_STOPS.has(stop)) throw optError("truncated", stop);
   // 附上接口返回的用量（没给时为 null，由调用方按字数估算）
   return { ...r, usage: a.usage(j) };
 }
@@ -710,9 +751,13 @@ function serializeConversation(system, messages) {
   return `${head}以下是本次优化会话的全部往来（按时间顺序，assistant 为你之前的回复）。基于全部往来，只回应最后一条 user 消息：\n\n${turns.join("\n\n")}`;
 }
 
+/** /models 确认过的配置指纹 → 时间（进程内；30 分钟内同一配置不再重复确认） */
+const MODELS_CHECKED = new Map();
+const MODELS_CHECK_TTL_MS = 30 * 60000;
+
 /**
  * 拉取模型列表：先按 Bearer（OpenAI 风格），401/404 时再按 Anthropic 头重试；每个根地址变体依次尝试。
- * @param {CustomConfig} cfg @param {CustomDeps} deps @param {{ signal?: AbortSignal, roots?: string[] }} [opts]
+ * @param {CustomConfig} cfg @param {CustomDeps} deps @param {{ signal?: AbortSignal, roots?: string[], timeoutMs?: number }} [opts]
  * @returns {Promise<{ models: string[], root: string }>}
  */
 async function listCustomModels(cfg, deps, opts = {}) {
@@ -724,7 +769,7 @@ async function listCustomModels(cfg, deps, opts = {}) {
     for (const headers of headerSets) {
       const url = `${root}/models`;
       try {
-        const res = await deps.request(url, { method: "GET", headers, accept: "application/json", proxy: isLoopbackUrl(url) ? null : deps.proxy, timeoutMs: 15000, allowHttp: true, maxBytes: MAX_HTTP_BYTES, signal: opts.signal });
+        const res = await deps.request(url, { method: "GET", headers, accept: "application/json", proxy: isLoopbackUrl(url) ? null : deps.proxy, timeoutMs: opts.timeoutMs || 15000, allowHttp: true, maxBytes: MAX_HTTP_BYTES, signal: opts.signal });
         const raw = res.body.toString("utf8");
         let j = null;
         try { j = JSON.parse(raw); } catch { /* 非 JSON */ }
@@ -781,6 +826,8 @@ function createProvider(cfg, ctx) {
     let thinking = false;
     /** @type {ReasoningPlan | null} 思考参数（第 2 条：按 models.dev 能力 + 配置的思考等级） */
     let reasoning = null;
+    /** 本次运行是否已降级为普通请求（中转拒绝流式 / 思考参数，400/422 后重试才成功） */
+    let plain = false;
     // 计量本次运行的全部模型调用（含首次连接时的自适应试探）；回退链共用同一个计量器
     const meter = ctx.meter || createMeter();
     const timeoutMs = () => Math.max(10, Number(c.timeoutSec) || 120) * 1000;
@@ -792,6 +839,8 @@ function createProvider(cfg, ctx) {
       async connect() {
         if (!c.url || !c.model) throw optError("notConfigured");
         if (!deps.request) throw optError("notConfigured", "request");
+        // 已取消就不再连接（/models 确认命中缓存时不会发请求，不能指望网络层报 cancelled）
+        if (signal && signal.aborted) throw optError("cancelled");
         const fp = customFingerprint(c);
         const cached = c.resolved && c.resolved.fp === fp && PROTOCOLS.includes(c.resolved.protocol) ? c.resolved : null;
         let probed = false;
@@ -810,14 +859,17 @@ function createProvider(cfg, ctx) {
           probed = true;
           if (ctx.saveResolved) ctx.saveResolved({ fp, protocol: p.best.protocol, root: p.best.root, latencyMs: p.best.latencyMs, thinking: p.best.thinking, at: Date.now() });
         }
-        // 刚试探过等于已经实际调用成功；用缓存时再用 /models 确认 Key 有效且模型存在（接口不支持列表时跳过）
-        if (!probed) {
+        // 刚试探过等于已经实际调用成功；用缓存时再用 /models 确认 Key 有效且模型存在（接口不支持列表时跳过）。
+        // 同一配置 30 分钟内只确认一次（以前每次优化都多一个往返，接口卡住时最多多等 30 秒）；Key 失效等问题会在生成时照常报出
+        if (!probed && !(Date.now() - (MODELS_CHECKED.get(fp) || 0) < MODELS_CHECK_TTL_MS)) {
           try {
-            const list = await listCustomModels(c, deps, { signal, roots: [target.root] });
+            const list = await listCustomModels(c, deps, { signal, roots: [target.root], timeoutMs: 5000 });
             if (list.models.length && !list.models.includes(c.model)) throw optError("modelMissing", c.model);
+            MODELS_CHECKED.set(fp, Date.now());
           } catch (e) {
             const code = /** @type {any} */ (e).code;
             if (code === "auth" || code === "modelMissing" || code === "cancelled") throw e;
+            MODELS_CHECKED.set(fp, Date.now());
           }
         }
         // 思考参数：目录收录了该模型时按配置的思考等级发送（未收录不发）；能确定是否思考时以它为准
@@ -832,7 +884,10 @@ function createProvider(cfg, ctx) {
       },
       async chat(system, messages, o = {}) {
         if (!target) throw optError("notConnected");
-        const r = await customGenerate(target, c, { model: c.model, system, messages, reasoning }, deps, { timeoutMs: timeoutMs(), signal, onDelta: o.onDelta });
+        // 本次运行已经降级过（中转不认流式 / 思考参数）：后续调用直接发普通请求
+        const r = await customGenerate(target, c, { model: c.model, system, messages, reasoning: plain ? null : reasoning }, deps,
+          { timeoutMs: timeoutMs(), signal, onDelta: plain ? undefined : o.onDelta, strict: true });
+        if (r.degraded) plain = true;
         // 接口没给 usage 时按字数估算
         meter.add(r.usage || estimateUsage(`${system}\n\n${messages.map((m) => m.content).join("\n\n")}`, r.text), !r.usage, c.model);
         return r.text;

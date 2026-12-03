@@ -63,6 +63,8 @@
   // 设置回读间隔：在别处（监控页、另一窗口）改了设置后，聊天页最迟这么久跟上
   const CONFIG_POLL_MS = 5000;
   const QUOTA_POLL_MS = 60000;
+  /** 额度为空时的 10 秒快速重试上限；用完后只按 QUOTA_POLL_MS 常规轮询，页面重新可见时重置 */
+  const QUOTA_FAST_RETRIES = 6;
   /** 用量面板的时间区间（自然日对齐、含今天）；再加上“本会话”共五个视图 */
   const PERIODS = ["today", "d3", "d7", "d30"];
   const SCAN_MS = 1000;
@@ -3349,6 +3351,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   // ============================================================
 
   let ticks = 0;
+  /** 额度为空期间已发起的请求次数（含常规轮询），达到 QUOTA_FAST_RETRIES 后停止 10 秒快速重试 */
+  let quotaRetries = 0;
   function tick() {
     if (state.destroyed || document.visibilityState !== "visible") return;
     ticks += 1;
@@ -3366,8 +3370,14 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       // 区间用量只在面板打开时刷新，避免没人看时反复扫会话库
       if (state.open) loadPeriods().then(renderAll);
     }
-    // 宿主刚启动时额度接口可能还没就绪：拿到第一份数据之前每 10 秒重试一次
-    if (sec % (QUOTA_POLL_MS / 1000) === 0 || (state.quota.length === 0 && sec % 10 === 0)) loadQuota().then(renderAll);
+    // 宿主刚启动时额度接口可能还没就绪：拿到第一份数据之前每 10 秒重试，最多 QUOTA_FAST_RETRIES 次，之后退回 60 秒常规轮询
+    // （每次都要遍历宿主 React 树并请求一次云端额度，取不到时不能无限快速重试）
+    const quotaDue = sec % (QUOTA_POLL_MS / 1000) === 0;
+    const quotaFast = state.quota.length === 0 && sec % 10 === 0 && quotaRetries < QUOTA_FAST_RETRIES;
+    if (quotaDue || quotaFast) {
+      if (state.quota.length === 0) quotaRetries += 1;
+      loadQuota().then(renderAll);
+    }
     // 客户端侧卡：展开或正在运行时定期取进度与子智能体（其余时候不读会话库）
     if (state.client && sec % (RAIL_POLL_MS / 1000) === 0) {
       const rp = railPane();
@@ -3384,7 +3394,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   function onVisible() {
-    if (document.visibilityState === "visible") { loadQuota().then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
+    // 重新可见：额度仍为空时重新给一轮快速重试
+    if (document.visibilityState === "visible") { quotaRetries = 0; loadQuota().then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
     else if (state.client) void publishObservation({ calls: null }); // 隐藏窗口即停止为“当前可见父会话”背书。
   }
 

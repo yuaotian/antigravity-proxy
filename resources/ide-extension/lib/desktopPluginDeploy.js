@@ -20,6 +20,28 @@ const stageDir = (home = os.homedir()) => path.join(home, ".gemini", "antigravit
 const destDir = (home) => path.join(pluginsDir(home), PLUGIN_NAME);
 const digest = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const conflict = (file) => Object.assign(new Error(file), { code: "CONFLICT" });
+/** 冲突修复备份保留份数（JS 与 doctor 两种命名各自计数） */
+const KEEP_BACKUPS = 3;
+/** 暂存目录里其它 key 的最短保留时间：另一个窗口 / 版本可能正在用它做 validate + install */
+const STAGE_IDLE_MS = 3600000;
+
+/**
+ * 清理本工具自己生成的子目录：只处理名称匹配 re 的条目（其它一律不碰），按名称排序后保留最后 keep 份，
+ * skip 指定的名称与 minAgeMs 内改动过的条目不删；任何失败都静默跳过，下次再清。
+ * @param {string} root @param {RegExp} re @param {{keep?:number, skip?:string, minAgeMs?:number}} [o]
+ */
+function pruneDirs(root, re, o = {}) {
+  let names;
+  try { names = fs.readdirSync(root).filter((n) => re.test(n) && n !== o.skip).sort(); } catch { return; }
+  const now = Date.now();
+  for (const n of names.slice(0, Math.max(0, names.length - (o.keep || 0)))) {
+    const p = path.join(root, n);
+    try {
+      if (o.minAgeMs && now - fs.statSync(p).mtimeMs < o.minAgeMs) continue;
+      fs.rmSync(p, { recursive: true, force: true });
+    } catch { /* 被占用：下次再清 */ }
+  }
+}
 /** 点分版本号比较：a 是否严格早于 b（只比数字段，缺段按 0）。 */
 const isOlder = (a, b) => {
   const seg = (v) => String(v).split(/[.+-]/).map((x) => (/^\d+$/.test(x) ? Number(x) : 0));
@@ -254,6 +276,9 @@ async function installDesktopPlugin(opts) {
       const key = crypto.createHash("sha256").update(JSON.stringify([...src.files].sort())).digest("hex");
       const stage = path.join(stageDir(home), key);
       fillMissing(stage, src, []);
+      // 刷新当前 key 的时间戳（标记「正在使用」），再清掉闲置超过 1 小时的旧 key（每个版本一份，只增不删）
+      try { const at = new Date(); fs.utimesSync(stage, at, at); } catch { /* 忽略 */ }
+      pruneDirs(stageDir(home), /^[0-9a-f]{64}$/, { skip: key, minAgeMs: STAGE_IDLE_MS });
       // CLI 会复制整棵目录：不可把不属于当前 VSIX 的陈旧/额外文件带入目标。
       if (inventory(stage).files.size !== src.files.size) throw conflict(stage);
       const v = await run(agy, ["plugin", "validate", stage, "--strict"]);
@@ -329,6 +354,9 @@ async function repairDesktopPlugin(opts) {
     step = "备份";
     fs.mkdirSync(backupDir, { recursive: true });
     if (st) fs.cpSync(dest, path.join(backupDir, PLUGIN_NAME), { recursive: true, errorOnExist: true, force: false });
+    // 备份完成后只保留最近几份（本次的备份已在其中）；doctor 的 doctor-<时间> 备份单独计数
+    pruneDirs(backupRoot(home), /^\d{14}-[0-9a-f]{4}$/, { keep: KEEP_BACKUPS });
+    pruneDirs(backupRoot(home), /^doctor-\d{8}-\d{6}$/, { keep: KEEP_BACKUPS });
     step = "准备目录";
     if (st && !st.isDirectory()) fs.rmSync(dest, { force: true });
     fs.mkdirSync(dest, { recursive: true });

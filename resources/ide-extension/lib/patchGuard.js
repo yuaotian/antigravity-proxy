@@ -29,7 +29,6 @@ const DEFAULT_T = I18n.createT("zh-cn");
  * @property {boolean} configExists
  * @property {boolean} payloadAvailable     插件是否携带可用于恢复的 DLL
  * @property {boolean} needsRestart         文件就绪但当前进程未加载（新部署/刚恢复）
- * @property {string} [dllSha256]
  */
 
 class PatchGuard {
@@ -96,8 +95,8 @@ class PatchGuard {
       dllLoaded,
       configExists: !!statOrNull(this.info.configPath),
       payloadAvailable: !!statOrNull(this.payloadDll),
+      // 不再计算 DLL 哈希：check() 随每次状态刷新调用，而哈希结果没有任何读取方
       needsRestart: dllExists && dllLoaded === false,
-      dllSha256: dllExists ? sha256OrUndefined(this.info.dllPath) : undefined,
     };
   }
 
