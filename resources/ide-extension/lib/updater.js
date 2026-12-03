@@ -27,7 +27,10 @@ const CONFIG_SECTION = "antigravityProxy";
 /** 默认镜像：gh-proxy.com 实测可转发 api.github.com（2026-11-08 返回 v2.6 JSON）；wget.la 见 install-online.ps1:73 */
 const DEFAULT_MIRRORS = Object.freeze(["https://gh-proxy.com/", "https://wget.la/"]);
 const NOTIFIED_KEY = "antigravityProxy.update.notifiedTag";
-const LAST_CHECK_KEY = "antigravityProxy.update.lastCheckAt";
+/** 已装好（等待重载）的版本：多个 IDE 窗口共用 globalState，一个窗口装好后其它窗口不再重复下载安装 */
+const INSTALLED_KEY = "antigravityProxy.update.installedTag";
+/** 默认每小时检查一次（设置最小值也是 1 小时）；GitHub 匿名接口限额 60 次/小时，按小时检查远低于限额 */
+const DEFAULT_INTERVAL_HOURS = 1;
 const CHECK_TIMEOUT_MS = 10000;
 const DOWNLOAD_TIMEOUT_MS = 60000;
 const CLI_TIMEOUT_MS = 180000;
@@ -86,6 +89,8 @@ class ExtensionUpdater {
     /** @type {NodeJS.Timeout | undefined} */
     this.intervalTimer = undefined;
     this.busy = false;
+    /** 本窗口是否已提示过重载（已装好新版、等待重载时，每小时的复检不重复弹窗） */
+    this.reloadPrompted = false;
   }
 
   /**
@@ -115,8 +120,9 @@ class ExtensionUpdater {
     const mirrors = cfg.get("update.mirrors");
     return {
       enabled: cfg.get("update.enabled", true) !== false,
-      mode: String(cfg.get("update.mode", "notify")) === "auto" ? "auto" : "notify",
-      intervalHours: Math.max(1, Number(cfg.get("update.intervalHours", 6)) || 6),
+      // 默认自动更新：下载并校验 SHA256 后安装，再提示重载窗口；设置里可改回 notify（只提示）
+      mode: String(cfg.get("update.mode", "auto")) === "notify" ? "notify" : "auto",
+      intervalHours: Math.max(1, Number(cfg.get("update.intervalHours", DEFAULT_INTERVAL_HOURS)) || DEFAULT_INTERVAL_HOURS),
       delaySeconds: Math.max(0, Number(cfg.get("update.delaySeconds", 20)) || 0),
       mirrors: Array.isArray(mirrors) && mirrors.length > 0 ? mirrors.map(String) : [...DEFAULT_MIRRORS],
     };
@@ -134,12 +140,8 @@ class ExtensionUpdater {
       this.setState({ status: s.enabled ? "idle" : "disabled" });
       return;
     }
-    const last = Number(this.context.globalState.get(LAST_CHECK_KEY, 0)) || 0;
-    const due = Date.now() - last >= s.intervalHours * 3600 * 1000;
-    this.startTimer = setTimeout(() => {
-      if (due) void this.check({ manual: false });
-      else this.log("debug", this.t("upd.skipRecent"));
-    }, s.delaySeconds * 1000);
+    // 每次启动都检查一次（原先距上次检查不足间隔就跳过，导致频繁重启的用户迟迟拿不到新版），之后按间隔定时检查
+    this.startTimer = setTimeout(() => void this.check({ manual: false }), s.delaySeconds * 1000);
     this.intervalTimer = setInterval(() => void this.check({ manual: false }), s.intervalHours * 3600 * 1000);
     if (typeof this.startTimer.unref === "function") this.startTimer.unref();
     if (typeof this.intervalTimer.unref === "function") this.intervalTimer.unref();
@@ -202,7 +204,6 @@ class ExtensionUpdater {
             continue;
           }
           source = candidate.kind === "proxy" ? "proxy" : candidate.kind === "mirror" ? candidate.label : "direct";
-          this.context.globalState.update(LAST_CHECK_KEY, Date.now());
           this.log("info", this.t("upd.sourceOk", { source }));
           // 关键：先释放"检查中"标记，否则 auto 模式下 applyRelease → downloadAndInstall 会被 busy 挡住
           this.busy = false;
@@ -255,6 +256,13 @@ class ExtensionUpdater {
       this.setState({ status: "error", error: this.t("upd.noAsset", { arch: process.arch }) });
       void this.vscode.window.showWarningMessage(this.t("upd.noAsset", { arch: process.arch }), this.t("upd.openRelease"))
         .then((pick) => pick && this.vscode.env.openExternal(this.vscode.Uri.parse(release.htmlUrl)));
+      return;
+    }
+
+    // 同一新版本已由本窗口或其它窗口装好、只差重载：不重复下载安装，本窗口只提示一次重载（手动检查时总是提示）
+    if (String(this.context.globalState.get(INSTALLED_KEY, "")) === release.tag) {
+      this.setState({ status: "installed", installedTag: release.tag });
+      if (manual || !this.reloadPrompted) void this.promptReload();
       return;
     }
 
@@ -336,6 +344,8 @@ class ExtensionUpdater {
               const ok = await this.install(targetPath);
               if (!ok) throw new Error(this.t("upd.installFailed"));
               this.setState({ status: "installed", installedTag: this.state.latestTag, error: "" });
+              // 记下已装好的版本，其它窗口的检查据此只提示重载
+              await this.context.globalState.update(INSTALLED_KEY, this.state.latestTag);
               this.log("info", this.t("upd.installedLog", { tag: this.state.latestTag }));
               return;
             } catch (e) {
@@ -459,6 +469,7 @@ class ExtensionUpdater {
 
   /** 安装完成后提示重载（运行中的扩展宿主不会自动换版本） */
   async promptReload() {
+    this.reloadPrompted = true;
     const pick = await this.vscode.window.showInformationMessage(
       this.t("upd.installed", { tag: this.state.installedTag || this.state.latestTag }),
       this.t("upd.reloadNow"),

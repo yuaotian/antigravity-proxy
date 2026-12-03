@@ -304,7 +304,7 @@
         },
         "antigravityProxy.update.mode": {
           "type": "string",
-          "default": "notify",
+          "default": "auto",
           "enum": [
             "notify",
             "auto"
@@ -317,7 +317,7 @@
         },
         "antigravityProxy.update.intervalHours": {
           "type": "number",
-          "default": 6,
+          "default": 1,
           "minimum": 1,
           "description": "%config.updateInterval%"
         },

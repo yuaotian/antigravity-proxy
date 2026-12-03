@@ -36,6 +36,8 @@ const { scanLocalProxies } = require("./lib/proxyScan");
 // 联网自检与修复：摘要页发现代理链路异常时弹修复浮窗（诊断 / 生成方案 / 写回 config.json / 重启 IDE）
 const { createNetDoctor } = require("./lib/netDoctor");
 const { restartIde } = require("./lib/restart");
+// IDE 自身 version.dll 与插件内置版本比对（旧 DLL 不认识新功能脚本时提示更新并重启）
+const { createIdeDllCheck } = require("./lib/ideDllUpdate");
 const { findMissingTargets, withTargetsAdded } = require("./lib/configHealth");
 const { runAcpSetup, maybeHintAcp, ACP_DEPLOYED_KEY } = require("./lib/acpWizard");
 const { findClientDirs, checkClientPatch, deployClientPatch, compareClientDll, updateClientDll } = require("./lib/clientPatch");
@@ -201,6 +203,26 @@ function activate(context) {
   };
 
   const restart = () => restartIde(vscode, info.exePath, tr);
+
+  // IDE 自身 DLL：补丁守护只恢复缺失文件，插件升级后 IDE 目录里可能仍是旧 DLL（不认识新版本的页面脚本）。
+  // 比对与客户端同一套 compare/update（旧文件改名保留、失败回滚）；点「更新并重启 IDE」后直接重启生效
+  const ideDll = createIdeDllCheck({
+    installDir: info.installDir,
+    exeName: path.basename(info.exePath || "Antigravity IDE.exe"),
+    payloadDll: guard.payloadDll,
+    compare: compareClientDll,
+    update: updateClientDll,
+    state: context.globalState,
+    ui: vscode.window,
+    t: tr,
+    log,
+    onUpdated: async () => {
+      sessionPendingRestart = true;
+      await refresh();
+      ConfigPanel.refreshIfOpen();
+    },
+    restart,
+  });
 
   /** 修复补丁并引导重启；silent=true 时仅在有实际动作时提示 */
   const repair = async (silent = false) => {
@@ -1203,11 +1225,15 @@ function activate(context) {
   // 检测只做 stat，开销很小；设置开关与“不再提示”在 runClientPatchCheck 内部每次读取，无需随设置重建定时器。
   // 旧补丁的非模态通知可能一直未回答，监控检测不应排队等待该选择。
   const checkDesktop = (first = false) => {
+    // IDE 自身 DLL 也在同一节奏里比对（启动 6 秒后一次、之后每 10 分钟）；提示不 await，避免没人点的通知堵住复检
+    void ideDll.check();
     void runClientPatchCheck(); // 独立的代理补丁维护流程不属于监控插件互检。
     if (vscode.workspace.getConfiguration(CONFIG_SECTION).get("client.detectOnStartup", true)) {
       const refreshed = desktopHub.refresh();
-      // 只在 IDE 启动后的首次自检里再核对一次安装包版本：桌面插件版本落后时给出「升级」提示（点了才执行，客户端在运行会先确认再关闭）；之后每 10 分钟的复检只刷新状态，不再弹窗
+      // IDE 启动后的首次自检核对安装包版本：桌面插件版本落后时，客户端没在运行就直接静默升级，在运行才给出「升级」提示（点了才执行，会先确认再关闭）
       if (first === true) void refreshed.then(() => desktopHub.check(false, true)).catch((e) => log("warn", `桌面插件升级检测失败：${/** @type {Error} */ (e).message || String(e)}`));
+      // 之后每 10 分钟：版本落后且客户端没在运行时静默升级（运行中不打扰，不弹窗；下次 IDE 启动的首次自检仍会提示）
+      else void refreshed.then(() => desktopHub.autoUpgrade()).catch((e) => log("warn", `桌面插件自动升级失败：${/** @type {Error} */ (e).message || String(e)}`));
     }
   };
   const clientPatchStartup = setTimeout(() => checkDesktop(true), 6000);
@@ -1215,7 +1241,8 @@ function activate(context) {
   if (typeof clientPatchTimer.unref === "function") clientPatchTimer.unref();
   context.subscriptions.push({ dispose: () => { clearTimeout(clientPatchStartup); clearInterval(clientPatchTimer); } });
 
-  // 插件自更新：内部按设置延迟与间隔调度（默认 20s 后首次检查，之后每 6h）
+  // 插件自更新：每次启动 20s 后检查一次，之后默认每 1 小时；默认自动下载校验安装后提示重载（设置可改回只提示）
+  // 重载后新插件若带了不同的 DLL，ideDll 会再提示「更新并重启 IDE」
   updater.start();
 }
 

@@ -69,9 +69,9 @@ media/i18n.js                        三语词条（475 条）
 | 设置 | 默认 | 说明 |
 |:--|:--|:--|
 | `antigravityProxy.update.enabled` | `true` | 参与自动检查 |
-| `antigravityProxy.update.mode` | `notify` | 先提示；`auto` 才静默下载安装 |
-| `antigravityProxy.update.delaySeconds` | `20` | 启动后延迟 |
-| `antigravityProxy.update.intervalHours` | `6` | 检查间隔 |
+| `antigravityProxy.update.mode` | `auto` | 自动下载、校验、安装后提示重载；`notify` 只提示 |
+| `antigravityProxy.update.delaySeconds` | `20` | 启动后延迟（每次启动都检查） |
+| `antigravityProxy.update.intervalHours` | `1` | 检查间隔（最小 1；每次启动也会检查） |
 | `antigravityProxy.update.mirrors` | `["https://gh-proxy.com/", "https://wget.la/"]` | 必须是可转发 api.github.com 的 https 镜像 |
 
 - 同一新版本只提示一次（`globalState` 记录）；开发版 `0.0.0` 不检查。
@@ -134,9 +134,9 @@ media/i18n.js                        三语词条（475 条）
 | `antigravityProxy.egress.refreshIntervalSeconds` | `1800` | 出口 IP 刷新间隔（0=仅手动；最小 60） |
 | `antigravityProxy.gemini.intervalSeconds` | `300` | Gemini 检测间隔（0=关闭；最小 60） |
 | `antigravityProxy.update.enabled` | `true` | 自动检查插件更新 |
-| `antigravityProxy.update.mode` | `notify` | `notify` / `auto` |
+| `antigravityProxy.update.mode` | `auto` | `notify` / `auto` |
 | `antigravityProxy.update.delaySeconds` | `20` | 启动后首查延迟 |
-| `antigravityProxy.update.intervalHours` | `6` | 检查间隔 |
+| `antigravityProxy.update.intervalHours` | `1` | 检查间隔（最小 1；每次启动也会检查） |
 | `antigravityProxy.update.mirrors` | gh-proxy.com / wget.la | 必须可转发 api.github.com |
 
 原有设置（语言、autoRestore、statusBar.enabled、probeIntervalSeconds）保持不变。

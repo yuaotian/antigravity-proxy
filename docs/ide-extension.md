@@ -163,7 +163,9 @@ Antigravity agent 链路的独立门是 `POST https://daily-cloudcode-pa.googlea
 - 检查：`https://api.github.com/repos/yuaotian/antigravity-proxy/releases/latest`，按 `process.arch` 选择 `*-ide-extension-win-x64/x86.vsix`。
 - 校验：下载后必须与同版本的 `SHA256SUMS.txt` 匹配；拿不到清单或哈希不符一律不安装（安全优先）。
 - 安装：优先 `workbench.extensions.installExtension`（本地 VSIX URI）；失败回退 `bin\antigravity-ide.cmd --install-extension <vsix> --force`。安装完成后提示重载窗口（运行中的扩展宿主不会自动切换版本，见 `microsoft/vscode#345106`）。
-- 默认值：`update.enabled=true`、`update.mode=notify`（先提示）、启动延迟 20 秒、每 6 小时检查、同一版本只提示一次；开发版 `0.0.0` 不检查。
+- 默认值（2026-12-03 起）：`update.enabled=true`、`update.mode=auto`（自动下载 → SHA256 校验 → 安装 → 提示重载窗口）、**每次启动都检查**（启动 20 秒后）、之后**每 1 小时**检查；`notify` 模式下同一版本只提示一次；开发版 `0.0.0` 不检查。
+- 多窗口：装好的版本记在 `globalState`（`antigravityProxy.update.installedTag`），其它窗口发现同一版本已装好就不再下载，只提示一次重载。
+- IDE 自身 DLL：补丁守护只恢复缺失文件、不覆盖已有 DLL，所以插件升级后 IDE 目录里可能仍是旧 DLL（旧钩子不认识新页面脚本，例如 2.6.14 的提示词优化图标不出现）。`lib/ideDllUpdate.js` 在启动 6 秒后与每 10 分钟比对 IDE 的 `version.dll` 与插件内置 DLL，不同就提示「更新并重启 IDE / 稍后」（同一份内置 DLL 12 小时内只提示一次，多窗口共用记录）；点了才替换（`client-patch-core.updateClientDll`：按 IDE 主程序校验架构 → 旧 DLL 改名保留为 `version.dll.agp-old-<时间>` → 换入，失败回滚），随后用 `restartIde` 按原启动参数重启 IDE。运行中的 DLL 可以改名替换（2026-12-03 隔离副本实测）。
 - 安全边界：不下载非 https、不执行脚本、不替换安装目录的 `version.dll`、不上传本地数据。
 
 ## 4. 补丁守护：恢复策略与安全约束
@@ -340,7 +342,7 @@ IDE 没有“重启应用”命令（只有 `workbench.action.quit` / `reloadWin
 - 首次引导每个 profile 只执行一次；之后可用命令「扫描本机代理」重新扫描。
 - 通过 doctor / 在线安装部署时由脚本直接安装插件，不经过 DLL 侧提示；只装了 DLL 时的在线安装需要能访问 GitHub（经代理）或镜像。
 - 系统开启「专注助手 / 勿扰」时通知卡片不弹出，只进通知中心；90 秒内未点击即按“忽略”处理，本 DLL 版本不再提示（可手动「从 VSIX 安装」或运行 `-ExtensionOnly`）。
-- 自更新安装后必须重载窗口（或重启 IDE）才会切换到新版本；`update.mode=auto` 也不会自动刷新窗口。
+- 自更新安装后必须重载窗口（或重启 IDE）才会切换到新版本；`update.mode=auto` 也不会自动刷新窗口。重载后如果新插件带的 DLL 与 IDE 在用的不同，会再提示「更新并重启 IDE」（DLL 只在进程启动时加载，重载不够）。
 - 自更新依赖 `SHA256SUMS.txt`：拿不到清单或镜像被墙时只会提示并给 Release 链接，不会"跳过校验直接装"。
 - Gemini 三层判定是客户端近似：Antigravity 还存在账号资格/地区策略维度，服务端最终结果以 `ls-main.log` 为准；因此 UI 保留「无法判定」状态，不使用伪成功率。
 - ipinfo 免费额度有限：出口 IP 默认 30 分钟缓存、1800 秒刷新；频繁手动刷新可能触发限流。

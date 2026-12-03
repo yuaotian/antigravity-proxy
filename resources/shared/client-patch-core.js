@@ -210,17 +210,19 @@ function pruneOldDlls(clientDir) {
  * 顺序：校验新文件 → 旧 DLL 改名保留 → 新文件 rename 换入；换入失败时把旧 DLL 改回。
  * Windows 上运行中的 DLL 通常可以改名、不能覆盖（待在隔离副本实测）；新 DLL 要等客户端下次启动才会加载，本函数不结束任何进程。
  * 失败原因 reason：noDllSource / archMismatch / io。
+ * IDE 自身目录也走同一流程（exeName 传 IDE 主程序文件名），旧 IDE 的 DLL 不认识新功能脚本时由此更新。
  * @param {string} clientDir
  * @param {string} payloadDll
  * @param {(key: string, params?: Record<string, any>) => string} [t]
+ * @param {string} [exeName] 用于架构校验的主程序文件名，默认桌面客户端 Antigravity.exe
  * @returns {{ ok: true, changed: boolean, backupPath?: string } | { ok: false, reason: string, error?: string }}
  */
-function updateClientDll(clientDir, payloadDll, t) {
+function updateClientDll(clientDir, payloadDll, t, exeName = CLIENT_EXE_NAME) {
   const cmp = compareClientDll(clientDir, payloadDll);
   if (cmp.status === "noPayload") return { ok: false, reason: "noDllSource" };
   if (cmp.status === "same") return { ok: true, changed: false };
   // 架构必须一致：x86 的 version.dll 被 x64 主程序加载会直接启动失败；读不到架构时同样保守拒绝
-  const exeMachine = readPeMachine(path.join(clientDir, CLIENT_EXE_NAME));
+  const exeMachine = readPeMachine(path.join(clientDir, exeName));
   const dllMachine = readPeMachine(payloadDll);
   if (exeMachine === null || dllMachine === null || exeMachine !== dllMachine) {
     return { ok: false, reason: "archMismatch", error: `exe=${hex(exeMachine)}, dll=${hex(dllMachine)}` };

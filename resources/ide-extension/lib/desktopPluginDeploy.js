@@ -362,4 +362,5 @@ async function repairDesktopPlugin(opts) {
   }
 }
 
-module.exports = { PLUGIN_NAME, pluginsDir, stageDir, findAgy, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin };
+// isOlder 供桌面入口的定时复检做廉价的版本比较（只读两份 plugin.json，不做全量哈希）
+module.exports = { PLUGIN_NAME, pluginsDir, stageDir, findAgy, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin, isOlder };

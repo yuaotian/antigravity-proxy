@@ -83,6 +83,14 @@
     "client.dllUpToDate": ["客户端 DLL 已是插件内置版本，无需更新。", "The client DLL already matches the bundled version; nothing to update.", "DLL клиента уже совпадает со встроенной версией; обновление не требуется."],
     "client.dllDiffers": ["桌面客户端的 version.dll 与插件内置版本不同。更新会把旧文件改名保留，重启桌面客户端后生效。", "The desktop client's version.dll differs from the bundled one. Updating keeps the old file under a new name; restart the desktop client to load the new one.", "version.dll настольного клиента отличается от встроенного. При обновлении старый файл сохраняется под другим именем; перезапустите клиент, чтобы загрузить новый."],
     "client.updateDll": ["更新 DLL", "Update DLL", "Обновить DLL"],
+    // 客户端未运行时桌面监控插件已静默升级（旧目录已完整备份）
+    "client.hubAutoUpgraded": ["桌面监控插件已自动升级：{from} → {to}（客户端未运行，旧文件已备份），下次打开桌面客户端生效。", "The desktop monitor plugin was upgraded automatically: {from} → {to} (the client was not running; old files were backed up). It takes effect the next time you open the desktop client.", "Плагин мониторинга обновлён автоматически: {from} → {to} (клиент не был запущен; старые файлы сохранены). Изменения вступят в силу при следующем запуске клиента."],
+    // IDE 自身 DLL 与插件内置版本不同（旧 DLL 不认识新功能脚本，例如提示词优化图标不出现）
+    "ide.dllDiffers": ["IDE 正在使用的代理补丁（version.dll）与插件内置版本不同，插件的新功能（如提示词语义优化图标）可能不会出现。更新会把旧文件改名保留，并重启 IDE 生效。", "The proxy patch (version.dll) used by the IDE differs from the one bundled with the extension, so new features (such as the prompt optimizer icon) may not appear. Updating keeps the old file under a new name and restarts the IDE.", "Патч прокси (version.dll), используемый IDE, отличается от встроенного в расширение, поэтому новые функции (например, значок оптимизации запросов) могут не появиться. При обновлении старый файл сохраняется под другим именем, а IDE перезапускается."],
+    "ide.updateDllRestart": ["更新并重启 IDE", "Update and restart IDE", "Обновить и перезапустить IDE"],
+    "ide.dllUpToDate": ["IDE 的 version.dll 已是插件内置版本。", "The IDE's version.dll already matches the bundled version.", "version.dll в IDE уже совпадает со встроенной версией."],
+    "ide.dllUpdateFailed": ["更新 IDE 的 version.dll 失败：{error}", "Failed to update the IDE's version.dll: {error}", "Не удалось обновить version.dll в IDE: {error}"],
+    "ide.dllArchMismatch": ["插件内置 DLL 与 IDE 架构不一致，已取消更新：{error}", "The bundled DLL does not match the IDE architecture; the update was cancelled: {error}", "Встроенная DLL не соответствует архитектуре IDE; обновление отменено: {error}"],
     "client.cfgConfirmRestart": ["将正常退出并重开桌面客户端：{dir}。请先保存进行中的工作，IDE 保持运行。", "The desktop client at {dir} will be closed normally and reopened. Save your work first; the IDE stays open.", "Настольный клиент из {dir} будет закрыт штатно и открыт снова. Сначала сохраните работу; IDE останется открытой."],
     "client.cfgConfirmOpen": ["是否打开桌面客户端：{dir}？新 DLL 与配置会在启动时加载。", "Open the desktop client at {dir}? The new DLL and config are loaded at startup.", "Открыть настольный клиент из {dir}? Новая DLL и конфигурация загрузятся при запуске."],
     "ui.targetTabs": ["配置目标", "Config target", "Цель настройки"],
@@ -1179,7 +1187,6 @@
 
     // ---------------- 插件自更新 ----------------
     "upd.checkingLog": ["开始检查插件更新（本地代理 → 镜像 → 直连）", "Checking for extension updates (proxy → mirror → direct)", "Проверка обновлений (прокси → зеркало → напрямую)"],
-    "upd.skipRecent": ["距离上次检查不足设定间隔，本次跳过", "Last check is recent; skipping", "Последняя проверка недавно; пропуск"],
     "upd.devSkip": ["开发版（0.0.0）不参与自动更新", "Dev build (0.0.0) skips auto-update", "Dev-сборка (0.0.0) не обновляется"],
     "upd.httpStatus": ["{source} 返回 HTTP {status}", "{source} returned HTTP {status}", "{source} вернул HTTP {status}"],
     "upd.badJson": ["{source} 返回的 Release 数据无法解析", "{source} returned unparsable release data", "{source} вернул неразборчивые данные"],
