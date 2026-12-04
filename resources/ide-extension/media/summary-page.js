@@ -33,7 +33,7 @@
   // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
-  const VERSION = "21"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  const VERSION = "22"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -2919,13 +2919,22 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const hostItem = document.querySelector('a[href="/customizations"]');
     if (!hostItem || !hostItem.parentElement) return;
     if (!navEl) navEl = buildNav(hostItem);
-    const sameParent = navEl.parentElement === hostItem.parentElement;
-    // compareDocumentPosition 返回值的第 3 位（4）表示 navEl 在 hostItem 之后
-    const after = sameParent && (hostItem.compareDocumentPosition(navEl) & 4) !== 0;
+    // 宿主 2.38.0 起「自定义」项被包进横向 flex 行（plugin-row）：菜单直接插在项之后会落进这一行，被压成窄条（#199）。
+    // 沿父节点向上数出连续的横向 flex 行，把锚点放到最外层那一行；旧版宿主没有这层包裹，锚点仍是项本身
+    const rowFlags = [];
+    for (let p = hostItem.parentElement; p && rowFlags.length < 3; p = p.parentElement) {
+      const cs = getComputedStyle(p);
+      rowFlags.push((cs.display === "flex" || cs.display === "inline-flex") && String(cs.flexDirection).indexOf("row") === 0);
+    }
+    let anchor = hostItem;
+    for (let i = Core.navAnchorLevels(rowFlags); i > 0 && anchor.parentElement; i--) anchor = anchor.parentElement;
+    const sameParent = navEl.parentElement === anchor.parentElement;
+    // compareDocumentPosition 返回值的第 3 位（4）表示 navEl 在 anchor 之后
+    const after = sameParent && (anchor.compareDocumentPosition(navEl) & 4) !== 0;
     const d = Core.navPlacementDecision({ sameParent, after, now: Date.now(), moves: navMoves, pausedUntil: navPausedUntil });
     navMoves = d.moves;
     navPausedUntil = d.pausedUntil;
-    if (d.move) hostItem.after(navEl);
+    if (d.move) anchor.after(navEl);
     updateNav();
   }
 
