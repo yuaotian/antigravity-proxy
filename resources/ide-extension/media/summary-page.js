@@ -33,7 +33,8 @@
   // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
-  const VERSION = "22"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 23：桌面标题栏摘要靠右紧贴 ⋮ 排列；上下文占用改用渐变进度圆环；左侧栏 Agy-Proxy 新增「界面设置」入口。
+  const VERSION = "23"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -419,8 +420,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-ord{flex:0 0 auto;width:16px;font-size:11px;color:var(--agp-fg3);text-align:right;font-variant-numeric:tabular-nums}
 .agp-fl-act{display:flex;justify-content:flex-end;gap:6px}
 .agp-slot.agp-at-bar{margin:0 2px 0 0}
+.agp-slot.agp-at-bar.agp-k-title,.agp-slot.agp-at-bar.agp-k-usage{margin:0 6px 0 auto}
 .agp-slot.agp-at-bar+.agp-slot.agp-at-bar{margin-left:0}
-.agp-slot.agp-at-bar.agp-k-usage{margin-right:6px}
+.agp-slot.agp-at-bar.agp-k-usage{margin-right:4px}
 .agp-pop.agp-docked{border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
 .agp-pop.agp-light.agp-docked{box-shadow:0 4px 16px rgba(60,64,67,.12)}
 .agp-slot .agp-rail-btn{appearance:none;position:relative;flex:0 0 auto;display:inline-grid;place-items:center;width:24px;height:24px;margin-left:2px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--agp-fg2);cursor:pointer;vertical-align:middle}
@@ -929,7 +931,48 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   /** 单个分段的完整形态与简写形态（简写为 null 表示无法再缩短） */
+  let ctxRingSeq = 0;
+  function ctxRing(frac) {
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const ns = "http://www.w3.org/2000/svg";
+    const r = 6;
+    const c = 2 * Math.PI * r;
+    const gid = "agp-ctx-g-" + (++ctxRingSeq);
+    const [c0, c1] = f >= 0.8 ? ["#fb923c", "#ef4444"] : f >= 0.6 ? ["#fbbf24", "#f97316"] : ["#34d399", "#38bdf8"];
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "agp-ring agp-ctx-ring");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.width = "14px"; svg.style.height = "14px"; svg.style.flexShrink = "0"; svg.style.marginRight = "1px";
+    const defs = document.createElementNS(ns, "defs");
+    const lg = document.createElementNS(ns, "linearGradient");
+    lg.setAttribute("id", gid);
+    lg.setAttribute("x1", "0%"); lg.setAttribute("y1", "0%");
+    lg.setAttribute("x2", "100%"); lg.setAttribute("y2", "100%");
+    const s0 = document.createElementNS(ns, "stop"); s0.setAttribute("offset", "0%"); s0.setAttribute("stop-color", c0);
+    const s1 = document.createElementNS(ns, "stop"); s1.setAttribute("offset", "100%"); s1.setAttribute("stop-color", c1);
+    lg.appendChild(s0); lg.appendChild(s1); defs.appendChild(lg); svg.appendChild(defs);
+    const bg = document.createElementNS(ns, "circle");
+    bg.setAttribute("class", "agp-bg"); bg.setAttribute("cx", "8"); bg.setAttribute("cy", "8"); bg.setAttribute("r", String(r));
+    bg.style.strokeWidth = "2.2";
+    const fg = document.createElementNS(ns, "circle");
+    fg.setAttribute("class", "agp-fg"); fg.setAttribute("cx", "8"); fg.setAttribute("cy", "8"); fg.setAttribute("r", String(r));
+    fg.setAttribute("stroke-dasharray", (c * f).toFixed(2) + " " + c.toFixed(2));
+    fg.style.stroke = "url(#" + gid + ")";
+    fg.style.strokeWidth = "2.2";
+    svg.appendChild(bg); svg.appendChild(fg);
+    return svg;
+  }
+
   function segParts(kind, id, v, style) {
+    if (kind === "title" && id === "ctx") {
+      const mkRing = () => (typeof v.frac === "number" ? ctxRing(v.frac) : null);
+      if (style === "c") return { full: [mkRing() || icon(Core.FIELDS[kind][id].icon, 13), num(v.val)], short: null };
+      if (style === "d" && typeof v.frac === "number") return { full: [mkRing(), lab(v.lab), meter(v.frac), num(v.val)], short: [mkRing(), lab(v.lab), num(v.val)] };
+      return { full: [mkRing(), lab(v.lab), num(v.val)], short: [mkRing(), num(v.val)] };
+    }
     if (kind === "title" && id === "io") {
       if (style === "c") return { full: [v.pre ? lab(v.pre) : null, icon("up", 12), num(v.in), icon("down", 12), num(v.out)], short: null };
       return { full: [v.pre ? lab(v.pre) : null, lab(L("lab_input")), num(v.in), lab("·"), lab(L("lab_output")), num(v.out)], short: [v.pre ? lab(v.pre) : null, num(v.in), lab("/"), num(v.out)] };
@@ -1337,6 +1380,14 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const editing = Boolean(state.open && state.open.editing);
     const merged = mergedOf(state.open);
     let sub;
+    if (state.open && state.open.fromNav) {
+      const titleText = state.lang === "en" ? "UI Settings" : state.lang === "ru" ? "Настройки интерфейса" : "界面设置";
+      return h("header", { class: "agp-pop-h" },
+        h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon("tune", 16)),
+        h("div", { class: "agp-pop-t" }, h("b", { text: titleText }), h("span", { class: "agp-pop-sub", text: "Agy-Proxy" })),
+        langButton(),
+        h("button", { type: "button", class: "agp-ib", "data-act": "close", "data-fkey": "close", "aria-label": L("close") }, icon("close", 16)));
+    }
     if (isTop) {
       const cached = pane.id ? state.sessions.get(pane.id) : null;
       const s = cached ? cached.data : null;
@@ -1787,7 +1838,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       // 步骤内 MCP 调用详情：需要读取会话正文列，默认关闭
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("mcpDetailOpt") }), seg("mcpDetail", [["1", L("optOn")], ["0", L("optOff")]], c.clientMcpDetail ? "1" : "0")) : null,
       // 合并面板里同时有两组字段：先选要编辑哪一组
-      mergedOf(state.open) ? h("div", { class: "agp-opt" }, h("span", { text: L("editFields") }), seg("editKind", [["title", L("overview")], ["usage", L("usage")]], kind)) : null);
+      (mergedOf(state.open) || (state.open && state.open.fromNav)) ? h("div", { class: "agp-opt" }, h("span", { text: L("editFields") }), seg("editKind", [["title", L("overview")], ["usage", L("usage")]], kind)) : null);
     let ord = 0;
     const items = list.map((x, i) => {
       const f = Core.FIELDS[kind][x.id];
@@ -1876,7 +1927,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (o && isDockKind(o.kind) && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
     if (o) {
-      renderPane(o.pane);
+      if (!o.fromNav) renderPane(o.pane); else updateNav();
       const chip = chipOf(o);
       if (refocus && chip) chip.focus({ preventScroll: true });
     }
@@ -1899,7 +1950,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   function renderPop() {
     const o = state.open;
     if (!o) return;
-    if (!o.pane.bar.isConnected || (o.kind === "title" && sessionUnavailable(o.pane)) || !state.config.enabled) { closePop(false, false); return; }
+    if (!o.fromNav && (!o.pane.bar.isConnected || (o.kind === "title" && sessionUnavailable(o.pane)) || !state.config.enabled)) { closePop(false, false); return; }
     const key = popKey(o);
     if (!popEl || o.key !== key) {
       const active = /** @type {HTMLElement | null} */ (document.activeElement);
@@ -1908,7 +1959,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
       const parts = o.editing ? editorBody(editKindOf(o)) : mergedOf(o) ? mergedBody(o.pane) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
-      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDockKind(o.kind) ? " agp-docked" : ""}`;
+      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${(!o.fromNav && isDockKind(o.kind)) ? " agp-docked" : ""}`;
       el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
       // 编辑页没有底栏时 foot 为 null，replaceChildren 会把 null 当成文字插入，这里过滤掉
       el.replaceChildren(...[popHead(o.kind, o.pane), h("div", { class: "agp-pop-scroll" }, parts.body), parts.foot].filter(Boolean));
@@ -1944,6 +1995,19 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const o = state.open;
     if (!o || !popEl) return;
     const pane = o.pane;
+    if (o.fromNav) {
+      const nr = navEl ? navEl.getBoundingClientRect() : { right: 256, top: 80 };
+      const w = Math.min(430, innerWidth - 24);
+      const left = Math.max(8, Math.min(nr.right + 12, innerWidth - w - 8));
+      const top = Math.max(40, Math.min(nr.top - 24, innerHeight - 260));
+      popEl.style.width = w + "px";
+      popEl.style.left = left + "px";
+      popEl.style.top = top + "px";
+      popEl.style.bottom = "";
+      popEl.style.height = "";
+      popEl.style.maxHeight = Math.max(240, Math.min(680, innerHeight - top - 16)) + "px";
+      return;
+    }
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
     // 悬浮卡片与宿主 Overview 卡片同量级（约 320px），不使用普通面板的 400px
     // 编辑页的「位置」分段有四项，340px 会被裁切，编辑时仍用 400px
@@ -2047,7 +2111,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         if (!o.editing && state.client && !state.configLoaded) state.note = bridgeDownText();
         else o.editing = !o.editing;
         break;
-      case "done": o.editing = false; break;
+      case "done": if (o.fromNav) { closePop(false); return; } o.editing = false; break;
       case "reset": c[listKey] = Core.sanitizeFields(editKindOf(o), null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
       case "placeT": case "placeU":
         // 客户端分别切换会话概览 / 额度与用量的显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
@@ -2105,7 +2169,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (!state.open || !popEl || openIsDock()) return;
     const t = e.target;
     const chip = chipOf(state.open);
-    if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)))) return;
+    if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)) || (state.open.fromNav && navEl && navEl.contains(t)))) return;
     closePop(false);
   }
 
@@ -2858,8 +2922,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       extra || null);
     const head = item({ href: `/view/${encodeURIComponent(navViewId(NAV_VIEWS[0].tool))}`, "data-agp-nav": "head", "aria-expanded": String(navExpanded), "aria-label": `Agy-Proxy · ${L("navToggle")}` },
       "shield", "Agy-Proxy", h("span", { class: "agp-nav-chev", "aria-hidden": "true" }, icon("chevDown", 16)));
+    const uiSetLabel = () => (state.lang === "en" ? "UI Settings" : state.lang === "ru" ? "Настройки интерфейса" : "界面设置");
+    const uiSetItem = item({ href: "#agp-ui-settings", "data-agp-nav": "uiSettings", "data-agp-ui-label": "1" }, "tune", uiSetLabel());
     const kids = h("div", { class: "agp-nav-kids", role: "group", "aria-label": "Agy-Proxy", hidden: !navExpanded },
-      NAV_VIEWS.map((v) => item({ href: `/view/${encodeURIComponent(navViewId(v.tool))}`, "data-agp-nav": v.key, "data-agp-label": v.label }, v.icon, L(v.label))));
+      [...NAV_VIEWS.map((v) => item({ href: `/view/${encodeURIComponent(navViewId(v.tool))}`, "data-agp-nav": v.key, "data-agp-label": v.label }, v.icon, L(v.label))), uiSetItem]);
     const root = h("div", { class: "agp-nav", "data-agp": "nav", translate: "no", "data-lang": state.lang }, head, kids);
     root.addEventListener("click", (e) => {
       const a = e.target && e.target.closest ? e.target.closest("a[data-agp-nav]") : null;
@@ -2872,6 +2938,16 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         // 收起时：展开并打开「代理设置」；展开时：只收起（不跳转）
         navExpanded = !navExpanded;
         if (navExpanded) openNavView(NAV_VIEWS[0].tool);
+      } else if (key === "uiSettings") {
+        if (state.open && state.open.fromNav) { closePop(false); }
+        else {
+          const pane = Array.from(state.panes.values()).find((p) => p.bar && p.bar.isConnected) || { bar: document.body, titleSlot: h("span"), usageSlot: h("span"), id: "" };
+          if (popEl) { popEl.remove(); popEl = null; }
+          state.open = { kind: "title", pane, editing: true, editKind: "title", fromNav: true, period: "", key: "" };
+          state.note = state.client && !state.configLoaded ? bridgeDownText() : "";
+          renderAll();
+          if (popEl) popEl.focus({ preventScroll: true });
+        }
       } else {
         const v = NAV_VIEWS.find((x) => x.key === key);
         if (v) openNavView(v.tool);
@@ -2892,7 +2968,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     for (const a of navEl.querySelectorAll("a[data-agp-nav]")) {
       const key = a.getAttribute("data-agp-nav");
       // 子项高亮当前视图；收起时由父项代为高亮
-      const on = key === "head" ? Boolean(active) && !navExpanded : key === active;
+      const on = key === "uiSettings" ? Boolean(state.open && state.open.fromNav) : (key === "head" ? Boolean(active) && !navExpanded : key === active);
       if (on !== a.hasAttribute("aria-current")) { if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
     }
     if (navEl.getAttribute("data-lang") !== state.lang) {
@@ -2901,6 +2977,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         const t = a.querySelector(".truncate");
         if (t) t.textContent = L(a.getAttribute("data-agp-label"));
       }
+      const uiLbl = navEl.querySelector('a[data-agp-ui-label] .truncate');
+      if (uiLbl) uiLbl.textContent = state.lang === "en" ? "UI Settings" : state.lang === "ru" ? "Настройки интерфейса" : "界面设置";
       if (head) head.setAttribute("aria-label", `Agy-Proxy · ${L("navToggle")}`);
     }
   }
