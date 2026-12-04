@@ -721,6 +721,50 @@ test("页面注入脚本：侧栏菜单的服务名与桌面插件一致；隐�
   assert.ok(rules.every((r) => r.includes(`[data-entry-key^="mcp-app/${server}/"]`)));
 });
 
+test("侧栏菜单位置决策：同父且在其后不移动；不在位才回位；窗口内回位超限暂停，到期后恢复（#196）", () => {
+  const d = (o) => Core.navPlacementDecision(o);
+  const t0 = 1000000;
+  // 已在宿主项之后（哪怕中间夹着别的插件节点）：不移动，也不记回位
+  let r = d({ sameParent: true, after: true, now: t0, moves: [], pausedUntil: 0 });
+  assert.equal(r.move, false);
+  assert.equal(r.reason, "ok");
+  assert.deepEqual(r.moves, []);
+  // 被宿主重渲染挤走（不同父）：回位并记录
+  r = d({ sameParent: false, after: false, now: t0, moves: [], pausedUntil: 0 });
+  assert.equal(r.move, true);
+  assert.deepEqual(r.moves, [t0]);
+  // 同父但跑到宿主项之前：同样回位
+  r = d({ sameParent: true, after: false, now: t0, moves: [], pausedUntil: 0 });
+  assert.equal(r.move, true);
+  // 10 秒窗口内已回位 3 次，第 4 次判定为抢位：不移动，并暂停 60 秒
+  const crowded = [t0, t0 + 1000, t0 + 2000];
+  r = d({ sameParent: false, after: false, now: t0 + 3000, moves: crowded, pausedUntil: 0 });
+  assert.equal(r.move, false);
+  assert.equal(r.reason, "contention");
+  assert.equal(r.pausedUntil, t0 + 3000 + 60000);
+  // 暂停期间不再移动
+  r = d({ sameParent: false, after: false, now: t0 + 20000, moves: r.moves, pausedUntil: r.pausedUntil });
+  assert.equal(r.move, false);
+  assert.equal(r.reason, "paused");
+  // 暂停期间若菜单已在位，仍按在位处理
+  r = d({ sameParent: true, after: true, now: t0 + 20000, moves: [], pausedUntil: t0 + 63000 });
+  assert.equal(r.reason, "ok");
+  // 暂停到期后恢复回位
+  r = d({ sameParent: false, after: false, now: t0 + 63001, moves: [], pausedUntil: t0 + 63000 });
+  assert.equal(r.move, true);
+  // 窗口之外的旧回位不计入次数
+  r = d({ sameParent: false, after: false, now: t0 + 20000, moves: crowded, pausedUntil: 0 });
+  assert.equal(r.move, true);
+  assert.deepEqual(r.moves, [t0 + 20000]);
+  // 缺省入参不抛错
+  assert.doesNotThrow(() => d());
+
+  // 页面脚本已改用决策函数，不再要求菜单紧挨宿主项
+  const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  assert.ok(code.includes("Core.navPlacementDecision("));
+  assert.ok(!code.includes("hostItem.nextElementSibling !== navEl"));
+});
+
 test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快照，令牌不留在全局", () => {
   const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   let host = null;

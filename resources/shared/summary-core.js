@@ -754,7 +754,30 @@
       events: recent.map((e) => ({ tool: ["ag_proxy_report_progress", "ag_proxy_get_subagents", "invoke_subagent"].includes(e.tool) ? e.tool : "mcp", ok: typeof e.ok === "boolean" ? e.ok : null, at: e.at })) };
   }
 
+  /** 侧栏菜单回位保护（#196）：10 秒窗口内最多回位 3 次，超过视为与别的插件抢位，暂停 60 秒 */
+  const NAV_MOVE_WINDOW_MS = 10000;
+  const NAV_MOVE_MAX = 3;
+  const NAV_MOVE_PAUSE_MS = 60000;
+
+  /**
+   * 侧栏菜单位置决策（#196）：只要求菜单与宿主「自定义」项同父且排在其后，不要求紧挨。
+   * 别的插件插在中间时不再挪回去，避免两个插件都要求“紧挨宿主项”而互相挤开、反复上下互换；
+   * 万一仍然抢位，用窗口内回位次数做频率保护，超限后暂停一段时间。纯函数，由调用方保存 moves / pausedUntil。
+   * ctx: { sameParent, after, now, moves, pausedUntil }；返回 { move, reason, moves, pausedUntil }。
+   */
+  function navPlacementDecision(ctx) {
+    const c = ctx || {};
+    const now = Number.isFinite(c.now) ? c.now : Date.now();
+    const recent = (Array.isArray(c.moves) ? c.moves : []).filter((t) => Number.isFinite(t) && t <= now && now - t < NAV_MOVE_WINDOW_MS);
+    const pausedUntil = Number.isFinite(c.pausedUntil) ? c.pausedUntil : 0;
+    if (c.sameParent === true && c.after === true) return { move: false, reason: "ok", moves: recent, pausedUntil };
+    if (now < pausedUntil) return { move: false, reason: "paused", moves: recent, pausedUntil };
+    if (recent.length >= NAV_MOVE_MAX) return { move: false, reason: "contention", moves: recent, pausedUntil: now + NAV_MOVE_PAUSE_MS };
+    return { move: true, reason: "move", moves: recent.concat(now), pausedUntil };
+  }
+
   return Object.freeze({
+    navPlacementDecision,
     STYLES,
     UNITS,
     FIELDS,
