@@ -765,6 +765,32 @@ test("侧栏菜单位置决策：同父且在其后不移动；不在位才回�
   assert.ok(!code.includes("hostItem.nextElementSibling !== navEl"));
 });
 
+test("侧栏菜单插入锚点：宿主把「自定义」项包进横向 flex 行时上移到最外层，旧版宿主不上移（#199）", () => {
+  const n = (f) => Core.navAnchorLevels(f);
+  // 旧版宿主：父节点是竖向列表，锚点仍是项本身
+  assert.equal(n([false, false, false]), 0);
+  // 2.38.0：项在横向 plugin-row 里，行的父节点是竖向 sidebar-navigation-items，上移 1 层
+  assert.equal(n([true, false, false]), 1);
+  // 连续的横向行才继续上移
+  assert.equal(n([true, true, false]), 2);
+  // 最多上移 3 层，防止把菜单放到离宿主项太远的位置
+  assert.equal(n([true, true, true, true]), 3);
+  // 遇到非横向行即停，后面再出现横向行也不计入
+  assert.equal(n([false, true, true]), 0);
+  assert.equal(n([true, false, true]), 1);
+  // 缺省、非数组、非布尔值都按不上移处理，不抛错
+  assert.equal(n(), 0);
+  assert.equal(n(null), 0);
+  assert.equal(n([]), 0);
+  assert.equal(n(["true", 1]), 0);
+
+  // 页面脚本已使用该函数，并在锚点之后插入菜单
+  const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  assert.ok(code.includes("Core.navAnchorLevels("));
+  assert.ok(code.includes("anchor.after(navEl)"));
+  assert.ok(!code.includes("hostItem.after(navEl)"));
+});
+
 test("页面注入脚本：同版本重载不再接收旧钩子的 IDE 设置快照，令牌不留在全局", () => {
   const code = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   let host = null;

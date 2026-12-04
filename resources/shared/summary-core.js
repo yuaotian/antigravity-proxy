@@ -776,7 +776,24 @@
     return { move: true, reason: "move", moves: recent.concat(now), pausedUntil };
   }
 
+  /** 侧栏菜单插入锚点的最大上移层数（#199） */
+  const NAV_ANCHOR_MAX_UP = 3;
+
+  /**
+   * 侧栏菜单插入锚点上移层数（#199）：宿主 2.38.0 起把「自定义」项包进了横向 flex 的 plugin-row，
+   * 菜单若直接插在该项之后，会落进这一行，被压成 20px 宽的纯图标窄条。
+   * rowFlags 是从父节点开始向上各级祖先「是否为横向 flex 行」；开头连续为 true 的个数就是要上移的层数，最多 3 层，遇到非横向行即停。
+   * 旧版宿主没有这层包裹，返回 0，行为不变。纯函数。
+   */
+  function navAnchorLevels(rowFlags) {
+    const flags = Array.isArray(rowFlags) ? rowFlags : [];
+    let n = 0;
+    while (n < NAV_ANCHOR_MAX_UP && n < flags.length && flags[n] === true) n++;
+    return n;
+  }
+
   return Object.freeze({
+    navAnchorLevels,
     navPlacementDecision,
     STYLES,
     UNITS,
