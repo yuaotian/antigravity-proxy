@@ -42,6 +42,8 @@ inline const char* HookScript() {
   const SCRIPT_NAMES = ["summary-core.js", "summary-page.js"];
   // 提示词优化页面（可选第三个脚本）：登记里有且文件存在才加载；旧版插件不登记它时照常只注入摘要
   const OPT_NAME = "prompt-optimizer-page.js";
+  // 输入框动画皮肤（可选第四个脚本）：同样按「存在才加载」，旧版插件不登记时摘要不受影响
+  const SKIN_NAME = "input-skins.js";
   const MAX_SCRIPT = 1024 * 1024;
   // 设置页翻译：设置页（路由 /settings-standalone）与聊天页同属本机 hub 页面；翻译只注入设置页，聊天正文里相同的短词不会被改
   const SETTINGS_RE = /^http:\/\/127\.0\.0\.1:\d{2,5}\/settings-standalone(?:[\/?#]|$)/;
@@ -122,6 +124,21 @@ inline const char* HookScript() {
     } catch { return ""; }
   }
 
+  /** 输入框动画皮肤：与优化页面同一信任规则（插件目录内绝对路径 + 固定文件名）；缺失或不合规返回空串 */
+  function readSkinScript(list) {
+    const p = list.find((x) => typeof x === "string" && path.isAbsolute(x) && /antigravity-proxy/i.test(x) && path.basename(x).toLowerCase() === SKIN_NAME);
+    if (!p) return "";
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > MAX_SCRIPT) return "";
+      const hit = scriptCache.get(p);
+      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.text;
+      const text = fs.readFileSync(p, "utf8");
+      scriptCache.set(p, { mtimeMs: st.mtimeMs, size: st.size, text });
+      return text;
+    } catch { return ""; }
+  }
+
   const DESTROY_OPT = "if(window.__agpOptimizer&&typeof window.__agpOptimizer.destroy==='function'){window.__agpOptimizer.destroy();}window.__agpOptimizer=undefined;";
   const DESTROY = DESTROY_OPT + "if(window.__agpSummary&&typeof window.__agpSummary.destroy==='function'){window.__agpSummary.destroy();}window.__agpSummary=undefined;void 0;";
 
@@ -185,7 +202,11 @@ inline const char* HookScript() {
       let optText = "";
       for (const b of bridges) { optText = readOptScript(b.scripts); if (optText) break; }
       const opt = optText ? `window.__AGP_OPT_HOST={"kind":"ide"};window.__AGP_OPT_BRIDGES=${list};try{\n${optText}\n}catch(e){}\n` : DESTROY_OPT;
-      return { code: `${opt}window.__AGP_SUMMARY_BRIDGES=${list};\n${scripts}\n;void 0;`, bridges: bridges.length };
+      // 输入框动画皮肤与摘要互不影响：单独 try 包住，旧版插件没登记时为空串
+      let skinText = "";
+      for (const b of bridges) { skinText = readSkinScript(b.scripts); if (skinText) break; }
+      const skin = skinText ? `try{\n${skinText}\n}catch(e){}\n` : "";
+      return { code: `${opt}${skin}window.__AGP_SUMMARY_BRIDGES=${list};\n${scripts}\n;void 0;`, bridges: bridges.length };
     } catch (e) {
       log(`读取登记失败：${e && e.message}`);
       return { code: "", bridges: 0 };

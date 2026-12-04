@@ -462,7 +462,8 @@ function activate(context) {
     const packagedCore = path.join(context.extensionPath, "media", "summary-core.js");
     const core = fs.existsSync(packagedCore) ? packagedCore : path.join(context.extensionPath, "..", "shared", "summary-core.js");
     // 第三个为提示词优化页面（主进程钩子按“存在才加载”处理，旧版 DLL 只认前两个、忽略它）
-    return [core, path.join(context.extensionPath, "media", "summary-page.js"), path.join(context.extensionPath, "media", "prompt-optimizer-page.js")];
+    // 第四个为输入框动画皮肤，同样由钩子按“存在才加载”处理
+    return [core, path.join(context.extensionPath, "media", "summary-page.js"), path.join(context.extensionPath, "media", "prompt-optimizer-page.js"), path.join(context.extensionPath, "media", "input-skins.js")];
   };
   // 提示词优化服务：两端共用 ~/.gemini/antigravity-proxy/prompt-optimizer.json；
   // “跟随代理配置”取 config.json 的代理；项目路径的最后兜底是当前窗口工作区（先活动编辑器所在文件夹，再其余文件夹）

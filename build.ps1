@@ -1019,8 +1019,8 @@ if ($Lite) {
     foreach ($hf in @("httpClient.js", "tunnel.js", "summaryBridge.js", "optimizerRoutes.js", "hostObservations.js", "usageView.js", "configStore.js", "core.js", "proxyProbe.js", "proxyScan.js", "netDoctor.js", "loadStatus.js", "githubRelease.js", "desktopPluginDeploy.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\lib\$hf") -Destination (Join-Path $dpSharedDir $hf) -Force
     }
-    # prompt-optimizer-page.js：提示词优化页面，客户端主进程钩子存在才加载
-    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js", "prompt-optimizer-page.js", "panel.css", "panel.js")) {
+    # prompt-optimizer-page.js：提示词优化页面，客户端主进程钩子存在才加载；input-skins.js：输入框动画皮肤
+    foreach ($mf in @("i18n.js", "celebration.js", "monitor.css", "monitor-pages.js", "monitor.js", "summary-page.js", "prompt-optimizer-page.js", "input-skins.js", "panel.css", "panel.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\ide-extension\media\$mf") -Destination (Join-Path $dpMediaDir $mf) -Force
     }
     # 代理设置页的图标样式 codicon.css；内联的是 assets/codicon-console.ttf 精简字体，这里的完整字体只在精简字体缺失时作后备
@@ -1056,7 +1056,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "patch-guard.js", "self-update.js", "payload/version.dll", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "media/prompt-optimizer-page.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/optimizerRoutes.js", "shared/prompt-optimizer-core.js", "shared/optimizer-llm.js", "shared/optimizer-project.js", "shared/optimizer-usage.js", "shared/optimizer-history.js", "shared/model-catalog.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/desktop-update-state.js", "shared/githubRelease.js", "shared/desktopPluginDeploy.js", "shared/i18n-dict/zh-cn.json")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "patch-guard.js", "self-update.js", "payload/version.dll", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "media/prompt-optimizer-page.js", "media/input-skins.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/optimizerRoutes.js", "shared/prompt-optimizer-core.js", "shared/optimizer-llm.js", "shared/optimizer-project.js", "shared/optimizer-usage.js", "shared/optimizer-history.js", "shared/model-catalog.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/desktop-update-state.js", "shared/githubRelease.js", "shared/desktopPluginDeploy.js", "shared/i18n-dict/zh-cn.json")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }
