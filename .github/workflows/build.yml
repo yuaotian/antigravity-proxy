@@ -47,6 +47,11 @@ jobs:
       shell: pwsh
       run: .\build.ps1 -Clean -Config Release -Arch ${{ matrix.arch }} -RunTests
 
+    # Lite 精简构建（#195）：只编译并校验产物，防止完整版改动破坏 AGP_LITE 的空实现（src/ide/AgpLiteStubs.hpp）签名。
+    - name: 编译 Lite 精简版（校验）
+      shell: pwsh
+      run: .\build.ps1 -Lite -Clean -Config Release -Arch ${{ matrix.arch }} -SkipTests
+
     - name: 上传 IDE 构建产物
       uses: actions/upload-artifact@v7
       with:

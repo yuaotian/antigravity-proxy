@@ -22,6 +22,7 @@ param(
     [switch]$Clean,
     [switch]$RunTests,
     [switch]$SkipTests,
+    [switch]$Lite,
     [string]$ExtensionVersion = "",
     [switch]$Help
 )
@@ -73,6 +74,7 @@ Antigravity-Proxy 编译脚本
     -Clean                   清理后重新编译
     -RunTests                构建并运行 CTest 回归测试
     -SkipTests               显式跳过测试步骤（默认行为）
+    -Lite                    Lite 精简版：只含代理核心，不改写宿主文件；产物在 output-lite\，详见 docs/lite-build.md
     -Verbose                 输出详细构建日志（PowerShell 通用参数）
     -Help                    显示帮助信息
 
@@ -110,6 +112,12 @@ $UseStaticRuntime = $true
 if ($DynamicRuntime) { $UseStaticRuntime = $false }
 elseif ($StaticRuntime) { $UseStaticRuntime = $true }
 $RuntimeLabel = if ($UseStaticRuntime) { "静态(/MT)" } else { "动态(/MD)" }
+
+# Lite 精简构建（#195）：使用独立的构建与输出目录，避免与完整版的 CMake 缓存、产物互相覆盖
+if ($Lite) {
+    $BuildDir = Join-Path $ScriptDir "build-$Arch-lite"
+    $OutputDir = Join-Path $ScriptDir "output-lite"
+}
 
 Write-Header "Antigravity-Proxy 编译开始"
 Write-Host "  配置: $Config" -ForegroundColor White
@@ -195,6 +203,9 @@ try {
     # 显式覆盖缓存值，确保 CI 的测试开关不受既有构建目录影响。
     $buildTestsValue = if ($RunTests) { "ON" } else { "OFF" }
     $cmakeArgs += "-DBUILD_TESTS=$buildTestsValue"
+    # Lite 精简构建开关：同样显式传值，不受既有缓存影响
+    $liteValue = if ($Lite) { "ON" } else { "OFF" }
+    $cmakeArgs += "-DAGP_LITE=$liteValue"
 
     $cmakeResult = & cmake @cmakeArgs 2>&1
     $cmakeFailed = ($LASTEXITCODE -ne 0)
@@ -797,7 +808,9 @@ if (Test-Path $launcherScriptsSrc) {
 
 Write-Step "打包 IDE 配置插件 (VSIX)..."
 $extSrc = Join-Path $PSScriptRoot "resources\ide-extension"
-if (Test-Path $extSrc) {
+if ($Lite) {
+    Write-Step "Lite 精简版：不打包 IDE 配套插件 (VSIX)，跳过"
+} elseif (Test-Path $extSrc) {
     $extStage = Join-Path $BuildDir "ide-extension-stage"
     if (Test-Path $extStage) { Remove-Item -LiteralPath $extStage -Recurse -Force }
     $extRoot = Join-Path $extStage "extension"
@@ -959,7 +972,9 @@ Antigravity-Proxy 的 IDE 配套插件：
 # ============================================================
 # 不触碰客户端安装目录与 ~/.gemini/config/plugins；产物输出至 output\desktop-plugin\，完全自包含且零 .tmp/ 依赖。
 $desktopPluginSrc = Join-Path $PSScriptRoot "resources\desktop-plugin"
-if (Test-Path $desktopPluginSrc) {
+if ($Lite) {
+    Write-Step "Lite 精简版：不整理桌面客户端 MCP App 插件，跳过"
+} elseif (Test-Path $desktopPluginSrc) {
     Write-Step "整理桌面客户端 MCP App 插件..."
     $desktopPluginOut = Join-Path $OutputDir "desktop-plugin"
     if (Test-Path -LiteralPath $desktopPluginOut) { Remove-Item -LiteralPath $desktopPluginOut -Recurse -Force }
@@ -1052,6 +1067,25 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
 # ============================================================
 # 完成
 # ============================================================
+
+# ============================================================
+# Lite 收尾：写入说明文件，并校验 DLL 中没有宿主改写钩子的特征串
+# ============================================================
+# README-LITE.md 来自 docs/lite-build.md（与完整版的功能差异、使用方法与选择建议），由 package-release-lite.ps1 随包发布。
+# 特征串校验防止以后有人在 Lite 里误引入 src/ide 的内嵌脚本，使精简版失去意义；发现即中止构建。
+if ($Lite) {
+    Write-Step "Lite 精简版：写入 README-LITE.md 并校验产物..."
+    $liteDocSrc = Join-Path $PSScriptRoot "docs\lite-build.md"
+    if (-not (Test-Path -LiteralPath $liteDocSrc)) { throw "缺少 Lite 说明源文件: $liteDocSrc" }
+    Copy-Item -LiteralPath $liteDocSrc -Destination (Join-Path $OutputDir "README-LITE.md") -Force
+
+    # 按 Latin-1 逐字节转成字符串再做普通子串查找（内嵌脚本在 DLL 里是单字节字符串常量）
+    $liteDllText = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $IdeOutputDir "version.dll")))
+    foreach ($liteSig in @("executeJavaScript", "agp-m.cjs", "agpClientHook")) {
+        if ($liteDllText.Contains($liteSig)) { throw "Lite 产物校验失败：version.dll 中含有钩子特征串 '$liteSig'，请检查 CMake 的 AGP_LITE 是否生效" }
+    }
+    Write-Success "Lite 产物校验通过：DLL 中无宿主改写钩子特征串"
+}
 
 Write-Header "编译完成!"
 Write-Host ""

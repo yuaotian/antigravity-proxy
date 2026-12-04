@@ -180,6 +180,7 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 | `antigravity-proxy-vX-ide-win-x64.zip` | Antigravity IDE（`Antigravity IDE.exe`）、Antigravity 桌面版（`Antigravity.exe`） |
 | `antigravity-proxy-vX-cli-win-x64.zip` | Antigravity CLI（`agy.exe`） |
 | `antigravity-proxy-vX-ide-extension-win-x64.vsix` | IDE 配套插件（IDE 包的 `ide/` 里已包含） |
+| `antigravity-proxy-vX-ide-lite-win-x64.zip` / `antigravity-proxy-vX-cli-lite-win-x64.zip` | **Lite 精简版**：只含代理核心，不改写宿主文件、无配套插件；完整版被 EDR / 杀软拦截时再用，详见 [docs/lite-build.md](docs/lite-build.md) |
 | `SHA256SUMS.txt` | 校验清单 |
 
 **请解压到安装目录之外**（例如 `%LOCALAPPDATA%\antigravity-proxy\`），日后修复补丁时要用到这份文件。然后任选一种：
@@ -407,6 +408,7 @@ Antigravity 自动更新可能会删除安装目录里的补丁文件：
 | [docs/acp.md](docs/acp.md) | 其它编辑器经 ACP 使用 Antigravity 时走代理（agy acp / agy-acp-server） |
 | [docs/wsl.md](docs/wsl.md) | WSL 替代方案 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 编译构建、工作原理、二次开发 |
+| [docs/lite-build.md](docs/lite-build.md) | Lite 精简版：与完整版的功能差异、使用方法与选择建议（完整版被 EDR / 杀软拦截时使用） |
 
 ## 编译
 

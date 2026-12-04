@@ -180,6 +180,7 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 | `antigravity-proxy-vX-ide-win-x64.zip` | Antigravity IDE (`Antigravity IDE.exe`), Antigravity, настольная версия (`Antigravity.exe`) |
 | `antigravity-proxy-vX-cli-win-x64.zip` | Antigravity CLI (`agy.exe`) |
 | `antigravity-proxy-vX-ide-extension-win-x64.vsix` | Расширение для IDE (уже есть в `ide/` пакета для IDE) |
+| `antigravity-proxy-vX-ide-lite-win-x64.zip` / `antigravity-proxy-vX-cli-lite-win-x64.zip` | **Lite-версия**: только ядро прокси, без изменения файлов приложения и без расширения; нужна, если полную версию блокирует EDR / антивирус, подробнее: [docs/lite-build.md](docs/lite-build.md) (на китайском) |
 | `SHA256SUMS.txt` | Контрольные суммы |
 
 **Распакуйте вне каталога установки** (например, в `%LOCALAPPDATA%\antigravity-proxy\`): эти файлы понадобятся позже для восстановления патча. Затем выберите любой вариант:
@@ -406,6 +407,7 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 | [docs/acp.md](docs/acp.md) | Прокси для Antigravity через ACP в других редакторах (agy acp / agy-acp-server) |
 | [docs/wsl.md](docs/wsl.md) | Альтернативы для WSL |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Сборка, принцип работы, доработка |
+| [docs/lite-build.md](docs/lite-build.md) | Lite-версия: отличия от полной, использование и выбор (на китайском) |
 
 ## Сборка
 

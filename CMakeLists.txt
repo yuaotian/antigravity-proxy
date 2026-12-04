@@ -88,6 +88,19 @@ set(SOURCES_PROXY
   "src/ide/ClientUpdateGuard.cpp"
 )
 
+# Lite 精简构建（#195）：只保留代理核心，不编译 src/ide 下四个宿主改写 / 提示模块（及其内嵌 JS），
+# 调用点由 src/ide/AgpLiteStubs.hpp 的空实现承接。供完整版被 EDR / 杀软拦截的环境使用。
+option(AGP_LITE "精简构建：不含会话摘要 / 桌面客户端钩子 / 更新守护 / 插件安装提示" OFF)
+if(AGP_LITE)
+  list(REMOVE_ITEM SOURCES_PROXY
+    "src/ide/IdeExtensionPrompt.cpp"
+    "src/ide/ConversationSummaryPatch.cpp"
+    "src/ide/ClientHookPatch.cpp"
+    "src/ide/ClientUpdateGuard.cpp"
+  )
+  add_compile_definitions(AGP_LITE=1)
+endif()
+
 # Resources
 if(BUILD_SHARED_LIBS)
   set(RESOURCES 
