@@ -22,7 +22,9 @@ const { createProxyConsole, relaunchClient, clientExe } = require("./proxy-conso
 const { detectIdeActivity } = require("./usage-client");
 const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
 const { createAssistantTools } = require("./activity-tools");
-const { createPatchGuard, fileLogger } = require("./patch-guard");
+const { createPatchGuard, fileLogger, nativeDialog } = require("./patch-guard");
+// 客户端自更新（优先级最高）：只在确认由桌面客户端启动后运行，失败静默交给 IDE 提示兜底
+const { createSelfUpdate } = require("./self-update");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -190,9 +192,25 @@ function createDesktopMcpServer(opts = {}) {
     lang: () => panelUiLang() || "zh-cn",
     log: fileLogger(path.join(guardRoot, "logs", "client-guard.log")),
   });
+  // 桌面插件自更新：客户端自己检测到新版本时优先下载、备份并替换，再询问是否重启。
+  // 只有 onDesktopOwner 证实由桌面客户端启动才启动；进行中会写共享状态，IDE 侧据此不再重复提示。
+  const selfUpdate = opts.selfUpdate || createSelfUpdate({
+    home,
+    pluginDir: __dirname,
+    request: HttpClient.request,
+    download: HttpClient.downloadToFile,
+    getProxy: () => getProxyInfo()?.proxy || null,
+    log: fileLogger(path.join(guardRoot, "logs", "desktop-self-update.log")),
+    dialog: nativeDialog,
+    // 重启复用代理设置页的重启器：两跳拉起、活过插件进程退出，正常关闭后重新打开
+    restart: async () => { const exe = clientExe(netClientDir()); return exe ? relaunchClient(exe) : { ok: false, reason: "noClient" }; },
+    lang: () => panelUiLang() || "zh-cn",
+  });
   const onDesktopOwner = (/** @type {number} */ pid) => {
     const timer = setTimeout(() => { void patchGuard.run(pid).catch(() => {}); }, 3000);
     if (typeof timer.unref === "function") timer.unref();
+    // 自更新与补丁守护分开计时：补丁先恢复，更新晚 20 秒再查，避免与客户端启动争抢文件
+    selfUpdate.start();
   };
   const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor, onDesktopOwner });
   const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });

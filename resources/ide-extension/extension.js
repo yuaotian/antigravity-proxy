@@ -1261,8 +1261,8 @@ function activate(context) {
       const refreshed = desktopHub.refresh();
       // IDE 启动后的首次自检核对安装包版本：桌面插件版本落后时，客户端没在运行就直接静默升级，在运行才给出「升级」提示（点了才执行，会先确认再关闭）
       if (first === true) void refreshed.then(() => desktopHub.check(false, true)).catch((e) => log("warn", `桌面插件升级检测失败：${/** @type {Error} */ (e).message || String(e)}`));
-      // 之后每 10 分钟：版本落后且客户端没在运行时静默升级（运行中不打扰，不弹窗；下次 IDE 启动的首次自检仍会提示）
-      else void refreshed.then(() => desktopHub.autoUpgrade()).catch((e) => log("warn", `桌面插件自动升级失败：${/** @type {Error} */ (e).message || String(e)}`));
+      // 之后每 10 分钟只做检测与提示（不再自动升级）：客户端会自行升级桌面插件，IDE 只在版本落后时提示，用户点按钮才执行
+      else void refreshed.then(() => desktopHub.check(false, true)).catch((e) => log("warn", `桌面插件升级检测失败：${/** @type {Error} */ (e).message || String(e)}`));
     }
   };
   const clientPatchStartup = setTimeout(() => checkDesktop(true), 6000);

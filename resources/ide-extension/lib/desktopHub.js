@@ -3,10 +3,10 @@
 
 // 入口只编排普通桌面客户端和官方监控插件；原生代理补丁、翻译启动各走原入口。
 const { findClientDirs } = require("./clientPatch");
-const fs = require("fs");
-const path = require("path");
-const { detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin, isOlder } = require("./desktopPluginDeploy");
+const { detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin } = require("./desktopPluginDeploy");
 const { isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop } = require("./desktopLifecycle");
+// 客户端自更新的共享状态：客户端正在下载 / 安装或已装好待重启时，IDE 不再提示、更不触发升级
+const desktopUpdateState = require("../../shared/desktop-update-state.js");
 const defaults = { findClientDirs, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin, isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop };
 const DIR_KEY = "antigravityProxy.client.desktopDir";
 const NEVER_KEY = "antigravityProxy.client.pluginNeverAsk";
@@ -16,7 +16,7 @@ const UPGRADE_IGNORE_KEY = "antigravityProxy.client.upgradeIgnoredVersion";
 const ISSUE_URL = "https://github.com/yuaotian/antigravity-proxy/issues/new";
 
 /** @param {{vscode:typeof import('vscode'), context:import('vscode').ExtensionContext, ideInstallDir:string, srcDir:string, t:Function, log:Function, publish:Function, ops?:typeof defaults}} deps */
-function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publish, ops = defaults }) {
+function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publish, ops = defaults, update = desktopUpdateState }) {
   const ui = vscode.window;
   const defaultDir = () => ops.findClientDirs({ ideInstallDir }).find(ops.isDesktopClientDir) || "";
   const preferredDir = () => {
@@ -214,48 +214,6 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   }
 
   /**
-   * 版本落后且客户端确定没在运行（stopped）时直接升级：repairDesktopPlugin 先完整备份再覆盖，不弹确认、不打开客户端，只发一条非模态通知。
-   * 客户端在运行或探测不出状态（unknown）时不动，交给调用方的提示流程；用户对该安装包版本选过「不再提醒」时也不动。
-   * 调用前 state / outdated 必须来自带安装包的完整检测（detect()）。返回是否已升级。
-   */
-  async function upgradeIfStopped() {
-    if (!(state === "conflict" && outdated) || !dir) return false;
-    const target = dir, from = outdated.installed, to = outdated.packaged;
-    if (context.globalState.get(UPGRADE_IGNORE_KEY, "") === to) return false;
-    const proc = await ops.inspectDesktop(target);
-    if (proc.state !== "stopped") return false;
-    let ok = false;
-    await exclusive(async () => {
-      setState("checking");
-      const r = await ops.repairDesktopPlugin({ srcDir });
-      await detect();
-      ok = r.ok;
-      if (r.ok) {
-        log("info", `桌面监控插件已自动升级 ${from} → ${to}（客户端未运行），备份在 ${r.backupDir}`);
-        void ui.showInformationMessage(t("client.hubAutoUpgraded", { from, to }));
-      } else {
-        // 失败时不弹窗：调用方会落回原有的「升级」提示，点了走带日志与 Issue 入口的修复流程
-        log("warn", "桌面监控插件自动升级失败：" + String(r.error || "").replace(/\n/g, " | "));
-      }
-    });
-    return ok;
-  }
-
-  /**
-   * 定时复检用（不弹任何提示）：先用上次状态检测读到的已装版本与安装包 plugin.json 做廉价比较，
-   * 只有确实落后时才做完整检测并尝试静默升级，避免每 10 分钟全量哈希插件目录。
-   */
-  async function autoUpgrade() {
-    if (!vscode.workspace.getConfiguration("antigravityProxy").get("client.detectOnStartup", true)) return false;
-    const installed = facts && facts.version;
-    let packaged = "";
-    try { packaged = String(JSON.parse(fs.readFileSync(path.join(srcDir, "plugin.json"), "utf8")).version || ""); } catch { return false; }
-    if (!installed || !packaged || !isOlder(installed, packaged)) return false;
-    if (!await exclusive(detect)) return false;
-    return upgradeIfStopped();
-  }
-
-  /**
    * @param {boolean} [manual] 启动查询尊重勿扰；点侧栏时不受自动提醒偏好限制。
    * @param {boolean} [upgradeOnly] 启动自检专用：只提示「已安装版本落后于安装包」的升级；缺失 / 不完整等其它状态不在此提示（沿用原有的静默状态刷新）。
    */
@@ -268,10 +226,14 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
     // 仅版本落后（已安装版本早于安装包）：给出升级提示，点按钮才执行；升级复用冲突修复流程（客户端在运行时先模态确认再关闭，备份后覆盖，重开并复检）
     if (state === "conflict" && outdated) {
       const packaged = outdated.packaged; // 弹窗等待期间 outdated 可能被后台复检改写，先取出再用
+      // 客户端自更新优先级最高：它正在下载 / 安装，或已把同一安装包版本装好、只差重启时，IDE 只记日志，不提示、不触发
+      const progress = update.read();
+      if (update.isBusy(progress) || update.alreadyApplied(progress, packaged)) {
+        log("info", "客户端正在自行升级桌面插件，IDE 本次不提示也不升级");
+        return;
+      }
       // 用户对这个安装包版本选过「不再提醒」：启动 / 定时自检不再弹；手动检测不受限；安装包版本变了会重新提示
       if (!manual && context.globalState.get(UPGRADE_IGNORE_KEY, "") === packaged) return;
-      // 客户端没在运行：直接静默升级，不打扰；运行中 / 状态不明 / 静默升级失败才弹下面的提示
-      if (!manual && await upgradeIfStopped()) return;
       const key = target + ":outdated:" + packaged;
       if (!manual && key === lastPrompt) return;
       lastPrompt = key;
@@ -343,8 +305,8 @@ function createDesktopHub({ vscode, context, ideInstallDir, srcDir, t, log, publ
   }
 
   // clientDir / restart：配置面板「客户端」页签用。不改 settings() 的返回形状：现有测试对它做全等断言
-  // autoUpgrade：定时复检里的静默升级（客户端未运行时）
-  return { settings, action, check, refresh: () => exclusive(() => detect(true)), clientDir: preferredDir, restart, autoUpgrade };
+  // 升级只由 check() 提示、用户点击后触发；客户端自更新由桌面插件负责，IDE 不再静默升级
+  return { settings, action, check, refresh: () => exclusive(() => detect(true)), clientDir: preferredDir, restart };
 }
 
 module.exports = { createDesktopHub };

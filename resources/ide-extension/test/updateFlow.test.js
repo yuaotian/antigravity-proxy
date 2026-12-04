@@ -256,7 +256,7 @@ function hubFixture(options = {}) {
   const hub = createDesktopHub({
     vscode: /** @type {any} */ ({
       window: {
-        showInformationMessage: async (k) => { calls.infos.push(k); return undefined; },
+        showInformationMessage: async (k) => { calls.infos.push(k); return options.respond ? options.respond(k) : undefined; },
         showWarningMessage: async (k) => { calls.prompts.push(k); return options.respond ? options.respond(k) : undefined; },
         showErrorMessage: async (k) => { calls.prompts.push(k); return undefined; },
       },
@@ -264,31 +264,37 @@ function hubFixture(options = {}) {
     }),
     context: /** @type {any} */ ({ globalState: { get: (k, d) => global.get(k) ?? d, update: async (k, v) => { global.set(k, v); } } }),
     ideInstallDir: "IDE", srcDir, t: (k) => k, log: () => {}, publish: () => {}, ops,
+    // 默认没有客户端自更新状态；需要时由用例注入，避免读到本机真实状态文件
+    update: options.update || { read: () => null, isBusy: () => false, alreadyApplied: () => false },
   });
   return { hub, calls, global };
 }
 
-test("桌面插件：版本落后且客户端未运行 → 启动自检直接静默升级（不弹升级提示、不关不开客户端），只发一条通知", async () => {
-  const f = hubFixture();
+test("桌面插件：版本落后时启动自检只提示，不再静默升级；点升级才关闭/修复/重开", async () => {
+  const yes = (k) => (k === "client.hubUpgradeAvailable" ? "client.hubUpgrade" : k === "client.hubConfirmCloseFirst" ? "client.hubCloseAndInstall" : undefined);
+  const f = hubFixture({ process: { state: "running", instanceKey: "w" }, respond: yes });
   await f.hub.check(false, true);
   assert.equal(f.calls.repairs, 1);
-  assert.deepEqual(f.calls.prompts, []);
-  assert.deepEqual(f.calls.infos, ["client.hubAutoUpgraded"]);
-  assert.equal(f.calls.closes + f.calls.opens, 0);
-  assert.equal(f.hub.settings().desktopMonitorState, "ready");
+  assert.deepEqual(f.calls.prompts, ["client.hubUpgradeAvailable"]);
+  // 关闭确认走信息框（showInformationMessage），不是警告框
+  assert.ok(f.calls.infos.includes("client.hubConfirmCloseFirst"));
+  assert.equal(f.calls.closes, 1);
+  assert.equal(f.calls.opens, 1);
+  // 选「稍后」：只提示，不关闭、不修复、不重开
+  const later = hubFixture({ respond: () => "common.later" });
+  await later.hub.check(false, true);
+  assert.equal(later.calls.repairs, 0);
+  assert.equal(later.calls.closes + later.calls.opens, 0);
+  assert.deepEqual(later.calls.prompts, ["client.hubUpgradeAvailable"]);
 });
 
-test("桌面插件：客户端运行中或状态不明时仍弹升级提示；静默升级失败落回提示；对该版本选过「不再提醒」则什么都不做", async () => {
+test("桌面插件：客户端运行中或状态不明时仍弹升级提示；对该版本选过「不再提醒」则什么都不做", async () => {
   for (const process of [{ state: "running", instanceKey: "w" }, { state: "unknown" }]) {
     const f = hubFixture({ process });
     await f.hub.check(false, true);
     assert.equal(f.calls.repairs, 0);
     assert.deepEqual(f.calls.prompts, ["client.hubUpgradeAvailable"]);
   }
-  const fail = hubFixture({ repairFails: true });
-  await fail.hub.check(false, true);
-  assert.equal(fail.calls.repairs, 1);
-  assert.deepEqual(fail.calls.prompts, ["client.hubUpgradeAvailable"]);
   const ignored = hubFixture();
   ignored.global.set("antigravityProxy.client.upgradeIgnoredVersion", "2.6.15");
   await ignored.hub.check(false, true);
@@ -296,28 +302,22 @@ test("桌面插件：客户端运行中或状态不明时仍弹升级提示；�
   assert.deepEqual(ignored.calls.prompts, []);
 });
 
-test("桌面插件定时复检 autoUpgrade：先用已装版本与安装包 plugin.json 廉价比较，落后且客户端未运行才升级；从不弹提示", async () => {
-  // 版本相同：不做完整检测、不探测进程
-  const same = hubFixture({ installed: "2.6.15", status: "installed" });
-  await same.hub.refresh();
-  assert.equal(await same.hub.autoUpgrade(), false);
-  assert.equal(same.calls.inspects, 0);
-  // 落后 + 未运行：升级
-  const f = hubFixture();
-  await f.hub.refresh();
-  assert.equal(await f.hub.autoUpgrade(), true);
-  assert.equal(f.calls.repairs, 1);
-  assert.deepEqual(f.calls.prompts, []);
-  // 落后 + 运行中：不动、不弹
-  const running = hubFixture({ process: { state: "running", instanceKey: "w" } });
-  await running.hub.refresh();
-  assert.equal(await running.hub.autoUpgrade(), false);
-  assert.equal(running.calls.repairs, 0);
-  assert.deepEqual(running.calls.prompts, []);
-  // 还没做过状态检测（不知道已装版本）：什么都不做
-  const fresh = hubFixture();
-  assert.equal(await fresh.hub.autoUpgrade(), false);
-  assert.equal(fresh.calls.inspects, 0);
+test("桌面插件：客户端自更新进行中或已装好待重启时，IDE 不提示也不升级", async () => {
+  const busy = hubFixture({ update: { read: () => ({ phase: "downloading", updatedAt: Date.now() }), isBusy: () => true, alreadyApplied: () => false } });
+  await busy.hub.check(false, true);
+  assert.equal(busy.calls.repairs, 0);
+  assert.deepEqual(busy.calls.prompts, []);
+
+  const applied = hubFixture({
+    update: {
+      read: () => ({ phase: "ready-to-restart", to: "2.6.15" }),
+      isBusy: () => false,
+      alreadyApplied: (_state, packaged) => packaged === "2.6.15",
+    },
+  });
+  await applied.hub.check(false, true);
+  assert.equal(applied.calls.repairs, 0);
+  assert.deepEqual(applied.calls.prompts, []);
 });
 
 test("自更新残留清理：只保留刚装好的版本目录，非版本名的条目不碰", () => {

@@ -34,6 +34,8 @@ function fixture(options = {}) {
       workspace: { getConfiguration: () => ({ get: () => true }) } },
     context: { globalState: { get: (k, d) => global.get(k) ?? d, update: async (k, v) => { global.set(k,v); } } },
     ideInstallDir: "IDE", srcDir: "PAYLOAD", t: k => k, log: () => {}, publish: s => calls.states.push(s), ops,
+    // 不读本机真实的客户端自更新状态，保证用例互不干扰
+    update: { read: () => null, isBusy: () => false, alreadyApplied: () => false },
   });
   return { hub, calls, global, change: value => { status = value; } };
 }
