@@ -554,7 +554,65 @@
     "Developer Tools": "Инструменты разработчика",
     "Business": "Бизнес",
     "More Plugins": "Другие плагины",
-    "Explore other marketplace customizations": "Откройте другие расширения в магазине"
+    "Explore other marketplace customizations": "Откройте другие расширения в магазине",
+    "Configure what the agent can do in local and cloud conversations.": "Настройте, что агент может делать в локальных и облачных диалогах.",
+    "Cloud": "Облако",
+    "Controls permissions for cloud conversations.": "Управляет разрешениями для облачных диалогов.",
+    "Opens the New Conversation screen for this project": "Открывает экран нового диалога для этого проекта",
+    "Edits the conversation title": "Редактировать название диалога",
+    "Hide snow": "Скрыть снег",
+    "Error": "Ошибка",
+    "Agent execution terminated due to error.": "Выполнение агента прервано из-за ошибки.",
+    "Error ID:": "ID ошибки:",
+    "Error while running MCP tool": "Ошибка при выполнении инструмента MCP",
+    "1 file changed": "Изменён 1 файл",
+    "Configure global network secrets and environment variables for your cloud environments.": "Настройте глобальные сетевые секреты и переменные среды для облачных окружений.",
+    "Network secrets": "Сетевые секреты",
+    "Add secret": "Добавить секрет",
+    "+ Add secret": "+ Добавить секрет",
+    "Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.": "Никогда не раскрываются внутри среды. Подставляются прокси только в запросы к разрешённым хостам.",
+    "No global network secrets saved yet.": "Глобальные сетевые секреты ещё не сохранены.",
+    "Environment variables": "Переменные среды",
+    "Add variable": "Добавить переменную",
+    "+ Add variable": "+ Добавить переменную",
+    "Available directly inside your environment. Code running in the environment can read these values.": "Доступны напрямую в вашей среде. Код, выполняемый в среде, может читать эти значения.",
+    "No global environment variables saved yet.": "Глобальные переменные среды ещё не сохранены.",
+    "Seasonal touches": "Праздничное оформление",
+    "Small holiday details through Jan 1": "Небольшие праздничные детали до 1 января",
+    "Confirm Undo": "Подтвердить отмену",
+    "This undo action will not make any code changes.": "Это действие отмены не внесёт изменений в код.",
+    "Revert file changes": "Откатить изменения файлов",
+    "Add Network Secret": "Добавить сетевой секрет",
+    "Never exposed inside your environment. The proxy injects this secret only on requests to allowed hosts.": "Никогда не раскрывается внутри окружения. Прокси подставляет этот секрет только в запросы к разрешённым хостам.",
+    "Paste a single KEY=VALUE line or fill fields below": "Вставьте строку KEY=VALUE или заполните поля ниже",
+    "Paste .env": "Вставить .env",
+    "e.g. Service API Key": "например, Service API Key",
+    "Secret value": "Значение секрета",
+    "Paste secret key (hidden after saving)": "Вставьте секретный ключ (скроется после сохранения)",
+    "Allowed hosts": "Разрешённые хосты",
+    "At least one host is required (comma-separated). Leaving this empty does not allow all hosts.": "Укажите хотя бы один хост (через запятую). Пустое поле не разрешает все хосты.",
+    "Auth format": "Формат авторизации",
+    "Placeholder env var": "Переменная-заглушка",
+    "Your environment gets a fake placeholder value under this name. The proxy swaps in the real secret only on requests to allowed hosts.": "Окружение получает фиктивное значение-заглушку под этим именем. Прокси подставляет реальный секрет только при запросах к разрешённым хостам.",
+    "Save Secret": "Сохранить секрет",
+    "Add Environment Variable": "Добавить переменную окружения",
+    "Code in the environment can read this value directly. Use Network Secrets for API keys instead.": "Код в окружении может читать это значение напрямую. Для API-ключей используйте сетевые секреты.",
+    "e.g. App Environment": "например, App Environment",
+    "Key": "Ключ",
+    "Value": "Значение",
+    "Enter value (hidden after saving; multiline supported)": "Введите значение (скроется после сохранения; поддерживается многострочный ввод)",
+    "Save Variable": "Сохранить переменную",
+    "Chat Layout": "Макет чата",
+    "Conversation width": "Ширина беседы",
+    "Configure the maximum width of the conversation panel.": "Настройка максимальной ширины панели беседы.",
+    "Narrow": "Узкая",
+    "Wide": "Широкая",
+    "Fill": "На всю ширину",
+    "Context and quota indicator": "Индикатор контекста и квоты",
+    "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.": "Показывать заполненность окна контекста рядом с кнопкой отправки. Нажмите для подробностей и просмотра квоты модели.",
+    "Accessibility": "Специальные возможности",
+    "Screen reader mode": "Режим чтения с экрана",
+    "Optimize the interface and terminal output for screen readers.": "Оптимизация интерфейса и вывода терминала для программ чтения с экрана."
   },
   "templates": [
     [
@@ -780,6 +838,22 @@
     [
       "You have used some of your weekly limit, it will fully refresh in {d} days, {h} hours.",
       "Вы использовали часть недельного лимита, он полностью обновится через {d} дн. {h} ч."
+    ],
+    [
+      "{n} files changed",
+      "Изменено файлов: {n}"
+    ],
+    [
+      "{n}m ago",
+      "{n} мин назад"
+    ],
+    [
+      "{n}h ago",
+      "{n} ч назад"
+    ],
+    [
+      "{n}d ago",
+      "{n} дн назад"
     ]
   ]
 }
