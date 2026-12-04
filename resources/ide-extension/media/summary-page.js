@@ -33,7 +33,7 @@
   // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
-  const VERSION = "20"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  const VERSION = "21"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -2905,13 +2905,27 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     }
   }
 
-  /** 把菜单放到宿主「自定义」项之后；宿主侧栏重渲染挤掉后放回去 */
+  /** 菜单回位记录（#196）：窗口内的回位时间戳与暂停截止时间，判定逻辑见 Core.navPlacementDecision */
+  let navMoves = [];
+  let navPausedUntil = 0;
+
+  /**
+   * 把菜单放到宿主「自定义」项之后；宿主侧栏重渲染挤掉后放回去。
+   * 只要求在该项之后且同父，不要求紧挨：别的插件插在中间时不再挪回去，避免两个插件互相挤开、反复上下互换（#196）；
+   * 万一仍然抢位，由 Core.navPlacementDecision 做回位频率保护。
+   */
   function placeNav() {
     if (!state.client || state.destroyed) return;
     const hostItem = document.querySelector('a[href="/customizations"]');
     if (!hostItem || !hostItem.parentElement) return;
     if (!navEl) navEl = buildNav(hostItem);
-    if (hostItem.nextElementSibling !== navEl) hostItem.after(navEl);
+    const sameParent = navEl.parentElement === hostItem.parentElement;
+    // compareDocumentPosition 返回值的第 3 位（4）表示 navEl 在 hostItem 之后
+    const after = sameParent && (hostItem.compareDocumentPosition(navEl) & 4) !== 0;
+    const d = Core.navPlacementDecision({ sameParent, after, now: Date.now(), moves: navMoves, pausedUntil: navPausedUntil });
+    navMoves = d.moves;
+    navPausedUntil = d.pausedUntil;
+    if (d.move) hostItem.after(navEl);
     updateNav();
   }
 
