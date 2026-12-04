@@ -519,6 +519,10 @@
       var lastHoverPuffAt = 0;
       var hover = null;
       var windBoost = 0;
+      // 扫雪交互：指针横向速度决定挖雪力度；离开后 refill 从 1 衰减，雪面回填
+      var hoverSpeed = 0;
+      var hoverDir = 1;
+      var refill = 0;
 
             /** 柔光雪花离屏精灵：带微亮核心与柔和羽化边 */
       function buildSprite() {
@@ -794,10 +798,24 @@
         },
 
         onHover: function (x, y) {
-          hover = (y > size.baseY - 26 && y < size.baseY + 26) ? { x: x, y: y } : null;
+          var inside = y > size.baseY - 30 && y < size.baseY + 30;
+          if (inside) {
+            var dx = hover ? x - hover.x : 0;
+            // 速度做平滑，避免合成事件与高频采样造成尖峰
+            hoverSpeed = hoverSpeed * 0.45 + Math.min(1400, Math.abs(dx) * 60) * 0.55;
+            if (Math.abs(dx) > 0.6) hoverDir = dx > 0 ? 1 : -1;
+            hover = { x: x, y: y };
+            refill = 0;
+          } else {
+            if (hover) refill = 1;   // 离开雪脊区域即开始回填
+            hover = null;
+          }
         },
 
-        onLeave: function () { hover = null; },
+        onLeave: function () {
+          if (hover) refill = 1;
+          hover = null;
+        },
 
         tick: function (dt, time) {
           var n = heights.length;
@@ -814,10 +832,14 @@
 
           // 1) 雪面自然回弹（仅在动态帧推进，减少动效保持静止构图）
           if (dt > 0) {
+            refill = Math.max(0, refill - dt / 2.6);          // 约 2.6 秒回填到满，能看清积雪长回来
+            hoverSpeed = Math.max(0, hoverSpeed - dt * 900);   // 指针停下后扫雪力度归零
             for (var i = 1; i < n - 1; i++) {
-              var target = base[i];
+              // 回填时目标略微冒高，像新落的一层雪，再自然回落
+              var target = base[i] * (1 + 0.16 * refill);
               var prev = heights[i];
-              if (prev < target) heights[i] += (target - prev) * 0.34 * dt;
+              var rate = refill > 0 ? 0.55 : 0.34;
+              if (prev < target) heights[i] += (target - prev) * rate * dt;
               else heights[i] -= (prev - target) * 0.025 * dt;
               if (heights[i] > MAX_RIDGE) heights[i] = MAX_RIDGE;
               if (heights[i] < 0) heights[i] = 0;
@@ -826,26 +848,30 @@
           }
 
 
-          // 3) 指针划过雪脊：压低雪面并轻扬微雪粉
+          // 3) 指针划过雪脊：按横向速度扫开积雪，并顺着方向扬起雪粉
           if (hover !== null && dt > 0) {
             var hi = Math.round(hover.x - x0);
+            var sigma = 15 + Math.min(12, hoverSpeed * 0.018);
+            var reach = Math.ceil(sigma * 1.9);
             if (hi > 6 && hi < n - 6) {
-              for (var d = -15; d <= 15; d++) {
+              var strength = (0.55 + Math.min(2.8, hoverSpeed / 240)) * dt;
+              for (var d = -reach; d <= reach; d++) {
                 var id = hi + d;
                 if (id < 1 || id >= n - 1) continue;
-                var k = Math.exp(-(d * d) / 68) * 1.15 * dt;
+                var k = Math.exp(-(d * d) / (2 * sigma * sigma)) * strength;
                 heights[id] -= heights[id] * k;
               }
               ridgeDirty = true;
               var now = performance.now();
-              if (heights[hi] > 1.2 && now - lastHoverPuffAt > 65) {
+              if (heights[hi] > 0.9 && now - lastHoverPuffAt > 55) {
                 lastHoverPuffAt = now;
+                var gust = Math.min(90, hoverSpeed * 0.12);
                 emitPuff(
-                  hover.x + (rnd() - 0.5) * 10,
+                  hover.x + (rnd() - 0.5) * 12,
                   y0 + drops[hi] - heights[hi] * iScale - 1,
-                  (rnd() - 0.5) * 34,
-                  -(10 + rnd() * 22),
-                  0.8 + rnd() * 0.85
+                  hoverDir * gust * (0.4 + rnd()) + (rnd() - 0.5) * 24,
+                  -(12 + rnd() * 26),
+                  0.8 + rnd() * 0.9
                 );
               }
             }
@@ -3382,6 +3408,13 @@
         t = (document.body.getAttribute("data-theme") || "").toLowerCase();
         if (t === "dark" || t === "light") return t;
       }
+      // 宿主没写 data-theme 时按页面背景亮度判断，IDE 深色主题下更可靠
+      var bg = getComputedStyle(document.body).backgroundColor || "";
+      var m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m) {
+        var lum = Number(m[1]) * 0.299 + Number(m[2]) * 0.587 + Number(m[3]) * 0.114;
+        if (lum < 110) return "dark";
+      }
       var pref = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
       if (pref && pref.matches) return "dark";
     } catch (e) { /* 忽略 */ }
@@ -3412,20 +3445,29 @@
 
   var CSS = [
     "#agp-skin-toggle{position:absolute;top:8px;right:10px;width:24px;height:24px;padding:0;border:0;",
-    "border-radius:50%;background:transparent;color:#7d8794;font-size:13px;line-height:24px;cursor:pointer;",
+    "border-radius:50%;background:transparent;color:var(--agp-icon,#7d8794);font-size:13px;line-height:24px;cursor:pointer;",
     "opacity:0;transition:opacity .18s ease,background .18s ease;z-index:3}",
     "[data-testid='agent-input-box']:hover #agp-skin-toggle,#agp-skin-toggle:focus-visible,#agp-skin-toggle.on{opacity:1}",
     "#agp-skin-toggle:hover{background:rgba(120,140,170,.14)}",
-    "#agp-skin-menu{position:absolute;top:36px;right:10px;min-width:168px;padding:6px;border:1px solid rgba(0,0,0,.08);",
-    "border-radius:10px;background:#fff;box-shadow:0 8px 28px rgba(20,40,70,.16);z-index:4;display:none;",
-    "font:13px/1.4 system-ui,'PingFang SC','Microsoft YaHei',sans-serif;color:#2b3442}",
-    "#agp-skin-menu.open{display:block}",
-    "#agp-skin-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:7px;",
-    "background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}",
-    "#agp-skin-menu button:hover{background:rgba(120,140,170,.12)}",
-    "#agp-skin-menu button.active{background:rgba(120,160,220,.16);font-weight:600}",
-    "#agp-skin-menu .sw{width:12px;height:12px;border-radius:50%;flex:0 0 auto}",
-    "#agp-skin-menu .sep{height:1px;margin:5px 4px;background:rgba(0,0,0,.07)}"
+    // 菜单挂在 body 上做 fixed 浮层：不会被输入卡片的 overflow 裁掉，也不会被卡片层级压住
+    ".agp-skin-menu{position:fixed;z-index:2147483646;width:196px;padding:6px;box-sizing:border-box;border-radius:12px;",
+    "border:1px solid var(--agp-border,rgba(20,40,70,.10));background:var(--agp-bg,#fff);color:var(--agp-fg,#25303f);",
+    "box-shadow:0 14px 38px rgba(12,24,45,.28);font:13px/1.45 system-ui,'PingFang SC','Microsoft YaHei',sans-serif;",
+    "display:none;flex-direction:column;max-height:min(62vh,420px);overflow:auto;overscroll-behavior:contain}",
+    ".agp-skin-menu.open{display:flex}",
+    ".agp-skin-menu .head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 6px 7px;",
+    "font-size:12px;font-weight:600;letter-spacing:.03em;opacity:.72}",
+    ".agp-skin-menu .head .x{width:20px;height:20px;padding:0;border:0;border-radius:6px;background:transparent;",
+    "color:inherit;font-size:14px;line-height:20px;cursor:pointer;opacity:.8}",
+    ".agp-skin-menu .head .x:hover{background:var(--agp-hover,rgba(90,120,170,.10));opacity:1}",
+    ".agp-skin-menu .row{display:flex;align-items:center;gap:9px;width:100%;padding:7px 8px;border:0;border-radius:8px;",
+    "background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease}",
+    ".agp-skin-menu .row:hover{background:var(--agp-hover,rgba(90,120,170,.10))}",
+    ".agp-skin-menu .row.active{background:var(--agp-active,rgba(120,160,220,.18));font-weight:600}",
+    ".agp-skin-menu .sw{width:13px;height:13px;border-radius:50%;flex:0 0 auto;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}",
+    ".agp-skin-menu .check{margin-left:auto;font-size:11px;opacity:.75}",
+    ".agp-skin-menu .sep{height:1px;margin:4px 6px;background:var(--agp-border,rgba(20,40,70,.10))}",
+    ".agp-skin-menu .row .ico{width:13px;text-align:center;font-size:12px;opacity:.85}"
   ].join("");
 
   function buildUI(card) {
@@ -3439,58 +3481,123 @@
     btn.id = "agp-skin-toggle";
     btn.type = "button";
     btn.title = "输入框动画皮肤";
-    btn.setAttribute("aria-haspopup", "true");
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
     btn.textContent = "❄";
 
+    // 浮层挂在 body 上，脱离卡片布局
     var menu = document.createElement("div");
-    menu.id = "agp-skin-menu";
+    menu.className = "agp-skin-menu";
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+
+    /** 按主题给浮层配色，避免深色界面里一块死白 */
+    function applyTheme() {
+      var dark = detectTheme() === "dark";
+      menu.style.setProperty("--agp-bg", dark ? "#252b35" : "#ffffff");
+      menu.style.setProperty("--agp-fg", dark ? "#e7ecf3" : "#25303f");
+      menu.style.setProperty("--agp-border", dark ? "rgba(255,255,255,.10)" : "rgba(20,40,70,.10)");
+      menu.style.setProperty("--agp-hover", dark ? "rgba(255,255,255,.08)" : "rgba(90,120,170,.10)");
+      menu.style.setProperty("--agp-active", dark ? "rgba(120,160,220,.26)" : "rgba(120,160,220,.18)");
+    }
+
+    /** 贴着按钮摆放，空间不够就翻到上方，并夹在视口内 */
+    function place() {
+      var r = btn.getBoundingClientRect();
+      var mw = menu.offsetWidth || 196;
+      var mh = menu.offsetHeight || 320;
+      var left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw));
+      var top = r.bottom + 8;
+      if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 8);
+      menu.style.left = Math.round(left) + "px";
+      menu.style.top = Math.round(top) + "px";
+    }
+
+    function close() {
+      if (!menu.classList.contains("open")) return;
+      menu.classList.remove("open");
+      btn.setAttribute("aria-expanded", "false");
+    }
 
     function paint() {
       var st = AgpSkins.getState();
       btn.classList.toggle("on", st.enabled);
       btn.textContent = st.enabled ? "❄" : "✦";
       menu.innerHTML = "";
+
+      var head = document.createElement("div");
+      head.className = "head";
+      head.innerHTML = "<span>输入框动画</span>";
+      var x = document.createElement("button");
+      x.type = "button";
+      x.className = "x";
+      x.title = "关闭菜单";
+      x.setAttribute("aria-label", "关闭菜单");
+      x.textContent = "×";
+      x.addEventListener("click", function (e) { e.stopPropagation(); close(); });
+      head.appendChild(x);
+      menu.appendChild(head);
+
       AgpSkins.list().forEach(function (s) {
         var b = document.createElement("button");
         b.type = "button";
-        b.className = s.id === st.skinId && st.enabled ? "active" : "";
-        b.innerHTML = '<span class="sw" style="background:' + s.swatch + '"></span><span>' + s.name + "</span>";
-        b.addEventListener("click", function () {
+        b.className = "row" + (s.id === st.skinId && st.enabled ? " active" : "");
+        b.setAttribute("role", "menuitemradio");
+        b.setAttribute("aria-checked", s.id === st.skinId && st.enabled ? "true" : "false");
+        b.innerHTML = '<span class="sw" style="background:' + s.swatch + '"></span><span>' + s.name + "</span>" +
+          (s.id === st.skinId && st.enabled ? '<span class="check">✓</span>' : "");
+        b.addEventListener("click", function (e) {
+          e.stopPropagation();
           AgpSkins.setSkin(s.id);
           AgpSkins.setEnabled(true);
           lsSet(LS_SKIN, s.id);
           lsSet(LS_ENABLED, "1");
           paint();
-          menu.classList.remove("open");
+          close();
         });
         menu.appendChild(b);
       });
+
       var sep = document.createElement("div");
       sep.className = "sep";
       menu.appendChild(sep);
+
       var off = document.createElement("button");
       off.type = "button";
-      off.textContent = st.enabled ? "关闭动画" : "开启动画";
-      off.addEventListener("click", function () {
+      off.className = "row";
+      off.innerHTML = '<span class="ico">' + (st.enabled ? "✕" : "◉") + "</span><span>" + (st.enabled ? "关闭动画" : "开启动画") + "</span>";
+      off.addEventListener("click", function (e) {
+        e.stopPropagation();
         var on = !AgpSkins.getState().enabled;
         AgpSkins.setEnabled(on);
         lsSet(LS_ENABLED, on ? "1" : "0");
         paint();
-        menu.classList.remove("open");
+        close();
       });
       menu.appendChild(off);
     }
 
     btn.addEventListener("click", function (e) {
       e.stopPropagation();
-      if (!menu.classList.contains("open")) paint();
-      menu.classList.toggle("open");
+      if (menu.classList.contains("open")) { close(); return; }
+      applyTheme();
+      paint();
+      menu.classList.add("open");
+      btn.setAttribute("aria-expanded", "true");
+      place();
     });
-    document.addEventListener("click", function () { menu.classList.remove("open"); });
-    document.addEventListener("keydown", function (e) { if (e.key === "Escape") menu.classList.remove("open"); });
+
+    // 点菜单外任意位置关闭（用 pointerdown 更早于宿主的其它点击处理）
+    document.addEventListener("pointerdown", function (e) {
+      if (!menu.classList.contains("open")) return;
+      if (menu.contains(e.target) || btn.contains(e.target)) return;
+      close();
+    }, true);
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
 
     card.appendChild(btn);
-    card.appendChild(menu);
   }
 
 
@@ -3534,6 +3641,15 @@
       if (el) {
         var layer = el.querySelector(".agp-skin-layer");
         if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
+      }
+      // 浮层与按钮挂在卡片/body 上，重注入时一并清掉，避免叠加
+      ["agp-skin-toggle", "agp-skin-style"].forEach(function (id) {
+        var n = document.getElementById(id);
+        if (n && n.parentNode) n.parentNode.removeChild(n);
+      });
+      var menus = document.querySelectorAll(".agp-skin-menu");
+      for (var i = 0; i < menus.length; i++) {
+        if (menus[i].parentNode) menus[i].parentNode.removeChild(menus[i]);
       }
     }
   };

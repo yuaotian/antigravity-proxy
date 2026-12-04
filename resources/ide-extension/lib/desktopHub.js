@@ -6,7 +6,16 @@ const { findClientDirs } = require("./clientPatch");
 const { detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin } = require("./desktopPluginDeploy");
 const { isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop } = require("./desktopLifecycle");
 // 客户端自更新的共享状态：客户端正在下载 / 安装或已装好待重启时，IDE 不再提示、更不触发升级
-const desktopUpdateState = require("../../shared/desktop-update-state.js");
+// 打包后与 desktopHub.js 同在 lib/shared/；仓库内开发时位于 resources/shared/，两种布局都要能加载
+const desktopUpdateState = (() => {
+  try {
+    // eslint-disable-next-line global-require
+    return require("./shared/desktop-update-state.js");
+  } catch {
+    // eslint-disable-next-line global-require
+    return require("../../shared/desktop-update-state.js");
+  }
+})();
 const defaults = { findClientDirs, detectDesktopPlugin, installDesktopPlugin, repairDesktopPlugin, isDesktopClientDir, inspectDesktop, reopenDesktop, closeDesktop };
 const DIR_KEY = "antigravityProxy.client.desktopDir";
 const NEVER_KEY = "antigravityProxy.client.pluginNeverAsk";
