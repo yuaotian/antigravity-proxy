@@ -59,6 +59,23 @@ int main() {
                   L" -Exe \"C:\\Program Files\\Antigravity\\Antigravity.exe\" -ForceRun");
     assert(BuildRestorerCommandLine(L"p", L"s", 1, L"n", L"g", L"i", L"e", false).find(L"-ForceRun") == std::wstring::npos);
 
+    // 廉价预判：只要命令行里没有 --updated 子串就必须排除；允许多放行（交给 HasArgToken 精确判断），但不允许漏放行
+    assert(CmdLineMayHaveUpdated(L"x.exe --updated --force-run"));
+    assert(CmdLineMayHaveUpdated(L"x.exe --UPDATED"));
+    assert(CmdLineMayHaveUpdated(L"x.exe \"--updated\""));
+    assert(CmdLineMayHaveUpdated(L"--u--updated"));
+    assert(CmdLineMayHaveUpdated(L"x.exe --updated-foo"));
+    assert(!CmdLineMayHaveUpdated(nullptr));
+    assert(!CmdLineMayHaveUpdated(L""));
+    assert(!CmdLineMayHaveUpdated(L"x.exe --update"));
+    assert(!CmdLineMayHaveUpdated(L"x.exe --upda"));
+    assert(!CmdLineMayHaveUpdated(L"x.exe --type=renderer --lang=zh-CN"));
+    assert(CmdLineMayHaveUpdatedA("x.exe --updated --force-run"));
+    assert(CmdLineMayHaveUpdatedA("x.exe --UPDATED"));
+    assert(!CmdLineMayHaveUpdatedA(nullptr));
+    assert(!CmdLineMayHaveUpdatedA(""));
+    assert(!CmdLineMayHaveUpdatedA("--updat"));
+
     // 恢复器脚本：非空、以注释开头，且低于 MSVC 单个字符串字面量约 16 KB 的上限
     const char* script = RestoreScript();
     assert(std::strlen(script) > 1000 && std::strlen(script) < 16000);

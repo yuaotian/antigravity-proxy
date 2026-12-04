@@ -30,6 +30,46 @@ inline bool HasArgToken(const std::wstring& cmd, const std::wstring& token) {
     return false;
 }
 
+// 廉价预判：命令行里是否含有 "--updated" 子串（ASCII 不区分大小写，不分配内存）。
+// 宿主每次 CreateProcess 都要经过更新守护，绝大多数子进程没有该参数，必须先于任何初始化、字符串拷贝与文件访问把它们排除（#197）；
+// 只允许多放行（例如 --updated-foo），不允许漏放行，精确判断仍由 HasArgToken 负责。
+inline bool CmdLineMayHaveUpdated(const wchar_t* cmd) {
+    if (!cmd) return false;
+    const wchar_t kToken[] = L"--updated";
+    const size_t kLen = sizeof(kToken) / sizeof(kToken[0]) - 1;
+    for (const wchar_t* p = cmd; *p; ++p) {
+        size_t i = 0;
+        while (i < kLen && p[i]) {
+            wchar_t c = p[i];
+            if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + 32);
+            if (c != kToken[i]) break;
+            ++i;
+        }
+        if (i == kLen) return true;
+        if (!p[i]) return false;
+    }
+    return false;
+}
+
+// ANSI 版本：供 CreateProcessA Hook 使用，避免每次调用都先转码
+inline bool CmdLineMayHaveUpdatedA(const char* cmd) {
+    if (!cmd) return false;
+    const char kToken[] = "--updated";
+    const size_t kLen = sizeof(kToken) - 1;
+    for (const char* p = cmd; *p; ++p) {
+        size_t i = 0;
+        while (i < kLen && p[i]) {
+            char c = p[i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            if (c != kToken[i]) break;
+            ++i;
+        }
+        if (i == kLen) return true;
+        if (!p[i]) return false;
+    }
+    return false;
+}
+
 // 统一成反斜杠、小写并去掉末尾分隔符，便于做包含比较
 inline std::wstring NormDir(std::wstring d) {
     for (auto& c : d) if (c == L'/') c = L'\\';
