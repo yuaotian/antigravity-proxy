@@ -660,6 +660,7 @@ namespace Core {
         std::string uiLoadNotify = "once";    // 加载提示策略：once/none/messagebox，默认每个版本成功提示一次
         bool uiConversationSummary = true;     // 会话摘要位：IDE 主进程启动时写入钩子，在 Agent 聊天框标题行与输入框旁显示会话数据
         std::string uiClientHookMode = "asar";  // 钩子方式：asar=等长改写 app.asar 内 package.json 的 main（默认）；overlay=生成 resources/app 覆盖目录
+        bool uiClientUpdateGuard = true;       // 客户端更新守护（ui.client_update_guard）：桌面客户端自动更新时暂存并恢复 version.dll 与 config.json；默认开启，排查启动崩溃时可关闭以便二分（#197）
         bool uiClientHook = true;              // 桌面客户端主进程钩子：生成 resources/app 覆盖目录，打开客户端即自动注入界面翻译与会话摘要
         std::string buildVersion = "0";        // 来自 config.json 的 _version，用于更新检查比较
         UpdateConfig updates;                  // GitHub Release 更新检查配置（默认关闭）
@@ -855,6 +856,10 @@ namespace Core {
                     // 桌面客户端钩子开关：默认开启；只接受布尔值，其它类型按默认处理
                     if (ui.contains("client_hook") && ui["client_hook"].is_boolean()) {
                         uiClientHook = ui["client_hook"].get<bool>();
+                    }
+                    // 客户端更新守护开关：默认开启；只接受布尔值，其它类型按默认处理（排查 #197 类启动崩溃时可设为 false 做二分）
+                    if (ui.contains("client_update_guard") && ui["client_update_guard"].is_boolean()) {
+                        uiClientUpdateGuard = ui["client_update_guard"].get<bool>();
                     }
                     // 钩子方式：asar（默认）/ overlay；只接受字符串，忽略大小写与首尾空白，无效值回退 asar
                     uiClientHookMode = "asar";
@@ -1111,6 +1116,7 @@ namespace Core {
                              ", diagnostics.agent_ip_probe=" + std::string(diagnosticsAgentIpProbe ? "true" : "false") +
                              ", ui.load_notify=" + uiLoadNotify +
                              ", ui.conversation_summary=" + std::string(uiConversationSummary ? "true" : "false") +
+                             ", ui.client_update_guard=" + std::string(uiClientUpdateGuard ? "true" : "false") +
                              ", ui.client_hook=" + std::string(uiClientHook ? "true" : "false") +
                              ", ui.client_hook_mode=" + uiClientHookMode +
                              ", updates.enabled=" + std::string(updates.enabled ? "true" : "false") +

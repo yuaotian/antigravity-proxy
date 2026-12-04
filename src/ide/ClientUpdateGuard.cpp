@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/Config.hpp"
 #include "core/Logger.hpp"
 #include "ide/ClientUpdateGuardLogic.hpp"
 #include "ide/ClientUpdateRestorePs.hpp"
@@ -99,29 +100,78 @@ bool PrepareImpl(const std::wstring& app, const std::wstring& cmd, Job* job) {
 
 }  // namespace
 
-bool Prepare(LPCWSTR appName, LPCWSTR cmdLine, Job* job) {
-    const DWORD savedErr = GetLastError();
-    bool ok = false;
+// 更新守护挂在宿主每一次 CreateProcess 上，绝不能拖垮宿主进程（#197）。三层防线：
+// 1) 廉价预判：命令行里没有 "--updated" 就立即返回，不做任何初始化、字符串拷贝或文件访问；
+// 2) 配置开关：config.json 的 ui.client_update_guard=false 时整体关闭；
+// 3) 异常兜底：C++ 异常用 try/catch，访问违例等结构化异常用 SEH（MSVC 下 __try 所在函数不能有需要析构的对象，所以拆成单独的小函数）。
+namespace {
+
+bool PrepareCoreW(LPCWSTR appName, LPCWSTR cmdLine, Job* job) {
     try {
-        ok = PrepareImpl(appName ? appName : L"", cmdLine ? cmdLine : L"", job);
+        return PrepareImpl(appName ? appName : L"", cmdLine ? cmdLine : L"", job);
     } catch (...) {
-        ok = false;
+        return false;
     }
+}
+
+bool PrepareCoreA(LPCSTR appName, LPCSTR cmdLine, Job* job) {
+    try {
+        return PrepareImpl(AnsiToWide(appName), AnsiToWide(cmdLine), job);
+    } catch (...) {
+        return false;
+    }
+}
+
+#if defined(_MSC_VER)
+bool PrepareSafeW(LPCWSTR appName, LPCWSTR cmdLine, Job* job, bool* faulted) {
+    __try {
+        return PrepareCoreW(appName, cmdLine, job);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *faulted = true;
+        return false;
+    }
+}
+
+bool PrepareSafeA(LPCSTR appName, LPCSTR cmdLine, Job* job, bool* faulted) {
+    __try {
+        return PrepareCoreA(appName, cmdLine, job);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *faulted = true;
+        return false;
+    }
+}
+#else
+bool PrepareSafeW(LPCWSTR appName, LPCWSTR cmdLine, Job* job, bool* faulted) {
+    (void)faulted;
+    return PrepareCoreW(appName, cmdLine, job);
+}
+
+bool PrepareSafeA(LPCSTR appName, LPCSTR cmdLine, Job* job, bool* faulted) {
+    (void)faulted;
+    return PrepareCoreA(appName, cmdLine, job);
+}
+#endif
+
+}  // namespace
+
+bool Prepare(LPCWSTR appName, LPCWSTR cmdLine, Job* job) {
+    if (!CmdLineMayHaveUpdated(cmdLine)) return false;
+    if (!Core::Config::Instance().uiClientUpdateGuard) return false;
+    const DWORD savedErr = GetLastError();
+    bool faulted = false;
+    const bool ok = PrepareSafeW(appName, cmdLine, job, &faulted);
+    if (faulted) Core::Logger::Warn("客户端更新守护：处理更新安装器时发生结构化异常，已跳过（安装器照常运行）");
     SetLastError(savedErr);
     return ok;
 }
 
 bool PrepareA(LPCSTR appName, LPCSTR cmdLine, Job* job) {
+    if (!CmdLineMayHaveUpdatedA(cmdLine)) return false;
+    if (!Core::Config::Instance().uiClientUpdateGuard) return false;
     const DWORD savedErr = GetLastError();
-    bool ok = false;
-    try {
-        // 先做最便宜的判断，避免每次 CreateProcessA 都转码
-        if (IsClientMain() && cmdLine && std::string(cmdLine).find("--updated") != std::string::npos) {
-            ok = PrepareImpl(AnsiToWide(appName), AnsiToWide(cmdLine), job);
-        }
-    } catch (...) {
-        ok = false;
-    }
+    bool faulted = false;
+    const bool ok = PrepareSafeA(appName, cmdLine, job, &faulted);
+    if (faulted) Core::Logger::Warn("客户端更新守护：处理更新安装器时发生结构化异常，已跳过（安装器照常运行）");
     SetLastError(savedErr);
     return ok;
 }
