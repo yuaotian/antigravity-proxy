@@ -1543,6 +1543,13 @@ function Find-DesktopPluginSource {
 function Test-CompanionPlugins {
     param([string]$BaseDir)
     $product = Get-ProductOfDir $BaseDir
+    # Lite 精简包（包根目录带 README-LITE.md）不含配套插件，也不改写宿主入口：跳过插件与客户端入口检查，避免误报缺插件
+    # 标记目录默认是 doctor.ps1 所在目录（Lite 包根目录）；测试通过 $script:LiteMarkerDir 改指向夹具，避免在仓库 scripts 目录下造文件
+    $liteMarkerDir = if ($script:LiteMarkerDir) { $script:LiteMarkerDir } else { $PSScriptRoot }
+    if (Test-Path -LiteralPath (Join-Path $liteMarkerDir "README-LITE.md")) {
+        Add-Finding -Level "Info" -Code "LitePackage" -Message "当前为 Lite 精简包：无配套插件、不改写宿主文件，已跳过插件与客户端入口检查。" -Hint "需要状态栏、可视化设置、会话摘要和更新后自动恢复补丁时，请改用完整版发布包。"
+        return
+    }
     if ($product -eq "ide") {
         $ext = Get-IdeExtensionState -BaseDir $BaseDir
         $bundled = Get-BundledExtensionVersion

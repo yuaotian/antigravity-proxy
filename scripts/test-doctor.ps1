@@ -796,6 +796,49 @@ Reset-State
 
 # ---------------------------------------------------------------------------
 Write-Host ""
+Write-Host "== 用例 16b: Lite 精简包跳过配套插件检查（包根目录带 README-LITE.md） ==" -ForegroundColor White
+
+# 标记目录指向夹具：Test-CompanionPlugins 优先读 $script:LiteMarkerDir，避免在仓库 scripts 目录下造文件
+$realProfile16b = $env:USERPROFILE
+$home16b = Join-Path $script:FixtureRoot "home16b"
+New-Item -ItemType Directory -Path $home16b -Force | Out-Null
+$env:USERPROFILE = $home16b
+try {
+    $mark16b = Join-Path $script:FixtureRoot "lite-marker16b"
+    $ide16b = Join-Path $script:FixtureRoot "install-ide16b"
+    $desk16b = Join-Path $script:FixtureRoot "install-desktop16b"
+    foreach ($d in @($mark16b, $ide16b, $desk16b)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    New-PeStub -Path (Join-Path $ide16b "Antigravity IDE.exe")
+    New-PeStub -Path (Join-Path $desk16b "Antigravity.exe")
+    $script:LiteMarkerDir = $mark16b
+
+    # 没有 README-LITE.md：行为与完整版一致
+    Reset-State
+    Test-CompanionPlugins -BaseDir $ide16b
+    Assert-HasCode -Name "无 Lite 标记时 IDE 未装插件仍告警" -Code "IdeExtensionMissing" -Level "Warn"
+    Assert-NoCode -Name "无 Lite 标记时不出现 LitePackage" -Code "LitePackage"
+
+    # 有 README-LITE.md：只记录一条 Info，不再报插件与入口相关的告警
+    [IO.File]::WriteAllText((Join-Path $mark16b "README-LITE.md"), "lite")
+    Reset-State
+    Test-CompanionPlugins -BaseDir $ide16b
+    Assert-HasCode -Name "Lite 包（IDE）记录 LitePackage" -Code "LitePackage" -Level "Info"
+    Assert-NoCode -Name "Lite 包不报 IDE 缺插件" -Code "IdeExtensionMissing"
+
+    Reset-State
+    Test-CompanionPlugins -BaseDir $desk16b
+    Assert-HasCode -Name "Lite 包（桌面版）记录 LitePackage" -Code "LitePackage" -Level "Info"
+    Assert-NoCode -Name "Lite 包不报缺少桌面插件" -Code "DesktopPluginMissing"
+    Assert-NoCode -Name "Lite 包不报客户端入口未改写" -Code "ClientHookNotApplied"
+    Assert-NoCode -Name "Lite 包不报客户端目录非默认" -Code "ClientDirNonDefault"
+} finally {
+    $script:LiteMarkerDir = $null
+    $env:USERPROFILE = $realProfile16b
+}
+Reset-State
+
+# ---------------------------------------------------------------------------
+Write-Host ""
 Write-Host "== 用例 17: 原子写入、配置备份上限与 DLL 改名换入 ==" -ForegroundColor White
 $fx17 = New-Fixture
 $json17 = Join-Path $fx17.Install "config.json"

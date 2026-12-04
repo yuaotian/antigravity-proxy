@@ -72,6 +72,7 @@ https://github.com/yuaotian/antigravity-proxy/actions
 
 - `Build x64 (IDE + CLI)`：success
 - `Build x86 (IDE + CLI)`：success
+- Lite 精简版（`编译 Lite 精简版` / `打包 Lite 精简版` / `上传 Lite 精简版打包文件` 三个步骤，位于 Build x64 / x86 job 内）：已配置 `continue-on-error`，失败不会阻断 `Publish Release` 与 `Publish Open VSX`；发布后 Release 页应有 `*-ide-lite-*` 与 `*-cli-lite-*` 共 4 个 zip，缺失时排查后补传
 - `Publish Release`：success
 - `Publish Open VSX`：success
 

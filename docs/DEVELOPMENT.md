@@ -219,6 +219,9 @@
 # 显式声明跳过测试（也是默认行为）
 .\build.ps1 -SkipTests
 
+# Lite 精简版（只含代理核心，不改写宿主文件；产物在 output-lite\，详见 docs/lite-build.md）
+.\build.ps1 -Lite
+
 # 查看帮助
 .\build.ps1 -Help
 ```

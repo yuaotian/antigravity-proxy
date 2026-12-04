@@ -34,7 +34,12 @@
 #include "../network/TrafficMonitor.hpp"
 #include "../injection/ProcessInjector.hpp"
 #include "ProcessName.hpp"
+#ifdef AGP_LITE
+// 精简构建：客户端更新守护不参与编译，由空实现承接（见 src/ide/AgpLiteStubs.hpp）
+#include "../ide/AgpLiteStubs.hpp"
+#else
 #include "../ide/ClientUpdateGuard.hpp"
+#endif
 
 using Hooks::GetCreateProcessTargetBaseNameA;
 using Hooks::IsAcpServerChainChildName;

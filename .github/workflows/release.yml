@@ -124,6 +124,50 @@ jobs:
         "cli_zip_path=$cliZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "vsix_path=$vsix" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+    # Lite 精简版（#195）：只含代理核心，不改写宿主文件、无配套插件。
+    # 使用独立的构建目录与输出目录（build-<arch>-lite / output-lite）；失败不阻断完整版与 Open VSX 发布，
+    # 但需在 Release 页确认 *-lite-* 资产齐全，缺失时手动补传。
+    - name: 编译 Lite 精简版
+      id: lite_build
+      continue-on-error: true
+      shell: pwsh
+      run: .\build.ps1 -Lite -Clean -Config Release -Arch ${{ matrix.arch }} -SkipTests
+
+    - name: 打包 Lite 精简版
+      id: lite_package
+      if: steps.lite_build.outcome == 'success'
+      continue-on-error: true
+      shell: pwsh
+      env:
+        RELEASE_TAG: ${{ steps.prepare_version.outputs.release_tag }}
+        TARGET_ARCH: ${{ matrix.arch }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $packageDir = Join-Path $env:RUNNER_TEMP "release-packages-lite"
+        .\scripts\package-release-lite.ps1 `
+          -Version $env:RELEASE_TAG `
+          -Arch $env:TARGET_ARCH `
+          -OutputDir (Join-Path $env:GITHUB_WORKSPACE "output-lite") `
+          -DestinationDir $packageDir | Out-Host
+
+        $ideZip = Join-Path $packageDir "antigravity-proxy-$($env:RELEASE_TAG)-ide-lite-win-$($env:TARGET_ARCH).zip"
+        $cliZip = Join-Path $packageDir "antigravity-proxy-$($env:RELEASE_TAG)-cli-lite-win-$($env:TARGET_ARCH).zip"
+        "lite_ide_zip=$ideZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "lite_cli_zip=$cliZip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: 上传 Lite 精简版打包文件
+      if: steps.lite_package.outcome == 'success'
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: release-asset-lite-${{ matrix.arch }}
+        path: |
+          ${{ steps.lite_package.outputs.lite_ide_zip }}
+          ${{ steps.lite_package.outputs.lite_cli_zip }}
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+
     - name: 上传 IDE 打包文件
       uses: actions/upload-artifact@v7
       with:

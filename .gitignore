@@ -49,6 +49,9 @@ Ankh.NoLoad
 
 #输出文件
 output/
+output-lite/
+build-x64-lite/
+build-x86-lite/
 log/
 
 *.zip
@@ -75,3 +78,5 @@ agy_path.txt
 .tmp*/
 
 docs/*
+# Lite 精简版说明：随 Lite 包发布为 README-LITE.md，build.ps1 -Lite 依赖它，必须进入版本库
+!docs/lite-build.md

@@ -14,9 +14,14 @@
 #include "core/LoadStatus.hpp"
 #include "core/Logger.hpp"
 #include "hooks/ProcessName.hpp"
+#ifdef AGP_LITE
+// 精简构建：四个 IDE 模块不参与编译，调用点由空实现承接（见 src/ide/AgpLiteStubs.hpp）
+#include "ide/AgpLiteStubs.hpp"
+#else
 #include "ide/ConversationSummaryPatch.hpp"
 #include "ide/ClientHookPatch.hpp"
 #include "ide/IdeExtensionPrompt.hpp"
+#endif
 #include "ide/PatchFileUtil.hpp"
 #include "update/UpdateChecker.hpp"
 
@@ -277,6 +282,9 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
         VersionProxy::Initialize();  // 空操作，保持接口兼容
         
         Core::Logger::Info("Antigravity-Proxy DLL 已加载 (模拟 version.dll)");
+#ifdef AGP_LITE
+        Core::Logger::Info("构建类型：lite 精简版（无会话摘要 / 桌面客户端钩子 / 更新守护 / 插件安装提示，不改写宿主文件）");
+#endif
         Core::Logger::Info(IsOpenUrlProtocolLaunch()
             ? "启动类型：协议启动"
             : "启动类型：普通启动");

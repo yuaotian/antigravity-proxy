@@ -180,6 +180,7 @@ Download from [Releases](https://github.com/yuaotian/antigravity-proxy/releases)
 | `antigravity-proxy-vX-ide-win-x64.zip` | Antigravity IDE (`Antigravity IDE.exe`), Antigravity desktop (`Antigravity.exe`) |
 | `antigravity-proxy-vX-cli-win-x64.zip` | Antigravity CLI (`agy.exe`) |
 | `antigravity-proxy-vX-ide-extension-win-x64.vsix` | IDE companion extension (already included in `ide/` of the IDE package) |
+| `antigravity-proxy-vX-ide-lite-win-x64.zip` / `antigravity-proxy-vX-cli-lite-win-x64.zip` | **Lite build**: proxy core only, no host-file rewriting, no companion extension; use it only when the full build is blocked by EDR / antivirus, see [docs/lite-build.md](docs/lite-build.md) (Chinese) |
 | `SHA256SUMS.txt` | Checksum list |
 
 **Extract it outside the install directory** (e.g. `%LOCALAPPDATA%\antigravity-proxy\`); you will need these files later to repair the patch. Then pick one:
@@ -407,6 +408,7 @@ For more troubleshooting steps see [docs/troubleshooting.md](docs/troubleshootin
 | [docs/acp.md](docs/acp.md) | Proxy for Antigravity used via ACP in other editors (agy acp / agy-acp-server) |
 | [docs/wsl.md](docs/wsl.md) | WSL alternatives |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Building, how it works, further development |
+| [docs/lite-build.md](docs/lite-build.md) | Lite build: differences from the full build, usage and which one to choose (Chinese) |
 
 ## Build
 
