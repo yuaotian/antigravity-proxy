@@ -1364,3 +1364,16 @@ html[data-agp-busy] .g-busybar { display: block; }
   .g-rq-wrap:has(> .g-rq-drawer) { grid-template-columns: minmax(0, 1fr); }
   .g-rq-drawer { position: static; max-height: none; }
 }
+
+/* 单轮聊天轨迹：默认关闭的勾选项与只读内容块 */
+.g-tr-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; cursor: pointer; }
+.g-tr-toggle input { margin: 0; }
+.g-tr { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.g-tr-block { display: flex; flex-direction: column; gap: 2px; }
+.g-tr-pre { margin: 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-3, rgba(0,0,0,.25)); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+.g-tr-steps { display: flex; flex-direction: column; gap: 6px; }
+.g-tr-step { border: 1px solid var(--border-soft); border-radius: 8px; padding: 6px 8px; }
+.g-tr-step > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.g-tr-step > summary::-webkit-details-marker { display: none; }
+.g-tr-step > summary b { font-size: 12px; overflow-wrap: anywhere; }
+.g-tr-step > summary .g-s { margin-left: auto; }

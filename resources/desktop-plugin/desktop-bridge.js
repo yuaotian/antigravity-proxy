@@ -312,6 +312,21 @@
     emitToApp({ type: "requestItemUpdate", date, id: rid, item });
   }
 
+  /** 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）：只读本地库，助手最终回复不在库中。 */
+  async function fetchChatTurn(msg) {
+    const sessionId = String(msg.sessionId || ""), gen = Number(msg.gen);
+    let item = null;
+    try { item = (await callServerTool("monitor_get_chat_turn", { sessionId, gen }))?.chatTurn?.item || null; } catch { /* 读不到按未知处理 */ }
+    emitToApp({ type: "chatTurnUpdate", sessionId, gen, item });
+  }
+
+  /** 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录。 */
+  async function fetchAccountArchive(clear) {
+    let archive = [];
+    try { archive = (await callServerTool(clear ? "monitor_clear_account_archive" : "monitor_get_account_archive", {}))?.accountArchive?.archive || []; } catch { /* 旧版服务端没有该工具 */ }
+    emitToApp({ type: "accountArchiveUpdate", archive });
+  }
+
   /** 写入本端设置；结果以 saveResult 告知页面。 */
   async function saveConfigViaHost(patch) {
     try {
@@ -424,6 +439,9 @@
         case "getSessionActivity": void fetchActivity(msg.hostSource, msg.sessionId); break;
         case "getRequestsDay": void fetchRequestsDay(msg); break;
         case "getRequestLogItem": void fetchRequestItem(msg); break;
+        case "getChatTurn": void fetchChatTurn(msg); break;
+        case "getAccountArchive": void fetchAccountArchive(false); break;
+        case "clearAccountArchive": void fetchAccountArchive(true); break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

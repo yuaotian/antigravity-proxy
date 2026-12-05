@@ -54,7 +54,7 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore, AccountArchive } = require("./lib/monitorShared");
 const HttpClient = require("./lib/httpClient");
 const { buildUsageView } = require("./lib/usageView");
 
@@ -404,11 +404,21 @@ function activate(context) {
     getOptimizerUsage: (/** @type {any} */ prices) => optimizer.usageSummary({ prices, days: 140 }),
     // 「请求事件」全部会话模式：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天）
     getRequestsDay: (/** @type {string} */ date) => summaryData.requestsForDay(date),
+    // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）：只读本地库，助手最终回复不在库中
+    getChatTurn: (/** @type {string} */ sessionId, /** @type {number} */ gen) => summaryData.turnTrace(sessionId, gen),
     requestLogDays: () => optimizer.requestLogDays(),
     requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, opts),
     requestLogItem: (/** @type {string} */ date, /** @type {string} */ id) => optimizer.requestLogItem(date, id),
     // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
-    getHostMeta: () => summaryBridge.readHostMeta("ide"),
+    getHostMeta: () => {
+      const meta = summaryBridge.readHostMeta("ide");
+      // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
+      try { const accs = meta?.account ? [meta.account] : meta?.accounts || []; if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+      return meta;
+    },
+    // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录
+    getAccountArchive: () => accountArchive.list(),
+    clearAccountArchive: () => { accountArchive.clear(); },
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     t: tr,
     lang: currentLang,
@@ -417,6 +427,8 @@ function activate(context) {
 
   // ---- 会话摘要位：version.dll 把注入脚本挂进 Agent 聊天页，本插件提供只读数据桥与设置读写 ----
   const summaryData = new SummaryDataMod.SummaryData();
+  // 多账号档案：只存白名单字段与脱敏邮箱；IDE 与桌面客户端共用同一份本地文件
+  const accountArchive = AccountArchive.createAccountArchive({ file: path.join(require("os").homedir(), ".gemini", "antigravity-proxy", "account-archive.json") });
   // 模型价目同步：缓存放在插件全局存储；到期才联网（每天至多成功一次），只取官方价目；关闭 priceSync 后不联网，失败静默
   const priceSyncFile = path.join(context.globalStorageUri.fsPath, "price-sync.json");
   const syncPrices = async () => {

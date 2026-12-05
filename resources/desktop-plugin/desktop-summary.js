@@ -15,6 +15,8 @@ const { SummaryData } = shared("summary-data.js", "../shared");
 const { SummaryBridge } = shared("summaryBridge.js", "../ide-extension/lib");
 const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
 const { readSessionActivity } = shared("session-activity.js", "../shared");
+// 多账号档案：按脱敏邮箱归档观测到的账号与额度快照（IDE 与客户端共用同一份本地文件）
+const AccountArchive = shared("account-archive.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
 // 界面翻译语言偏好（IDE 与桌面共用的 i18n-pref.json）：面板语言为 auto 时据此决定显示语言
@@ -142,6 +144,8 @@ function createDesktopSummary(opts = {}) {
   const file = path.join(dataDir, "summary-settings.json");
   const priceFile = path.join(dataDir, "price-sync.json");
   const data = opts.data || new SummaryData({ homeDir: home });
+  // 多账号档案文件与 IDE 共用（~/.gemini/antigravity-proxy/account-archive.json）
+  const accountArchive = AccountArchive.createAccountArchive({ file: path.join(root(home), "account-archive.json") });
   function read() {
     // 仅 ENOENT 触发一次性迁移。现有文件损坏时保留现场，不覆盖用户设置。
     let text;
@@ -235,9 +239,20 @@ function createDesktopSummary(opts = {}) {
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";
   let closed = false;
-  return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => bridge ? bridge.readHostMeta("desktop", id) : { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
+  return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => {
+    if (!bridge) return { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null };
+    const meta = bridge.readHostMeta("desktop", id);
+    // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
+    try { const accs = meta?.account ? [meta.account] : meta?.accounts || []; if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+    return meta;
+  },
+    // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录
+    getAccountArchive: () => { try { return accountArchive.list(); } catch { return []; } },
+    clearAccountArchive: () => { try { accountArchive.clear(); } catch { /* ignore */ } },
     // 「请求事件」按天取数：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天），供监控页消息通道使用
     requestsForDay: (date) => { try { return data.requestsForDay(date); } catch { return null; } },
+    // 单轮轨迹（用户输入、思考摘要、工具调用与错误）：桌面端与 IDE 共用同一份只读解析
+    getChatTurn: (sessionId, gen) => { try { return data.turnTrace ? data.turnTrace(sessionId, gen) : null; } catch { return null; } },
     requestLogDays: () => { try { return optimizer.requestLogDays ? optimizer.requestLogDays() : null; } catch { return null; } },
     requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, opts) : null; } catch { return null; } },
     requestLogItem: (date, id) => { try { return optimizer.requestLogItem ? optimizer.requestLogItem(date, id) : null; } catch { return null; } },

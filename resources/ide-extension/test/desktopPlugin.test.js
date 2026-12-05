@@ -232,6 +232,9 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     requestLogList: (date, opts) => { calls.push(["list", date, opts]); return [{ id: "o1", ok: true }]; },
     requestLogDays: () => [{ date: "20261205", count: 1 }],
     requestLogItem: (date, id) => { calls.push(["item", date, id]); return { id, model: "M" }; },
+    getChatTurn: (sessionId, gen) => { calls.push(["turn", sessionId, gen]); return { gen, user: { text: "hi", truncated: false }, steps: [], count: 0 }; },
+    getAccountArchive: () => [{ id: "0123456789abcdef", email: "a***@e.com" }],
+    clearAccountArchive: () => { calls.push(["clearArchive"]); },
   };
   const server = DesktopServer.createDesktopMcpServer({ stateDir, usageClient });
   try {
@@ -252,6 +255,19 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     // 超长 id 截断到 16 字符，避免把任意字符串透传给读取层
     await call("monitor_get_request_item", { date: "20261205", id: "x".repeat(40) });
     assert.equal(calls.at(-1)[2].length, 16);
+    // 单轮轨迹：会话 ID 限长、生成序号必须是安全整数
+    const turn = await call("monitor_get_chat_turn", { sessionId: "s".repeat(80), gen: 7 });
+    assert.equal(turn.chatTurn.sessionId.length, 64);
+    assert.equal(turn.chatTurn.item.gen, 7);
+    assert.deepEqual(calls.at(-1), ["turn", "s".repeat(64), 7]);
+    const badTurn = await call("monitor_get_chat_turn", { sessionId: "s1", gen: -1 });
+    assert.equal(badTurn.chatTurn.item, null);
+    // 多账号档案：读取与清空都走宿主
+    const archive = await call("monitor_get_account_archive", {});
+    assert.equal(archive.accountArchive.archive[0].email, "a***@e.com");
+    const cleared = await call("monitor_clear_account_archive", {});
+    assert.deepEqual(cleared.accountArchive.archive, []);
+    assert.deepEqual(calls.at(-1), ["clearArchive"]);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

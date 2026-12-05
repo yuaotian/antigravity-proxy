@@ -24,6 +24,8 @@ const SessionReaderMod = loadModule("./shared/session-reader.js", "../../shared/
 const SummaryDataMod = loadModule("./shared/summary-data.js", "../../shared/summary-data.js");
 const SummaryCore = loadModule("../media/summary-core.js", "../../shared/summary-core.js");
 const SessionActivity = loadModule("./shared/session-activity.js", "../../shared/session-activity.js");
+// 多账号档案：按脱敏邮箱归档观测到的账号与额度快照（IDE 与客户端共用同一份本地文件）
+const AccountArchive = loadModule("./shared/account-archive.js", "../../shared/account-archive.js");
 
 // 模型价目同步：从 models.dev 取官方价目并精简缓存（纯逻辑，联网由调用方注入 fetcher）
 const PriceSync = loadModule("./shared/price-sync.js", "../../shared/price-sync.js");
@@ -38,6 +40,7 @@ module.exports = {
   SummaryDataMod,
   SummaryCore,
   SessionActivity,
+  AccountArchive,
   PriceSync,
   PromptOptimizerCore,
 };

@@ -1325,6 +1325,15 @@
         // 单条语义优化请求详情（已脱敏、限长）
         if (Pages && Pages.applyRequestItem) Pages.applyRequestItem(msg);
         break;
+      case "chatTurnUpdate":
+        // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）；页面按当前行丢弃迟到结果
+        if (Pages && Pages.applyChatTurn) Pages.applyChatTurn(msg);
+        break;
+      case "accountArchiveUpdate":
+        // 多账号档案（只读快照）；账号页直接读 state
+        state.accountArchive = Array.isArray(msg.archive) ? msg.archive : [];
+        scheduleBackgroundRender();
+        break;
       case "toast":
         showToast(msg.kind, msg.text);
         break;

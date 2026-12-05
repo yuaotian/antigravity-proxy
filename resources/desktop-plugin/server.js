@@ -522,6 +522,31 @@ function createDesktopMcpServer(opts = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "monitor_get_chat_turn",
+      title: "Read One Chat Turn Trace",
+      description: "App-only read of one chat turn's locally stored trace: user input, thinking summary, tool calls and errors. The assistant's final reply is not stored locally.",
+      inputSchema: {
+        type: "object",
+        properties: { sessionId: { type: "string", maxLength: 64 }, gen: { type: "number" } },
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_get_account_archive",
+      title: "Read Account Archive",
+      description: "App-only read of locally archived account snapshots (masked email, plan, last quota sample).",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_clear_account_archive",
+      title: "Clear Account Archive",
+      description: "App-only deletion of the local account archive file contents.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "monitor_save_config",
       title: "Save Summary Settings and Prices",
       description: "App-only tool saving desktop summary settings and user prices in this plugin's own data directory.",
@@ -892,6 +917,24 @@ function createDesktopMcpServer(opts = {}) {
         const rid = String(args.id || "").slice(0, 16);
         const item = usageClient.requestLogItem ? usageClient.requestLogItem(date, rid) : null;
         return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { requestItem: { date, id: rid, item } } } };
+      }
+
+      if (name === "monitor_get_chat_turn") {
+        // 单轮轨迹：只读本地会话库，字段已在解析层脱敏限长；助手最终回复不在库中
+        const sessionId = String(args.sessionId || "").slice(0, 64);
+        const gen = Number(args.gen);
+        const item = Number.isSafeInteger(gen) && gen >= 0 && usageClient.getChatTurn ? usageClient.getChatTurn(sessionId, gen) : null;
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { chatTurn: { sessionId, gen: Number.isSafeInteger(gen) ? gen : null, item } } } };
+      }
+
+      if (name === "monitor_get_account_archive") {
+        const archive = usageClient.getAccountArchive ? usageClient.getAccountArchive() : [];
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { accountArchive: { archive } } } };
+      }
+
+      if (name === "monitor_clear_account_archive") {
+        if (usageClient.clearAccountArchive) usageClient.clearAccountArchive();
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { accountArchive: { archive: [] } } } };
       }
 
       if (name === "monitor_save_config") {

@@ -80,7 +80,19 @@ function smoke() {
     q('[data-f="rq:close"]').click();
     q('[data-f="rq:row:s1:1"]').click();
     check(q(".g-rq-drawer").textContent.includes("ChatModel") && q(".g-rq-drawer").textContent.includes(t("mon.g.rqChatNoBody")), "聊天行只说明元数据原因");
-    verdict.textContent = "导航、错误筛选、复制白名单与按天请求视图已验证";
+    // 单轮轨迹默认关闭；勾选后才向宿主取数，回包后展示用户输入与工具调用
+    check(!q('[data-f="rq:trtoggle"]').checked, "轨迹必须默认关闭");
+    q('[data-f="rq:trtoggle"]').click();
+    check(window.sent.at(-1).type === "getChatTurn" && window.sent.at(-1).gen === 1, "勾选后才请求单轮轨迹");
+    window.receive({ type: "chatTurnUpdate", sessionId: "s1", gen: 1, item: {
+      gen: 1, user: { text: "USER-TRACE-TEXT", truncated: false },
+      steps: [{ idx: 2, type: 15, name: "view_file", args: '{"p":1}', thought: "THINK-TRACE", status: "", result: null, error: null }], count: 1 } });
+    check(q(".g-rq-drawer").textContent.includes("USER-TRACE-TEXT") && q(".g-rq-drawer").textContent.includes("view_file") && q(".g-rq-drawer").textContent.includes("THINK-TRACE"), "轨迹内容应渲染");
+    // 账号页：归档账号只读展示
+    q('.g-rail [data-v="ac"]').click();
+    window.receive({ type: "accountArchiveUpdate", archive: [{ id: "0123456789abcdef", name: "甲", email: "a***@e.com", plan: { id: "g1-pro" }, lastSeenAt: Date.now(), groups: [{ id: "gemini", five: { frac: 0.4, resetMs: null }, week: { frac: 0.8, resetMs: null } }] }] });
+    check(document.body.textContent.includes("a***@e.com"), "账号页应显示归档账号（脱敏邮箱）");
+    verdict.textContent = "导航、错误筛选、复制白名单、按天请求、单轮轨迹与账号档案已验证";
     verdict.dataset.result = "pass";
   } catch (err) { verdict.textContent = err.message; verdict.dataset.result = "fail"; }
 }

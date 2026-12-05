@@ -572,6 +572,8 @@
      * chat 为聊天请求元数据，opt 为语义优化请求摘要（均来自宿主，页面不直接读库）。
      */
     const uiRqAll = { on: false, date: "", q: "", kind: "", ok: "", days: null, chat: null, opt: null, loading: false, item: null, itemId: "", itemKey: "", tab: "sum", copied: "" };
+    // 单轮聊天轨迹：默认关闭，只在用户显式勾选后向宿主取数（本地库只读）
+    const uiTr = { on: false, key: "", loading: false, item: null };
     const pad2 = (n) => String(n).padStart(2, "0");
     /** 本地自然日键 YYYYMMDD（与宿主请求日志一致） */
     const todayKey = () => { const d = new Date(); return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`; };
@@ -727,6 +729,11 @@
       uiRqAll.itemKey = "";
       uiRqAll.tab = "sum";
       uiRqAll.copied = "";
+      // 单轮轨迹默认关闭；换一条请求即收起，避免把上一轮的正文留在界面上
+      uiTr.on = false;
+      uiTr.loading = false;
+      uiTr.item = null;
+      uiTr.key = kind === "chat" ? `${row.sid}:${row.gen}` : "";
       rerender();
       if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
     }
@@ -735,7 +742,54 @@
       uiRqAll.item = null;
       uiRqAll.itemId = "";
       uiRqAll.itemKey = "";
+      uiTr.on = false;
+      uiTr.loading = false;
+      uiTr.item = null;
+      uiTr.key = "";
       rerender();
+    }
+
+    /** 宿主回包：单轮轨迹；迟到或与当前行不一致的结果直接丢弃 */
+    function applyChatTurn(msg) {
+      if (!uiTr.on || !uiTr.key) return;
+      if (`${msg.sessionId}:${msg.gen}` !== uiTr.key) return;
+      uiTr.item = msg.item || null;
+      uiTr.loading = false;
+      rerender();
+    }
+
+    /** 勾选/取消：勾选时才向宿主取数；取消即丢弃已取到的内容 */
+    function setChatTurn(on) {
+      uiTr.on = on;
+      uiTr.item = null;
+      uiTr.loading = false;
+      const cur = uiRqAll.item && uiRqAll.item.kind === "chat" ? uiRqAll.item.row : null;
+      if (on && cur) {
+        uiTr.key = `${cur.sid}:${cur.gen}`;
+        uiTr.loading = true;
+        post({ type: "getChatTurn", sessionId: cur.sid, gen: cur.gen });
+      }
+      rerender();
+    }
+
+    /** 单轮轨迹渲染：用户输入 + 思考摘要 + 工具调用/结果 + 错误；字段已在宿主侧脱敏限长 */
+    function chatTraceBody(cur) {
+      const item = uiTr.key === `${cur.sid}:${cur.gen}` ? uiTr.item : null;
+      if (uiTr.loading) return h("p", { class: "g-s", text: t("mon.loading") });
+      if (!item) return h("p", { class: "g-s", text: t("mon.g.trNone") });
+      const pre = (text) => h("pre", { class: "g-tr-pre", text });
+      const block = (label, text, truncated) => (text ? h("div", { class: "g-tr-block" },
+        h("span", { class: "g-rq-role", text: label }), pre(text), truncated ? h("p", { class: "g-s", text: t("mon.g.trTruncated") }) : null) : null);
+      return h("div", { class: "g-tr" },
+        item.user ? block(t("mon.g.trUser"), item.user.text, item.user.truncated) : null,
+        item.steps && item.steps.length ? h("div", { class: "g-tr-steps" }, item.steps.map((s) => {
+          const title = [s.name, s.status].filter(Boolean).join(" · ") || `#${s.idx}`;
+          return h("details", { class: "g-tr-step" }, h("summary", {}, h("b", { class: "g-mono", text: title }), h("span", { class: "g-s", text: `#${s.idx}` })),
+            block(t("mon.g.trThought"), s.thought, s.thoughtTruncated),
+            block(t("mon.g.trArgs"), s.args, s.argsTruncated),
+            block(t("mon.g.trResult"), s.result, s.resultTruncated),
+            block(t("mon.g.trError"), s.error, s.errorTruncated));
+        })) : h("p", { class: "g-s", text: t("mon.g.trNone") }));
     }
 
     /** 复制给 AI 排错的精简 Markdown（只含已脱敏的请求与响应摘要） */
@@ -781,7 +835,12 @@
             kv(t("mon.cacheRead"), Core.formatCount(cur.cache)),
             kv(t("mon.g.rqThOut"), Core.formatCount(cur.output)),
             kv(t("mon.g.rqStatus"), cur.error ? t("mon.g.rqErr") : t("mon.g.rqOk")),
-            h("p", { class: "g-s", text: t("mon.g.rqChatNoBody") })));
+            h("p", { class: "g-s", text: t("mon.g.rqChatNoBody") }),
+            // 单轮轨迹默认关闭：勾选后才读取本地库里的用户输入、思考摘要与工具调用
+            h("label", { class: "g-tr-toggle" }, h("input", { type: "checkbox", checked: uiTr.on, "data-f": "rq:trtoggle",
+              on: { change: (e) => setChatTurn(e.target.checked === true) } }), h("span", { text: t("mon.g.trRead") })),
+            h("p", { class: "g-s", text: t("mon.g.trReadHint") }),
+            uiTr.on ? chatTraceBody(cur) : null));
       }
       // 语义优化：拿不到（加载中 / 读不到）与有数据分开显示
       const rec = item;
@@ -1315,7 +1374,33 @@
     }
 
     let quotaExampleOpen = false;
+    let archiveAsked = false;
+    let archiveClearArmed = false;
+    /** 归档账号卡：脱敏邮箱、套餐、最近采样与额度快照（可展开） */
+    function archiveCard(a) {
+      const plan = (a && a.plan) || {};
+      const groups = Array.isArray(a && a.groups) ? a.groups : [];
+      const stamp = a && a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString(document.documentElement.lang || undefined) : "";
+      return card("c6", "user", (a && (a.name || a.email)) || t("mon.g.acUnknown"), "",
+        h("div", { class: "g-s g-mono", text: (a && a.email) || "—" }),
+        h("div", { class: "g-qhead" }, h("span", { class: "g-chip", text: planTier(plan) }),
+          h("span", { class: "g-s", text: stamp ? t("mon.g.acArchiveSeen", { time: stamp }) : "—" })),
+        groups.length ? h("details", {},
+          h("summary", {}, t("mon.g.acArchiveTitle")),
+          groups.map((g) => h("div", { class: "g-qrow" },
+            h("div", { class: "g-qhead" }, h("b", { text: quotaGroupName(g.id) })),
+            quotaRow(t("mon.g.acFive"), realSlot(g.five)),
+            quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null);
+    }
+
     function buildAccount() {
+      // 首次打开账号页时向宿主取一次归档（只读）；失败时页面按空态显示
+      if (state.accountArchive === undefined && !archiveAsked) {
+        archiveAsked = true;
+        // 页面独立渲染（单测/预览）可能没有消息通道，此时按空档案显示
+        if (typeof post === "function") post({ type: "getAccountArchive" });
+      }
+      const archive = Array.isArray(state.accountArchive) ? state.accountArchive : [];
       const meta = state.hostMeta || {};
       const q = meta.quota;
       // 单一账号用 account；多账号（不同窗口不同账号）用 accounts，每条自带额度分组
@@ -1339,6 +1424,17 @@
           quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
         // 示例只在没有任何真实账号与额度时出现
         !hasAccounts && !hasData ? example() : null,
+        // 多账号档案：只读回看；真正切换登录仍需在宿主重新登录
+        h("div", { class: "g-bar" }, h("b", { text: t("mon.g.acArchiveTitle") }), h("span", { class: "g-sp" }),
+          h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", on: { click: () => { archiveAsked = true; post({ type: "getAccountArchive" }); } } }, ic("refresh")),
+          h("button", { type: "button", class: "g-btn", "data-f": "ac:clearArchive", on: { click: () => {
+            if (!archiveClearArmed) { archiveClearArmed = true; rerender(); return; }
+            archiveClearArmed = false;
+            post({ type: "clearAccountArchive" });
+          } } }, ic("x"), archiveClearArmed ? t("mon.g.acArchiveConfirm") : t("mon.g.acArchiveClear"))),
+        h("p", { class: "g-s", text: t("mon.g.acArchiveHint") }),
+        archive.length ? h("div", { class: "g-bento" }, archive.map((a) => archiveCard(a)))
+          : h("div", { class: "g-empty", text: t("mon.g.acArchiveEmpty") }),
         h("p", { class: "g-s g-pane-desc", text: t("mon.g.acTones") }));
     }
 
@@ -1572,8 +1668,8 @@
     /** 页面 id → 渲染函数；尚未实现的页面由 monitor.js 回落到旧板块 */
     const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
-    // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求与单条详情
-    return { builders, ic, applyRequestsDay, applyRequestItem };
+    // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求、单条详情与单轮轨迹
+    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn };
   }
 
   win.AGPMonitorPages = { create };

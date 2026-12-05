@@ -40,6 +40,9 @@ class MonitorPanel {
    * @property {() => any} [getUserPrices]
    * @property {(prices: any) => any} [getOptimizerUsage] 语义优化用量（本机账本）：概览「语义优化」卡与热力图日详情
    * @property {(date: string) => any} [getRequestsDay] 「请求事件」按天的聊天请求元数据（不读正文列）
+   * @property {(sessionId: string, gen: number) => any} [getChatTurn] 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）
+   * @property {() => any[]} [getAccountArchive] 多账号档案（只读快照，脱敏邮箱）
+   * @property {() => void} [clearAccountArchive] 清空多账号档案
    * @property {() => any} [requestLogDays] 语义优化请求日志：有记录的日期
    * @property {(date: string, opts: any) => any} [requestLogList] 语义优化请求日志：某天的摘要列表
    * @property {(date: string, id: string) => any} [requestLogItem] 语义优化请求日志：单条完整请求与响应
@@ -335,6 +338,27 @@ class MonitorPanel {
         let item = null;
         try { item = this.deps.requestLogItem?.(date, id) || null; } catch { item = null; }
         this.post({ type: "requestItemUpdate", date, id, item });
+        break;
+      }
+      case "getChatTurn": {
+        // 单轮聊天轨迹：只读本地库；会话 ID 与生成序号做白名单校验，读不到按未知处理
+        const sessionId = String(msg.sessionId || "");
+        const gen = Number(msg.gen);
+        const okId = /^[a-f0-9-]{8,64}$/i.test(sessionId);
+        const item = okId && Number.isSafeInteger(gen) && gen >= 0 ? this.deps.getChatTurn?.(sessionId, gen) || null : null;
+        this.post({ type: "chatTurnUpdate", sessionId, gen: Number.isSafeInteger(gen) ? gen : null, item });
+        break;
+      }
+      case "getAccountArchive": {
+        // 多账号档案：宿主侧只读快照；没有档案时返回空数组，不虚构
+        let archive = [];
+        try { archive = this.deps.getAccountArchive?.() || []; } catch { archive = []; }
+        this.post({ type: "accountArchiveUpdate", archive });
+        break;
+      }
+      case "clearAccountArchive": {
+        try { this.deps.clearAccountArchive?.(); } catch { /* 清空失败按未变更处理 */ }
+        this.post({ type: "accountArchiveUpdate", archive: [] });
         break;
       }
       case "savePrices":
