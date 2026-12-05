@@ -26,6 +26,8 @@ const SummaryCore = loadModule("../media/summary-core.js", "../../shared/summary
 const SessionActivity = loadModule("./shared/session-activity.js", "../../shared/session-activity.js");
 // 多账号档案：按脱敏邮箱归档观测到的账号与额度快照（IDE 与客户端共用同一份本地文件）
 const AccountArchive = loadModule("./shared/account-archive.js", "../../shared/account-archive.js");
+// 语言服务器会话内容：聊天页走 Connect 流式接口拿用户输入与助手最终回复（本地库没有助手正文）
+const AgentState = loadModule("./shared/agent-state.js", "../../shared/agent-state.js");
 
 // 模型价目同步：从 models.dev 取官方价目并精简缓存（纯逻辑，联网由调用方注入 fetcher）
 const PriceSync = loadModule("./shared/price-sync.js", "../../shared/price-sync.js");
@@ -41,6 +43,7 @@ module.exports = {
   SummaryCore,
   SessionActivity,
   AccountArchive,
+  AgentState,
   PriceSync,
   PromptOptimizerCore,
 };

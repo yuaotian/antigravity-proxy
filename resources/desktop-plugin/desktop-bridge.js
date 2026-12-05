@@ -327,6 +327,14 @@
     emitToApp({ type: "accountArchiveUpdate", archive });
   }
 
+  /** 语言服务器会话内容：用户输入与助手最终回复；失败按不可用返回。 */
+  async function fetchAgentState(msg) {
+    const sessionId = String(msg.sessionId || "");
+    let state = null;
+    try { state = (await callServerTool("monitor_get_agent_state", { sessionId }))?.agentState?.state || null; } catch { /* 读不到按未知处理 */ }
+    emitToApp({ type: "agentStateUpdate", sessionId, state: state || { ok: false, reason: "unavailable" } });
+  }
+
   /** 写入本端设置；结果以 saveResult 告知页面。 */
   async function saveConfigViaHost(patch) {
     try {
@@ -442,6 +450,7 @@
         case "getChatTurn": void fetchChatTurn(msg); break;
         case "getAccountArchive": void fetchAccountArchive(false); break;
         case "clearAccountArchive": void fetchAccountArchive(true); break;
+        case "getAgentState": void fetchAgentState(msg); break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

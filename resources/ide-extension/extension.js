@@ -54,7 +54,7 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore, AccountArchive } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore, AccountArchive, AgentState } = require("./lib/monitorShared");
 const HttpClient = require("./lib/httpClient");
 const { buildUsageView } = require("./lib/usageView");
 
@@ -406,6 +406,8 @@ function activate(context) {
     getRequestsDay: (/** @type {string} */ date) => summaryData.requestsForDay(date),
     // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）：只读本地库，助手最终回复不在库中
     getChatTurn: (/** @type {string} */ sessionId, /** @type {number} */ gen) => summaryData.turnTrace(sessionId, gen),
+    // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文），只读回环接口
+    getAgentState: (/** @type {string} */ sessionId) => AgentState.fetchAgentState({ home: require("os").homedir(), hostSource: "ide", conversationId: sessionId }),
     requestLogDays: () => optimizer.requestLogDays(),
     requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, opts),
     requestLogItem: (/** @type {string} */ date, /** @type {string} */ id) => optimizer.requestLogItem(date, id),

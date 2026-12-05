@@ -41,6 +41,7 @@ class MonitorPanel {
    * @property {(prices: any) => any} [getOptimizerUsage] 语义优化用量（本机账本）：概览「语义优化」卡与热力图日详情
    * @property {(date: string) => any} [getRequestsDay] 「请求事件」按天的聊天请求元数据（不读正文列）
    * @property {(sessionId: string, gen: number) => any} [getChatTurn] 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）
+   * @property {(sessionId: string) => Promise<any>} [getAgentState] 语言服务器会话内容（用户输入与助手最终回复）
    * @property {() => any[]} [getAccountArchive] 多账号档案（只读快照，脱敏邮箱）
    * @property {() => void} [clearAccountArchive] 清空多账号档案
    * @property {() => any} [requestLogDays] 语义优化请求日志：有记录的日期
@@ -354,6 +355,17 @@ class MonitorPanel {
         let archive = [];
         try { archive = this.deps.getAccountArchive?.() || []; } catch { archive = []; }
         this.post({ type: "accountArchiveUpdate", archive });
+        break;
+      }
+      case "getAgentState": {
+        // 语言服务器会话内容：只读回环接口；未接线或读取失败时返回不可用，页面不填假数据
+        const sessionId = String(msg.sessionId || "");
+        const okId = /^[a-f0-9-]{8,64}$/i.test(sessionId);
+        let state = null;
+        if (okId) {
+          try { state = (await this.deps.getAgentState?.(sessionId)) || null; } catch { state = null; }
+        }
+        this.post({ type: "agentStateUpdate", sessionId, state: state || { ok: false, reason: "unavailable" } });
         break;
       }
       case "clearAccountArchive": {

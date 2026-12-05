@@ -1329,6 +1329,10 @@
         // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）；页面按当前行丢弃迟到结果
         if (Pages && Pages.applyChatTurn) Pages.applyChatTurn(msg);
         break;
+      case "agentStateUpdate":
+        // 语言服务器会话内容（用户输入与助手最终回复）；页面按当前行丢弃迟到结果
+        if (Pages && Pages.applyAgentState) Pages.applyAgentState(msg);
+        break;
       case "accountArchiveUpdate":
         // 多账号档案（只读快照）；账号页直接读 state
         state.accountArchive = Array.isArray(msg.archive) ? msg.archive : [];

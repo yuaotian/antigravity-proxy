@@ -572,8 +572,10 @@
      * chat 为聊天请求元数据，opt 为语义优化请求摘要（均来自宿主，页面不直接读库）。
      */
     const uiRqAll = { on: false, date: "", q: "", kind: "", ok: "", days: null, chat: null, opt: null, loading: false, item: null, itemId: "", itemKey: "", tab: "sum", copied: "" };
-    // 单轮聊天轨迹：默认关闭，只在用户显式勾选后向宿主取数（本地库只读）
+    // 单轮聊天轨迹：默认开启，打开聊天行即向宿主取数（本地库只读）
     const uiTr = { on: false, key: "", loading: false, item: null };
+    // 语言服务器会话内容（用户输入与助手最终回复）：与轨迹同开同关；只读回环接口
+    const uiAg = { on: false, key: "", loading: false, state: null };
     const pad2 = (n) => String(n).padStart(2, "0");
     /** 本地自然日键 YYYYMMDD（与宿主请求日志一致） */
     const todayKey = () => { const d = new Date(); return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`; };
@@ -735,9 +737,15 @@
       uiTr.loading = isChat;
       uiTr.item = null;
       uiTr.key = isChat ? `${row.sid}:${row.gen}` : "";
+      uiAg.on = isChat;
+      uiAg.loading = isChat;
+      uiAg.state = null;
+      uiAg.key = isChat ? String(row.sid || "") : "";
       rerender();
-      if (isChat) post({ type: "getChatTurn", sessionId: row.sid, gen: row.gen });
-      else if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
+      if (isChat) {
+        post({ type: "getChatTurn", sessionId: row.sid, gen: row.gen });
+        post({ type: "getAgentState", sessionId: row.sid });
+      } else if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
     }
 
     function closeRqItem() {
@@ -748,6 +756,19 @@
       uiTr.loading = false;
       uiTr.item = null;
       uiTr.key = "";
+      uiAg.on = false;
+      uiAg.loading = false;
+      uiAg.state = null;
+      uiAg.key = "";
+      rerender();
+    }
+
+    /** 宿主回包：语言服务器会话内容；迟到或与当前行不一致的结果直接丢弃 */
+    function applyAgentState(msg) {
+      if (!uiAg.on || !uiAg.key) return;
+      if (String(msg.sessionId || "") !== uiAg.key) return;
+      uiAg.state = msg.state || null;
+      uiAg.loading = false;
       rerender();
     }
 
@@ -765,11 +786,17 @@
       uiTr.on = on;
       uiTr.item = null;
       uiTr.loading = false;
+      uiAg.on = on;
+      uiAg.state = null;
+      uiAg.loading = false;
       const cur = uiRqAll.item && uiRqAll.item.kind === "chat" ? uiRqAll.item.row : null;
       if (on && cur) {
         uiTr.key = `${cur.sid}:${cur.gen}`;
         uiTr.loading = true;
+        uiAg.key = String(cur.sid || "");
+        uiAg.loading = true;
         post({ type: "getChatTurn", sessionId: cur.sid, gen: cur.gen });
+        post({ type: "getAgentState", sessionId: cur.sid });
       }
       rerender();
     }
@@ -792,6 +819,34 @@
             block(t("mon.g.trResult"), s.result, s.resultTruncated),
             block(t("mon.g.trError"), s.error, s.errorTruncated));
         })) : h("p", { class: "g-s", text: t("mon.g.trNone") }));
+    }
+
+    /** 语言服务器会话内容：按时间匹配本轮的用户输入与助手最终回复（本地库没有助手正文） */
+    function agentReplyBody(cur) {
+      const st = uiAg.key === String(cur.sid || "") ? uiAg.state : null;
+      if (uiAg.loading) return h("p", { class: "g-s", text: t("mon.g.agReading") });
+      if (!st || st.ok !== true) return h("p", { class: "g-s", text: t("mon.g.agUnavailable") });
+      const msgs = Array.isArray(st.messages) ? st.messages : [];
+      const at = (x) => (x && x.at ? Date.parse(x.at) : NaN);
+      const endMs = Number.isFinite(cur.endMs) ? cur.endMs : cur.startMs;
+      const users = msgs.filter((m) => m.role === "user" && Number.isFinite(at(m)) && at(m) <= cur.startMs + 5000);
+      const user = users.length ? users[users.length - 1] : null;
+      const replies = msgs.filter((m) => m.role === "assistant" && (m.text || "").trim() && Number.isFinite(at(m)));
+      let reply = null;
+      let best = Infinity;
+      for (const r of replies) {
+        const d = Math.abs(at(r) - endMs);
+        if (d < best) { best = d; reply = r; }
+      }
+      if (best > 10 * 60 * 1000) reply = null; // 时间差过大时不硬凑到本轮
+      if (!user && !reply) return h("p", { class: "g-s", text: t("mon.g.agNone") });
+      const pre = (text) => h("pre", { class: "g-tr-pre", text });
+      return h("div", { class: "g-tr" },
+        user ? h("div", { class: "g-tr-block" }, h("span", { class: "g-rq-role", text: t("mon.g.agUser") }), pre(user.text),
+          user.truncated ? h("p", { class: "g-s", text: t("mon.g.trTruncated") }) : null) : null,
+        reply ? h("div", { class: "g-tr-block" }, h("span", { class: "g-rq-role", text: t("mon.g.agReply") }), pre(reply.text),
+          reply.truncated ? h("p", { class: "g-s", text: t("mon.g.trTruncated") }) : null,
+          reply.thinking ? h("details", { class: "g-tr-step" }, h("summary", {}, t("mon.g.agThinking")), pre(reply.thinking)) : null) : null);
     }
 
     /** 复制给 AI 排错的精简 Markdown（只含已脱敏的请求与响应摘要） */
@@ -842,7 +897,11 @@
             h("label", { class: "g-tr-toggle" }, h("input", { type: "checkbox", checked: uiTr.on, "data-f": "rq:trtoggle",
               on: { change: (e) => setChatTurn(e.target.checked === true) } }), h("span", { text: t("mon.g.trRead") })),
             h("p", { class: "g-s", text: t("mon.g.trReadHint") }),
-            uiTr.on ? chatTraceBody(cur) : null));
+            uiTr.on ? chatTraceBody(cur) : null,
+            uiTr.on ? h("div", { class: "g-tr-sec" },
+              h("b", { class: "g-tr-title", text: t("mon.g.agTitle") }),
+              h("p", { class: "g-s", text: t("mon.g.agHint") }),
+              agentReplyBody(cur)) : null));
       }
       // 语义优化：拿不到（加载中 / 读不到）与有数据分开显示
       const rec = item;
@@ -1671,7 +1730,7 @@
     const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
     // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求、单条详情与单轮轨迹
-    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn };
+    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState };
   }
 
   win.AGPMonitorPages = { create };

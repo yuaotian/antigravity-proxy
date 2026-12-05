@@ -784,6 +784,28 @@ class SummaryData {
   }
 
   /**
+   * 单轮轨迹：用户输入、思考摘要、工具调用与错误（本地库可读部分）。
+   * 默认不调用；请求详情里由用户显式开启后才取数。
+   * @param {string} sessionId
+   * @param {number} gen
+   * @param {string} [hostSource]
+   */
+  turnTrace(sessionId, gen, hostSource) {
+    const dbPath = this.findDb(sessionId, hostSource);
+    const DatabaseSync = getDatabaseSync();
+    if (!dbPath || !DatabaseSync) return null;
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      return readTurnTrace(db, sessionId, gen);
+    } catch {
+      return null;
+    } finally {
+      if (db) { try { db.close(); } catch { /* ignore */ } }
+    }
+  }
+
+  /**
    * 列出修改时间不早于 since 的会话库：同一会话在多个根目录各有一份时只取最新的一份，按新到旧排序，最多 MAX_SCAN_FILES 个。
    * @param {number} since
    * @returns {{ files: [string, { path: string, mtimeMs: number, key: string }][], total: number }}
@@ -885,6 +907,7 @@ const MCP_SCAN_STEPS = 96; // 最多回看的工具步骤数
 const MCP_MAX_CALLS = 24; // 最多返回的 MCP 调用数
 const MCP_MAX_PAYLOAD = 1048576; // 单步正文超过 1 MB 直接跳过
 const MCP_MAX_TEXT = 8000; // 参数、返回值各自的字符上限
+const TRACE_MAX_STEPS = 30; // 单轮轨迹最多展示的步骤数
 const MCP_SECRET_KEY_RE = /api[-_]?key|token|passw(?:or)?d|secret|authorization|cookie|credential|private[-_]?key/i;
 const MCP_SECRET_TEXT_RE = /(api[-_]?key|token|passw(?:or)?d|secret|authorization)(["']?\s*[:=]\s*["']?)[^\s"',}]+/gi;
 
@@ -952,6 +975,97 @@ function mcpFormatArgs(raw) {
 /** 限长并标记是否被截断 */
 function mcpClip(s) {
   return s.length > MCP_MAX_TEXT ? { text: s.slice(0, MCP_MAX_TEXT), truncated: true } : { text: s, truncated: false };
+}
+
+/**
+ * 读取某一轮的"轨迹"内容（用户输入、思考摘要、工具调用与错误）。
+ * 本地会话库不保存助手最终回复正文，也不保存每轮完整请求体；这里只取实际存在的字段，
+ * 解析失败或结构变化时如实返回空，不猜测。默认由用户在请求详情里显式开启后才调用。
+ * @param {any} db 已只读打开的会话库
+ * @param {string} sessionId
+ * @param {number} gen 生成序号（gen_metadata.idx）
+ */
+function readTurnTrace(db, sessionId, gen) {
+  if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
+  const g = Number(gen);
+  if (!Number.isSafeInteger(g) || g < 0) return null;
+  try {
+    const cols = db.prepare("PRAGMA table_info(steps)").all().map((c) => c.name);
+    if (!["idx", "step_type", "metadata", "step_payload"].every((c) => cols.includes(c))) return null;
+    // 先取序号与元数据，按生成序号归组；正文再按需逐条读取，避免整库载入
+    const rows = db.prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx ASC").all();
+    const mine = [];
+    /** 用户输入步骤里 19.3 会重复出现（附件/上下文占位），取其中最长的一段文本作为提示词 */
+    const promptOf = (buf) => {
+      let best = null;
+      for (const a of (mcpParse(buf) || []).filter((x) => x.fn === 19)) {
+        for (const b of (mcpParse(a.sub) || []).filter((x) => x.fn === 3)) {
+          const t = mcpText(b.sub, [1]);
+          if (t !== null && t.trim() && (!best || t.length > best.length)) best = t;
+        }
+      }
+      return best;
+    };
+    /** @type {number[]} */
+    const userCandidates = [];
+    /** 所有生成步骤的位置：用于判断用户输入与当前轮之间是否隔着别的轮次 */
+    const genStepIdx = [];
+    const getP = db.prepare("SELECT step_payload AS p FROM steps WHERE idx = ?");
+    for (const r of rows) {
+      const index = Number(r.idx);
+      if (!Number.isSafeInteger(index) || index < 0) continue;
+      const m = decodeStepMetadata(/** @type {any} */ (r).metadata);
+      if (m.isGeneration) genStepIdx.push(index);
+      const buf = () => { const x = getP.get(index); return x && x.p instanceof Uint8Array ? x.p : null; };
+      if (Number(r.step_type) === 14) {
+        // 用户输入步骤没有可靠的生成序号，先记录位置，稍后按本轮起点挑最近的一条
+        const p = buf();
+        if (p && promptOf(p) !== null) userCandidates.push(index);
+        continue;
+      }
+      if (m.genIndex !== g) continue;
+      mine.push({ index, type: Number(r.step_type), buf: buf() });
+    }
+    if (mine.length === 0 && userCandidates.length === 0) return null;
+    // 用户输入：优先取本轮第一条步骤之前最近的一条；找不到时退回最后一条
+    const firstIdx = mine.length ? mine[0].index : Infinity;
+    const before = userCandidates.filter((i) => i < firstIdx);
+    const userIdx = before.length ? before[before.length - 1] : userCandidates.length ? userCandidates[userCandidates.length - 1] : null;
+    // 中间还隔着别的生成步骤时，说明这条用户输入属于更早的轮次（后续轮次可能不落库），宁可不展示也不张冠李戴
+    const adjacent = userIdx !== null && !genStepIdx.some((i) => i > userIdx && i < firstIdx);
+    const showUserIdx = adjacent ? userIdx : null;
+    // 用户输入：取本轮第一条步骤之前最近的一条，找不到时退回最后一条
+    let user = null;
+    if (showUserIdx !== null) {
+      const p = getP.get(showUserIdx);
+      const t = p && p.p instanceof Uint8Array ? promptOf(p.p) : null;
+      if (t !== null) user = mcpClip(mcpRedactText(t));
+    }
+    const steps = [];
+    for (const s of mine.slice(0, TRACE_MAX_STEPS)) {
+      if (!s.buf) continue;
+      const pick = (...routes) => { for (const r of routes) { const t = mcpText(/** @type {Uint8Array} */ (s.buf), r); if (t !== null) return t; } return null; };
+      const name = pick([5, 4, 2], [20, 7, 2]);
+      const args = pick([5, 4, 3], [20, 7, 3]);
+      const thought = pick([20, 3]);
+      const status = pick([20, 8]);
+      const result = pick([140, 2, 6, 2, 3], [14, 4]);
+      const err = pick([24, 3, 2], [24, 3, 1], [24, 3, 5], [24, 3, 9]);
+      if (name === null && args === null && thought === null && status === null && result === null && err === null) continue;
+      const clip = (v) => (v === null ? null : mcpClip(mcpRedactText(String(v))));
+      const a = clip(args); const th = clip(thought); const rs = clip(result); const er = clip(err);
+      steps.push({
+        idx: s.index, type: s.type,
+        name: name === null ? null : String(name).slice(0, 80),
+        args: a ? a.text : null, argsTruncated: a ? a.truncated : false,
+        thought: th ? th.text : null, thoughtTruncated: th ? th.truncated : false,
+        status: status === null ? null : String(status).slice(0, 200),
+        result: rs ? rs.text : null, resultTruncated: rs ? rs.truncated : false,
+        error: er ? er.text : null, errorTruncated: er ? er.truncated : false,
+      });
+    }
+    return { gen: g, user, steps, count: steps.length, sampledAt: Date.now() };
+  } catch { return null; }
 }
 
 /**
@@ -1163,6 +1277,7 @@ function readTokenBreakdown(db, sessionId, opts = {}) {
 
 module.exports = {
   readMcpCalls,
+  readTurnTrace,
   readTokenBreakdown,
   SummaryData,
   annotateRequestCosts,

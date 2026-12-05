@@ -233,6 +233,7 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     requestLogDays: () => [{ date: "20261205", count: 1 }],
     requestLogItem: (date, id) => { calls.push(["item", date, id]); return { id, model: "M" }; },
     getChatTurn: (sessionId, gen) => { calls.push(["turn", sessionId, gen]); return { gen, user: { text: "hi", truncated: false }, steps: [], count: 0 }; },
+    getAgentState: async (sessionId) => { calls.push(["agent", sessionId]); return { ok: true, messages: [{ role: "assistant", at: "2026-01-01T00:00:00Z", text: "reply" }] }; },
     getAccountArchive: () => [{ id: "0123456789abcdef", email: "a***@e.com" }],
     clearAccountArchive: () => { calls.push(["clearArchive"]); },
   };
@@ -262,6 +263,11 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     assert.deepEqual(calls.at(-1), ["turn", "s".repeat(64), 7]);
     const badTurn = await call("monitor_get_chat_turn", { sessionId: "s1", gen: -1 });
     assert.equal(badTurn.chatTurn.item, null);
+    // 语言服务器会话内容：异步读取，返回消息列表
+    const agent = await call("monitor_get_agent_state", { sessionId: "s1" });
+    assert.equal(agent.agentState.state.ok, true);
+    assert.equal(agent.agentState.state.messages[0].role, "assistant");
+    assert.deepEqual(calls.at(-1), ["agent", "s1"]);
     // 多账号档案：读取与清空都走宿主
     const archive = await call("monitor_get_account_archive", {});
     assert.equal(archive.accountArchive.archive[0].email, "a***@e.com");

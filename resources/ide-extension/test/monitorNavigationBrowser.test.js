@@ -78,19 +78,28 @@ function smoke() {
     q('[data-f="rq:tab:dialog"]').click();
     check(q(".g-rq-drawer").textContent.includes("OPT-RESPONSE") && q(".g-rq-drawer").textContent.includes("hello"), "对话页签应显示请求消息与响应");
     q('[data-f="rq:close"]').click();
+    const sentBeforeOpen = window.sent.length;
     q('[data-f="rq:row:s1:1"]').click();
     check(q(".g-rq-drawer").textContent.includes("ChatModel") && q(".g-rq-drawer").textContent.includes(t("mon.g.rqChatNoBody")), "聊天行只说明元数据原因");
     // 单轮轨迹默认开启：打开聊天行即向宿主取数，回包后展示用户输入与工具调用；可随时关闭
     check(q('[data-f="rq:trtoggle"]').checked, "轨迹默认开启");
-    check(window.sent.at(-1).type === "getChatTurn" && window.sent.at(-1).gen === 1, "打开聊天行即请求单轮轨迹");
+    check(window.sent.slice(sentBeforeOpen).some((m) => m.type === "getChatTurn" && m.gen === 1), "打开聊天行即请求单轮轨迹");
     window.receive({ type: "chatTurnUpdate", sessionId: "s1", gen: 1, item: {
       gen: 1, user: { text: "USER-TRACE-TEXT", truncated: false },
       steps: [{ idx: 2, type: 15, name: "view_file", args: '{"p":1}', thought: "THINK-TRACE", status: "", result: null, error: null }], count: 1 } });
     check(q(".g-rq-drawer").textContent.includes("USER-TRACE-TEXT") && q(".g-rq-drawer").textContent.includes("view_file") && q(".g-rq-drawer").textContent.includes("THINK-TRACE"), "轨迹内容应渲染");
     q('[data-f="rq:trtoggle"]').click();
     check(!q(".g-rq-drawer").textContent.includes("USER-TRACE-TEXT"), "取消勾选后收起轨迹内容");
+    const sentBeforeReopen = window.sent.length;
     q('[data-f="rq:trtoggle"]').click();
-    check(window.sent.at(-1).type === "getChatTurn", "再次勾选重新取数");
+    check(window.sent.slice(sentBeforeReopen).some((m) => m.type === "getChatTurn"), "再次勾选重新取数");
+    // 语言服务器会话内容：同样默认请求，按时间匹配本轮用户输入与助手回复
+    check(window.sent.some((m) => m.type === "getAgentState" && m.sessionId === "s1"), "打开聊天行即请求会话内容");
+    window.receive({ type: "agentStateUpdate", sessionId: "s1", state: { ok: true, messages: [
+      { role: "user", at: new Date(t0 - 1000).toISOString(), text: "USER-LS-TEXT" },
+      { role: "assistant", at: new Date(t0 + 900).toISOString(), text: "REPLY-LS-TEXT", thinking: "THINK-LS" },
+    ] } });
+    check(q(".g-rq-drawer").textContent.includes("USER-LS-TEXT") && q(".g-rq-drawer").textContent.includes("REPLY-LS-TEXT"), "会话内容应渲染（含助手回复）");
     // 账号页：归档账号只读展示
     q('.g-rail [data-v="ac"]').click();
     window.receive({ type: "accountArchiveUpdate", archive: [{ id: "0123456789abcdef", name: "甲", email: "a***@e.com", plan: { id: "g1-pro" }, lastSeenAt: Date.now(), groups: [{ id: "gemini", five: { frac: 0.4, resetMs: null }, week: { frac: 0.8, resetMs: null } }] }] });

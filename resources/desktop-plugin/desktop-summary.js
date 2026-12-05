@@ -17,6 +17,8 @@ const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
 const { readSessionActivity } = shared("session-activity.js", "../shared");
 // 多账号档案：按脱敏邮箱归档观测到的账号与额度快照（IDE 与客户端共用同一份本地文件）
 const AccountArchive = shared("account-archive.js", "../shared");
+// 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文）
+const AgentState = shared("agent-state.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
 const { findClientDirs } = shared("client-patch-core.js", "../shared");
 // 界面翻译语言偏好（IDE 与桌面共用的 i18n-pref.json）：面板语言为 auto 时据此决定显示语言
@@ -253,6 +255,8 @@ function createDesktopSummary(opts = {}) {
     requestsForDay: (date) => { try { return data.requestsForDay(date); } catch { return null; } },
     // 单轮轨迹（用户输入、思考摘要、工具调用与错误）：桌面端与 IDE 共用同一份只读解析
     getChatTurn: (sessionId, gen) => { try { return data.turnTrace ? data.turnTrace(sessionId, gen) : null; } catch { return null; } },
+    // 语言服务器会话内容：用户输入与助手最终回复；未启动或读取失败时由页面显示不可用
+    getAgentState: (sessionId) => AgentState.fetchAgentState({ home, hostSource: "desktop", conversationId: sessionId }),
     requestLogDays: () => { try { return optimizer.requestLogDays ? optimizer.requestLogDays() : null; } catch { return null; } },
     requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, opts) : null; } catch { return null; } },
     requestLogItem: (date, id) => { try { return optimizer.requestLogItem ? optimizer.requestLogItem(date, id) : null; } catch { return null; } },

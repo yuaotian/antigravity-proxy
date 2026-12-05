@@ -1377,3 +1377,7 @@ html[data-agp-busy] .g-busybar { display: block; }
 .g-tr-step > summary::-webkit-details-marker { display: none; }
 .g-tr-step > summary b { font-size: 12px; overflow-wrap: anywhere; }
 .g-tr-step > summary .g-s { margin-left: auto; }
+
+/* 语言服务器会话内容：与本地轨迹并列的分区标题 */
+.g-tr-sec { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
+.g-tr-title { font-size: 12px; }

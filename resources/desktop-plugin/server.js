@@ -533,6 +533,13 @@ function createDesktopMcpServer(opts = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "monitor_get_agent_state",
+      title: "Read Conversation Content",
+      description: "App-only read of the local language server's conversation content: user inputs and the assistant's final replies (plus thinking). Loopback only; nothing is stored.",
+      inputSchema: { type: "object", properties: { sessionId: { type: "string", maxLength: 64 } }, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "monitor_get_account_archive",
       title: "Read Account Archive",
       description: "App-only read of locally archived account snapshots (masked email, plan, last quota sample).",
@@ -925,6 +932,14 @@ function createDesktopMcpServer(opts = {}) {
         const gen = Number(args.gen);
         const item = Number.isSafeInteger(gen) && gen >= 0 && usageClient.getChatTurn ? usageClient.getChatTurn(sessionId, gen) : null;
         return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { chatTurn: { sessionId, gen: Number.isSafeInteger(gen) ? gen : null, item } } } };
+      }
+
+      if (name === "monitor_get_agent_state") {
+        // 语言服务器会话内容：只读回环，失败按不可用返回，不填假数据
+        const sessionId = String(args.sessionId || "").slice(0, 64);
+        let state = null;
+        try { state = (await usageClient.getAgentState?.(sessionId)) || null; } catch { state = null; }
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { agentState: { sessionId, state: state || { ok: false, reason: "unavailable" } } } } };
       }
 
       if (name === "monitor_get_account_archive") {
