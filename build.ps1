@@ -806,6 +806,38 @@ if (Test-Path $launcherScriptsSrc) {
 # 注意：Windows PowerShell 5.1 的 Compress-Archive 会写出反斜杠条目名，VS Code 解包（yauzl）会拒绝，
 #       因此这里直接使用 System.IO.Compression 并显式写入 "/" 分隔的条目名。
 
+# 打包冒烟：扫描目录内所有相对 require，断言目标文件存在。
+# 共享模块清单是手写的，曾漏掉 request-log.js：源码与单测都正常，打包后插件激活即 Cannot find module。
+# 开发期回退路径 ../../shared/* 在打包布局里本就无效（由 lib/shared 或 media 提供），因此跳过。
+function Assert-RelativeRequires {
+    param([Parameter(Mandatory = $true)][string]$Root)
+    if (-not (Test-Path -LiteralPath $Root)) { throw "打包冒烟失败：目录不存在 $Root" }
+    $bad = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem -LiteralPath $Root -Recurse -File -Filter "*.js" | ForEach-Object {
+        $file = $_
+        $code = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+        foreach ($m in [regex]::Matches($code, 'require\(\s*["''](\.[^"'']+)["'']\s*\)')) {
+            $spec = $m.Groups[1].Value
+            if ($spec -like "../../shared/*") { continue }
+            # 桌面插件里 usageView 的 ./monitorShared 是 IDE 侧加载器回退：桌面只走同目录 summary-core，
+            # 该加载器本身不进桌面包，属于有意为之。
+            if ($spec -eq "./monitorShared") { continue }
+            $base = Join-Path $file.DirectoryName $spec
+            $hit = @($base, ($base + ".js"), ($base + ".json"), (Join-Path $base "index.js")) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+            if (-not $hit) {
+                # 某些模块用 try/catch 依次尝试多个位置（IDE 与桌面插件布局不同），
+                # 只要同名文件在包内别处存在，就视为可用的回退路径，不算缺失。
+                $leaf = Split-Path -Leaf $spec
+                $alt = Get-ChildItem -LiteralPath $Root -Recurse -File -Filter $leaf -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($alt) { continue }
+                $bad.Add($file.FullName.Replace($Root, "") + "  ->  " + $spec)
+            }
+        }
+    }
+    if ($bad.Count -gt 0) { throw ("打包冒烟失败：以下相对 require 找不到文件`n  " + ($bad -join "`n  ")) }
+    Write-Success ("打包冒烟通过：" + (Split-Path -Leaf $Root) + " 内相对 require 均可解析")
+}
+
 Write-Step "打包 IDE 配置插件 (VSIX)..."
 $extSrc = Join-Path $PSScriptRoot "resources\ide-extension"
 if ($Lite) {
@@ -894,6 +926,9 @@ Antigravity-Proxy 的 IDE 配套插件：
 "@
         [IO.File]::WriteAllText((Join-Path $extRoot "README.md"), $readme, $utf8NoBom)
     }
+
+    # 打包前冒烟：确保装进 VSIX 的目录里，所有相对 require 都有对应文件
+    Assert-RelativeRequires -Root $extRoot
 
     # 5) VSIX 清单与内容类型
     $manifest = @"
@@ -1031,6 +1066,8 @@ if ($Lite) {
     Copy-Item -LiteralPath (Join-Path $desktopPluginSrc "sidecars") -Destination $desktopPluginOut -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $dpSharedDir -Recurse -Force
     Write-Success "桌面客户端 MCP App 插件已生成: output\desktop-plugin (v$dpVersion)"
+    # 与 VSIX 同一套冒烟：桌面插件的共享模块清单同样是手写的
+    Assert-RelativeRequires -Root $desktopPluginOut
 }
 
 # ============================================================
