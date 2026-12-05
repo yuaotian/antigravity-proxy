@@ -42,6 +42,8 @@ inline const char* HookScript() {
   const SCRIPT_NAMES = ["summary-core.js", "summary-page.js"];
   // 提示词优化页面（可选第三个脚本）：登记里有且文件存在才加载；旧版插件不登记它时照常只注入摘要
   const OPT_NAME = "prompt-optimizer-page.js";
+  // 账号信息白名单核心（可选）：排在 summary-core 之后、summary-page 之前；旧版插件不登记时页面自行降级（不显示账号条）
+  const ACCOUNT_NAME = "account-core.js";
   // 输入框动画皮肤（可选第四个脚本）：同样按「存在才加载」，旧版插件不登记时摘要不受影响
   const SKIN_NAME = "input-skins.js";
   const MAX_SCRIPT = 1024 * 1024;
@@ -85,28 +87,45 @@ inline const char* HookScript() {
     return out.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   }
 
-  /** 摘要脚本只接受插件目录内的两个固定文件名，按 core → page 顺序拼接；按 mtime 缓存 */
+  /** 摘要脚本只接受插件目录内的两个固定文件名，按 core → page 顺序拼接；账号核心（可选）插在 page 之前；按 mtime 缓存 */
   const scriptCache = new Map();
-  function readScripts(list) {
+  /** 读一个脚本；不合规或读不到返回 null */
+  function readOne(file) {
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > MAX_SCRIPT) return null;
+    const hit = scriptCache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.text;
+    const text = fs.readFileSync(file, "utf8");
+    scriptCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, text });
+    return text;
+  }
+  function readScripts(list, accountText) {
     const picked = new Map();
     for (const p of list) {
       if (typeof p !== "string" || !path.isAbsolute(p) || !/antigravity-proxy/i.test(p)) continue;
       const base = path.basename(p).toLowerCase();
       if (SCRIPT_NAMES.includes(base) && !picked.has(base)) picked.set(base, p);
     }
-    if (picked.size !== SCRIPT_NAMES.length) return "";
+    if (!SCRIPT_NAMES.every((name) => picked.has(name))) return "";
     const parts = [];
     for (const name of SCRIPT_NAMES) {
-      const file = picked.get(name);
-      const st = fs.statSync(file);
-      if (!st.isFile() || st.size > MAX_SCRIPT) return "";
-      const hit = scriptCache.get(file);
-      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) { parts.push(hit.text); continue; }
-      const text = fs.readFileSync(file, "utf8");
-      scriptCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, text });
+      // 账号核心必须在页面之前（页面启动时就地读取 window.AGPAccountCore）
+      if (name === "summary-page.js" && accountText) parts.push(accountText);
+      const text = readOne(picked.get(name));
+      if (text === null) return "";
       parts.push(text);
     }
     return parts.join("\n;\n");
+  }
+
+  /** 账号白名单核心：与优化页面同一信任规则（插件目录内绝对路径 + 固定文件名）；缺失或不合规返回空串 */
+  function readAccountScript(list) {
+    const p = list.find((x) => typeof x === "string" && path.isAbsolute(x) && /antigravity-proxy/i.test(x) && path.basename(x).toLowerCase() === ACCOUNT_NAME);
+    if (!p) return "";
+    try {
+      const text = readOne(p);
+      return text === null ? "" : text;
+    } catch { return ""; }
   }
 
   /** 提示词优化页面：与摘要脚本同一信任规则（插件目录内绝对路径 + 固定文件名）；缺失或不合规返回空串 */
@@ -150,7 +169,9 @@ inline const char* HookScript() {
     } catch { return null; }
   }
 
-  /** 只接受插件目录内、文件名在白名单里的绝对路径（与桌面客户端钩子同一规则） */
+)AGPJS"
+    // 第二段（与上一段在编译期拼接成同一份脚本；分段只是为了避开 MSVC 单个字符串字面量约 16 KB 的上限，单测会检查每段长度）
+    R"AGPJS(  /** 只接受插件目录内、文件名在白名单里的绝对路径（与桌面客户端钩子同一规则） */
   function trusted(p, names) {
     return typeof p === "string" && path.isAbsolute(p) && /antigravity-proxy/i.test(p) && names.includes(path.basename(p).toLowerCase());
   }
@@ -194,7 +215,10 @@ inline const char* HookScript() {
     try {
       const bridges = readBridges();
       if (bridges.length === 0) return { code: DESTROY, bridges: 0 };
-      const scripts = readScripts(bridges[0].scripts);
+      // 账号核心（可选）：任一在线数据桥登记了它即可加载；缺失时摘要页自动不显示账号条
+      let accountText = "";
+      for (const b of bridges) { accountText = readAccountScript(b.scripts); if (accountText) break; }
+      const scripts = readScripts(bridges[0].scripts, accountText);
       if (!scripts) return { code: DESTROY, bridges: bridges.length };
       const list = JSON.stringify(bridges.map((b) => ({ port: b.port, token: b.token, pid: b.pid })));
       // 优化页面排在摘要之前、单独 try 包住并使用自己的全局变量（摘要页面启动时会删除摘要的全局变量）；两者出错互不影响

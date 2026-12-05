@@ -33,6 +33,146 @@ test("额度页：真实零值和禁用桶直接展示；无源示例默认收�
   assert.match(JSON.stringify(page()), /acStale/);
 });
 
+test("账号观测：同一账号取最新、不同账号按账号返回、无账号与恶意字段不受影响", () => {
+  let now = 1000;
+  const data = new HostObservations(() => now);
+  const srcA = "00000000-0000-4000-8000-00000000000a";
+  const srcB = "00000000-0000-4000-8000-00000000000b";
+  const plan = { id: "g1-pro-tier", name: "Pro", tier: "TEAMS_TIER_PRO", upgradeText: "升级到 Ultra", upgradeUrl: "https://x.example/up" };
+  const acc = (name, email, available) => ({ name, email, plan, profile: true,
+    credits: { prompt: { monthly: 50000, available }, flow: { monthly: 150000, available: 100 } } });
+
+  // 旧观测（不带账号）行为不变：只有额度，account 为 null，accounts 为空
+  assert.equal(data.observe("ide", { source: srcA, seq: 1, groups }), true);
+  let r = data.read("ide", false);
+  assert.equal(r.quota.status, "live");
+  assert.equal(r.account, null);
+  assert.deepEqual(r.accounts, []);
+
+  // 带账号：单一来源时 account 与 accounts 都有，额度分组随账号条目一起返回
+  now += 1000;
+  data.observe("ide", { source: srcA, seq: 2, groups, account: acc("甲", "A@x.com", 500) });
+  r = data.read("ide", false);
+  assert.equal(r.account.email, "A@x.com");
+  assert.equal(r.account.initial, "甲");
+  assert.equal(r.accounts.length, 1);
+  assert.equal(r.accounts[0].key, "a@x.com");
+  assert.equal(r.accounts[0].name, "甲");
+  assert.equal(r.accounts[0].sampledAt, now);
+  assert.equal(r.accounts[0].status, "live");
+  assert.equal(r.accounts[0].groups.length, 1);
+  assert.deepEqual(r.accounts[0].credits.prompt, { monthly: 50000, available: 500 });
+
+  // 同一账号继续采样：取最新一条
+  now += 1000;
+  data.observe("ide", { source: srcA, seq: 3, groups, account: acc("甲", "a@x.com", 1234) });
+  r = data.read("ide", false);
+  assert.equal(r.accounts.length, 1);
+  assert.equal(r.accounts[0].credits.prompt.available, 1234);
+  assert.equal(r.accounts[0].sampledAt, now);
+
+  // 另一个窗口同一账号：无法区分归属，保持原来的 ambiguous
+  data.observe("ide", { source: srcB, seq: 1, groups, account: acc("甲", "a@x.com", 999) });
+  r = data.read("ide", false);
+  assert.equal(r.quota.status, "ambiguous");
+  assert.equal(r.account, null);
+  assert.equal(r.accounts.length, 1);
+
+  // 不同账号：不再一律 ambiguous，两条账号各自带额度
+  now += 1000;
+  data.observe("ide", { source: srcB, seq: 2, groups: [{ id: "gemini", five: { frac: 0.5, resetMs: null } }], account: acc("乙", "b@x.com", 20) });
+  r = data.read("ide", false);
+  assert.equal(r.quota.status, "split");
+  assert.equal(r.account, null);
+  assert.deepEqual(r.accounts.map((a) => a.key).sort(), ["a@x.com", "b@x.com"]);
+  const b = r.accounts.find((a) => a.key === "b@x.com");
+  assert.equal(b.credits.prompt.available, 20);
+  assert.equal(b.groups[0].five.frac, 0.5);
+
+  // 无邮箱的来源无法去重：回到 ambiguous，但已识别的账号仍然返回
+  data.observe("ide", { source: srcA, seq: 4, groups, account: { name: "无名", plan, credits: { prompt: { monthly: 10, available: 5 }, flow: { monthly: null, available: null } } } });
+  r = data.read("ide", false);
+  assert.equal(r.quota.status, "ambiguous");
+  assert.deepEqual(r.accounts.map((a) => a.key), ["b@x.com"]);
+
+  // 恶意 / 非对象账号被丢弃，不影响额度写入；账号不延长额度新鲜度
+  const clean = new HostObservations(() => 5000);
+  clean.observe("ide", { source: srcA, seq: 1, groups, account: { foo: "bar", __proto__: { name: "evil" } } });
+  assert.equal(clean.read("ide", false).account, null);
+  clean.observe("ide", { source: srcA, seq: 2, groups, account: "not-an-object" });
+  assert.equal(clean.read("ide", false).account, null);
+  clean.observe("ide", { source: srcA, seq: 3, groups, account: acc("丙", "c@x.com", 0) });
+  const kept = clean.read("ide", false);
+  // 只保留白名单字段：hostObservations 再裁剪一次，页面多塞的字段不会进缓存
+  assert.deepEqual(Object.keys(kept.account).sort(), ["credits", "email", "initial", "name", "plan", "profile"]);
+  assert.equal(kept.accounts[0].credits.prompt.available, 0);
+});
+
+test("账号卡：有账号时显示名称、套餐与两项额度；多账号按账号分开；无账号时只显示示例", () => {
+  const win = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../media/monitor-pages.js"), "utf8"), { window: win, document: { documentElement: { lang: "zh-CN" } } });
+  const h = (tag, props, ...kids) => ({ tag, props, kids });
+  const { createT } = require("../media/i18n");
+  const state = {};
+  const page = () => JSON.stringify(win.AGPMonitorPages.create({ h, svgEl: h, state, Core, t: createT("zh-cn") }).builders.ac());
+
+  // 没有任何账号与额度：示例区常驻徽标、默认收起
+  const empty = page();
+  assert.match(empty, /g-example-badge/);
+  assert.match(empty, /尚未收到真实额度/);
+  assert.doesNotMatch(empty, /"open":true/);
+
+  // 单一账号 + 真实额度：账号卡在上，额度分组在下并带所属账号名；示例不再出现
+  state.hostMeta = {
+    account: { name: "测试用户", email: "tester@example.com", initial: "测", profile: false,
+      plan: { id: "g1-pro-tier", name: "Pro", tier: "TEAMS_TIER_PRO", upgradeText: "升级到 Ultra", upgradeUrl: "" },
+      credits: { prompt: { monthly: 50000, available: 500 }, flow: { monthly: 150000, available: 100 } } },
+    accounts: [],
+    quota: { status: "live", sampledAt: 2000, groups },
+  };
+  const one = page();
+  assert.match(one, /测试用户/);
+  assert.match(one, /tester@example\.com/);
+  assert.match(one, /Pro/);
+  assert.match(one, /已订阅/);
+  assert.match(one, /提示词额度/);
+  assert.match(one, /Flow 额度/);
+  assert.match(one, /500 \/ 50,000/);
+  assert.match(one, /100 \/ 150,000/);
+  assert.match(one, /剩余 1%/);
+  assert.match(one, /告急/);
+  assert.match(one, /升级到 Ultra/);
+  assert.match(one, /采样于/);
+  assert.match(one, /真实额度/);
+  // 额度分组卡带上所属账号名
+  assert.match(one, /"text":"测试用户"/);
+  assert.doesNotMatch(one, /g-example-badge|演示分组/);
+
+  // 多个账号（不同窗口）：按账号列出，每条带自己的额度分组；不再只显示「多个来源」
+  state.hostMeta = {
+    account: null,
+    accounts: [
+      { key: "a@x.com", name: "甲", email: "a@x.com", plan: { id: "g1-pro-tier", name: "Pro", tier: "TEAMS_TIER_PRO", upgradeText: "", upgradeUrl: "" },
+        credits: { prompt: { monthly: 50000, available: 500 }, flow: { monthly: 150000, available: 100 } }, sampledAt: 2000, status: "live",
+        groups: [{ id: "gemini", five: { frac: 0.5, resetMs: null, disabled: false }, week: { frac: null, resetMs: null, disabled: false } }] },
+      { key: "b@x.com", name: "乙", email: "b@x.com", plan: { id: "g1-ultra-tier", name: "Ultra", tier: "TEAMS_TIER_ULTRA", upgradeText: "", upgradeUrl: "" },
+        credits: { prompt: { monthly: 200000, available: 100000 }, flow: { monthly: 150000, available: null } }, sampledAt: 2000, status: "live",
+        groups: [] },
+    ],
+    quota: { status: "split", sampledAt: 2000, groups: [] },
+  };
+  const many = page();
+  assert.match(many, /检测到多个账号的采样/);
+  assert.match(many, /甲/);
+  assert.match(many, /乙/);
+  assert.match(many, /Ultra/);
+  assert.match(many, /100,000 \/ 200,000/);
+  assert.match(many, /剩余 50%/);
+  // 第一条账号的 5 小时分组只出现在它自己的账号卡里
+  assert.match(many, /Gemini/);
+  assert.doesNotMatch(many, /g-example-badge/);
+});
+
 test("真实零额度、空值、禁用、迟到消息、新鲜度与跨窗口隔离", () => {
   let now = 2000;
   const data = new HostObservations(() => now);

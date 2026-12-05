@@ -831,6 +831,8 @@ if ($Lite) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\monitor-core.js") -Destination (Join-Path $extRoot "media\monitor-core.js") -Force
     # 会话摘要位：纯逻辑核心既给插件宿主用，也由 IDE 主进程钩子注入 Agent 聊天页，因此与 summary-page.js 同放 media/
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\summary-core.js") -Destination (Join-Path $extRoot "media\summary-core.js") -Force
+    # 账号信息白名单核心：同样注入聊天页（排在 summary-core 之后、summary-page 之前），插件宿主侧也从 media/ 加载
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\account-core.js") -Destination (Join-Path $extRoot "media\account-core.js") -Force
     $extSharedDir = Join-Path $extRoot "lib\shared"
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
     # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
@@ -1011,7 +1013,7 @@ if ($Lite) {
     New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
     New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
     # 监控读取绑定会话的步骤元数据时，两端复用同一套只读解码逻辑。
-    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "model-catalog.js", "desktop-update-state.js")) {
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "account-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "model-catalog.js", "desktop-update-state.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
     # configStore / core / proxyProbe / proxyScan：「Agy-Proxy」代理设置页在客户端里读写 config.json、探测协议与扫描本机代理
@@ -1056,7 +1058,7 @@ if ((Test-Path variable:desktopPluginOut) -and (Test-Path variable:vsixPath) -an
     } finally {
         $zipChk.Dispose()
     }
-    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "patch-guard.js", "self-update.js", "payload/version.dll", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "media/prompt-optimizer-page.js", "media/input-skins.js", "shared/summary-core.js", "shared/summaryBridge.js", "shared/optimizerRoutes.js", "shared/prompt-optimizer-core.js", "shared/optimizer-llm.js", "shared/optimizer-project.js", "shared/optimizer-usage.js", "shared/optimizer-history.js", "shared/model-catalog.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/desktop-update-state.js", "shared/githubRelease.js", "shared/desktopPluginDeploy.js", "shared/i18n-dict/zh-cn.json")) {
+    foreach ($need in @("plugin.json", "mcp_config.json", "server.js", "ui-builder.js", "desktop-summary.js", "proxy-console.js", "panel-bridge.js", "panel-desktop.css", "media/panel.js", "media/panel.css", "media/codicons/codicon.ttf", "assets/codicon-console.ttf", "patch-guard.js", "self-update.js", "payload/version.dll", "shared/configStore.js", "shared/proxyProbe.js", "shared/proxyScan.js", "shared/netDoctor.js", "shared/loadStatus.js", "activity-tools.js", "activity-hook.js", "hooks.json", "rules/AGENTS.md", "media/summary-page.js", "media/prompt-optimizer-page.js", "media/input-skins.js", "shared/summary-core.js", "shared/account-core.js", "shared/summaryBridge.js", "shared/optimizerRoutes.js", "shared/prompt-optimizer-core.js", "shared/optimizer-llm.js", "shared/optimizer-project.js", "shared/optimizer-usage.js", "shared/optimizer-history.js", "shared/model-catalog.js", "shared/session-activity.js", "shared/price-sync.js", "shared/usageView.js", "shared/hostObservations.js", "sidecars/i18n-injector/sidecar.json", "sidecars/i18n-injector/main.js", "shared/i18n-watcher.js", "shared/desktop-update-state.js", "shared/githubRelease.js", "shared/desktopPluginDeploy.js", "shared/i18n-dict/zh-cn.json")) {
         if ($vsixEntries -notcontains "extension/payload/desktop-plugin/$need") { throw "VSIX 载荷缺失: payload/desktop-plugin/$need" }
     }
     if (@($vsixEntries | Where-Object { $_ -match '(^|/)\.tmp/' }).Count -gt 0) { throw "VSIX 不得包含 .tmp/ 内容" }

@@ -1,0 +1,153 @@
+/*
+ * 账号信息共享核心（纯函数、零依赖、UMD）：
+ * 供 IDE 插件宿主侧（摘要桥、单测）与注入到 Agent 聊天页面的脚本共用，避免两份白名单逻辑漂移。
+ *
+ * 内容：宿主 GetUserStatus 响应的白名单归一化、账号分组键、额度档位、日志用邮箱脱敏。
+ * 约定：
+ * - 只保留下列字段，未列出的字段一律丢弃，绝不透传宿主响应（响应里还有订阅、功能开关等无关内容）；
+ * - 字符串统一去控制字符并限长，数字一律为非负整数（缺失为 null），升级链接只接受 https；
+ * - 宿主不返回到期日期，所以这里也不提供，界面只能说「状态」，不能编造「到期时间」。
+ */
+(function (root, factory) {
+  "use strict";
+  const api = factory();
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  } else {
+    root.AGPAccountCore = api;
+  }
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  // 各字段的长度上限：够显示完整名称 / 邮箱，又不至于被异常响应撑爆界面
+  const LIMITS = { name: 80, email: 160, planId: 40, planName: 40, tier: 40, upgradeText: 200, upgradeUrl: 300 };
+  // 额度数字上限：宿主实测是 50000 / 150000 量级，1e9 只用来挡住异常值
+  const MAX_NUM = 1e9;
+
+  /** 只读取自有属性：避免 { "__proto__": { ... } } 之类通过原型链混进白名单字段 */
+  function own(obj, key) {
+    return obj && typeof obj === "object" && !Array.isArray(obj) && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  }
+
+  /** 只接受普通对象（数组、null、函数都不算） */
+  function obj(value) {
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  }
+
+  /** 字符串白名单：去控制字符、去首尾空白、限长；非字符串一律当缺失 */
+  function text(value, max) {
+    if (typeof value !== "string") return "";
+    // eslint-disable-next-line no-control-regex
+    return value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+  }
+
+  /** 非负整数：接受数字与 protobuf JSON 的十进制字符串（int64 会编码成字符串），其余当缺失 */
+  function int(value) {
+    let n = NaN;
+    if (typeof value === "number") n = value;
+    else if (typeof value === "string" && /^\d{1,13}$/.test(value.trim())) n = Number(value.trim());
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.min(Math.floor(n), MAX_NUM);
+  }
+
+  /** 取第一个有效数字（0 也算有效，不能被 || 吃掉） */
+  function firstNum(values) {
+    for (const v of values) {
+      const n = int(v);
+      if (n !== null) return n;
+    }
+    return null;
+  }
+
+  /** 升级链接：只接受 https 且不超过 300 字符，其它协议（javascript:、data:）一律丢弃 */
+  function httpsUrl(value) {
+    const s = text(value, LIMITS.upgradeUrl);
+    return /^https:\/\//i.test(s) ? s : "";
+  }
+
+  /** 首字母：优先取显示名首字（中文即首字），否则取邮箱首字母大写；都没有则为空串 */
+  function initialOf(name, email) {
+    const n = Array.from(name || "");
+    if (n.length) return n[0].toUpperCase();
+    const e = Array.from(email || "");
+    return e.length ? e[0].toUpperCase() : "";
+  }
+
+  /**
+   * 把宿主 GetUserStatus 的响应归一化成白名单账号对象。
+   * 同时接受宿主原始响应（{ userStatus: {...} } 或 userStatus 本身）与已归一化的账号
+   * （{ name, email, plan, credits }）：桥收到页面观测后用它再校验一遍，保证只有白名单字段落进缓存。
+   * @param {unknown} json
+   * @returns {{ ok: true, account: any } | { ok: false, reason: string }}
+   */
+  function normalizeUserStatus(json) {
+    const body = obj(json);
+    if (!body) return { ok: false, reason: "shape" };
+    const u = obj(own(body, "userStatus")) || body;
+    const status = obj(own(u, "planStatus"));
+    const info = obj(own(status, "planInfo"));
+    const tier = obj(own(u, "userTier"));
+    // 已归一化形态（再次校验时走这里）：plan / credits 都在顶层
+    const nplan = obj(own(u, "plan"));
+    const ncredits = obj(own(u, "credits"));
+
+    const name = text(own(u, "name"), LIMITS.name);
+    const email = text(own(u, "email"), LIMITS.email);
+    const plan = {
+      // 套餐档位 id：优先 userTier.id（如 g1-pro-tier），其次 teamsTier（如 TEAMS_TIER_PRO）
+      id: text(own(nplan, "id") || own(tier, "id") || own(info, "teamsTier"), LIMITS.planId),
+      name: text(own(nplan, "name") || own(info, "planName") || own(tier, "name"), LIMITS.planName),
+      tier: text(own(nplan, "tier") || own(info, "teamsTier") || own(tier, "id"), LIMITS.tier),
+      // 升级提示：只作为提示文字，不做链接跳转的来源
+      upgradeText: text(own(nplan, "upgradeText") || own(tier, "upgradeSubscriptionText") || own(tier, "upgradeButtonText"), LIMITS.upgradeText),
+      upgradeUrl: httpsUrl(own(nplan, "upgradeUrl") || own(tier, "upgradeSubscriptionUri")),
+    };
+    const nprompt = obj(own(ncredits, "prompt"));
+    const nflow = obj(own(ncredits, "flow"));
+    const credits = {
+      prompt: {
+        monthly: firstNum([own(nprompt, "monthly"), own(info, "monthlyPromptCredits")]),
+        available: firstNum([own(nprompt, "available"), own(status, "availablePromptCredits")]),
+      },
+      flow: {
+        monthly: firstNum([own(nflow, "monthly"), own(info, "monthlyFlowCredits")]),
+        available: firstNum([own(nflow, "available"), own(status, "availableFlowCredits")]),
+      },
+    };
+    // 头像只记录「有没有」，不保存图片地址：页面不会因此向外部域名发请求
+    const profile = own(u, "profile") === true || text(own(u, "profilePictureUrl"), LIMITS.upgradeUrl) !== "";
+    // 一项可识别信息都没有时当作未取到，界面继续显示「账号」占位
+    const known = Boolean(name || email || plan.id || plan.name || profile)
+      || [credits.prompt.monthly, credits.prompt.available, credits.flow.monthly, credits.flow.available].some((n) => n !== null);
+    if (!known) return { ok: false, reason: "empty" };
+    return { ok: true, account: { name, email, initial: initialOf(name, email), plan, credits, profile } };
+  }
+
+  /** 账号分组键：小写邮箱；没有邮箱时为空串（无法区分来源时不参与分组） */
+  function accountKey(account) {
+    return account && typeof account.email === "string" ? account.email.trim().toLowerCase() : "";
+  }
+
+  /**
+   * 提示词额度档位：剩余 < 20% 告急、< 50% 偏低、其余正常。
+   * 月度总额缺失或为 0（无从算比例）时返回 null，界面不显示档位。
+   */
+  function accountTone(account) {
+    const prompt = account && account.credits ? account.credits.prompt : null;
+    const monthly = prompt && Number.isFinite(prompt.monthly) ? prompt.monthly : null;
+    const available = prompt && Number.isFinite(prompt.available) ? prompt.available : null;
+    if (!monthly || available === null) return null;
+    const ratio = Math.max(0, available) / monthly;
+    return ratio < 0.2 ? "crit" : ratio < 0.5 ? "low" : "ok";
+  }
+
+  /** 邮箱脱敏（只用于日志）：本地部分保留前 2 位，如 ab***@gmail.com；无法识别时返回空串 */
+  function maskEmail(email) {
+    const s = typeof email === "string" ? email.trim() : "";
+    const at = s.lastIndexOf("@");
+    if (at < 1 || at === s.length - 1 || s.length > 320 || s.indexOf("@") !== at) return "";
+    return s.slice(0, at).slice(0, 2) + "***" + s.slice(at);
+  }
+
+  return Object.freeze({ LIMITS, normalizeUserStatus, accountKey, accountTone, maskEmail });
+});

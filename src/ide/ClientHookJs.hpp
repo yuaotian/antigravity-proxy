@@ -64,6 +64,8 @@ inline const char* HookScript() {
   const LEGACY_REG = path.join(ROOT, "client-hook.json");
   const PLUGIN = path.join(os.homedir(), ".gemini", "config", "plugins", "antigravity-proxy-monitor");
   const CORE_FILE = path.join(PLUGIN, "shared", "summary-core.js");
+  // 账号信息白名单核心（可选）：存在才加载，旧版插件没有这个文件时摘要照常工作（只是不显示账号条）
+  const ACCOUNT_FILE = path.join(PLUGIN, "shared", "account-core.js");
   const PAGE_FILE = path.join(PLUGIN, "media", "summary-page.js");
   // 输入框动画皮肤（可选）：与摘要同一份插件资源，存在才加载
   const SKIN_FILE = path.join(PLUGIN, "media", "input-skins.js");
@@ -232,7 +234,7 @@ inline const char* HookScript() {
     return out.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   }
 
-  /** 会话摘要代码：core 必须先于 page；摘要关闭或脚本缺失时只清理旧界面 */
+  /** 会话摘要代码：core 必须先于 page（账号核心插在两者之间，缺失时跳过）；摘要关闭或脚本缺失时只清理旧界面 */
   function summaryCode() {
     const bridges = readBridges().map((b) => ({ kind: "desktop", port: b.port, token: b.token, pid: b.pid }));
     // 安装、启用与运行是不同状态；没有活跃的本端桥时不挂残留脚本，也不尝试 IDE 桥。
@@ -240,7 +242,10 @@ inline const char* HookScript() {
     const host = { kind: "client" };
     // 提示词优化页面排在摘要之前、单独 try 包住，并用自己的全局变量（摘要页面启动时会删除摘要的两个全局变量）；两者出错互不影响
     const opt = fs.existsSync(OPT_FILE) ? `window.__AGP_OPT_HOST=${JSON.stringify(host)};window.__AGP_OPT_BRIDGES=${JSON.stringify(bridges)};try{\n${readText(OPT_FILE)}\n}catch(e){}\n` : DESTROY_OPT;
-    const code = `${opt}window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(CORE_FILE)}\n;\n${readText(PAGE_FILE)}\n;void 0;`;
+    // 账号白名单核心：页面启动时就地读取 window.AGPAccountCore，所以必须排在 page 之前
+    let account = "";
+    try { if (fs.existsSync(ACCOUNT_FILE)) account = `${readText(ACCOUNT_FILE)}\n;\n`; } catch { /* 缺失不影响摘要 */ }
+    const code = `${opt}window.__AGP_SUMMARY_HOST=${JSON.stringify(host)};window.__AGP_SUMMARY_BRIDGES=${JSON.stringify(bridges)};\n${readText(CORE_FILE)}\n;\n${account}${readText(PAGE_FILE)}\n;void 0;`;
     return { code, bridges: bridges.length };
   }
 
@@ -331,7 +336,7 @@ inline const char* HookScript() {
   /** 登记、语言偏好与数据桥的指纹（数据桥只看文件名、端口与进程存活，定时刷新登记不会重复下发） */
   function signature() {
     const parts = [];
-    for (const f of [REG, PREF, CORE_FILE, PAGE_FILE, OPT_FILE]) {
+    for (const f of [REG, PREF, CORE_FILE, ACCOUNT_FILE, PAGE_FILE, OPT_FILE]) {
       try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
     }
     try {

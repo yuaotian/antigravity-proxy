@@ -2,6 +2,7 @@
 "use strict";
 
 // 聊天页通常每分钟采一次。隐藏页面会暂停采样；过期后只显示明确标注的旧值，不当作当前额度。
+// 账号信息随额度观测一起缓存：只存本机内存（重开桥即清空），只保留 account-core 白名单里的字段，不写日志、不写入磁盘。
 const FRESH_MS = 2 * 60 * 1000;
 const EXPIRE_MS = 10 * 60 * 1000;
 const MAX_SOURCES = 16;
@@ -9,6 +10,24 @@ const MAX_SOURCES = 16;
 const SUBAGENT_CALLS_TTL_MS = 35000;
 const SESSION_ID = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const CALL_STATUS = new Set(["running", "stopping", "stopped", "done", "unknown"]);
+
+/**
+ * 账号白名单核心（UMD，页面注入脚本也用同一份）：
+ * 打包后从插件 media/ 取，仓库内开发从 resources/shared/ 取，桌面插件里与本文件同在 shared/。
+ */
+const AccountCore = (() => {
+  for (const p of ["../media/account-core.js", "../../shared/account-core.js", "./account-core.js"]) {
+    try { return require(p); } catch { /* 换下一个位置 */ }
+  }
+  return null;
+})();
+
+/** 账号：页面只上报归一化产物，这里再校验一遍并再裁剪一次；空壳与非对象一律当没有。 @param {unknown} value */
+function quotaAccount(value) {
+  if (!AccountCore || !value || typeof value !== "object" || Array.isArray(value)) return null;
+  const r = AccountCore.normalizeUserStatus({ userStatus: value });
+  return r.ok ? r.account : null;
+}
 
 /** 可选适配器也只允许上传父子 ID、状态、计数和已证实的时间；字段缺失不填零。 @param {any} value */
 function subagentCalls(value) {
@@ -34,7 +53,7 @@ function slot(value) {
   return { frac, resetMs, disabled: v.disabled === true };
 }
 
-/** 只允许标准分组键及数值，不接收邮箱、显示名称、聊天文本或宿主响应整包。 @param {unknown} rows */
+/** 只允许标准分组键及数值，不接收聊天文本或宿主响应整包；账号信息走单独的 account 白名单。 @param {unknown} rows */
 function quotaGroups(rows) {
   if (!Array.isArray(rows) || rows.length > 32) return null;
   const groups = [];
@@ -80,26 +99,71 @@ class HostObservations {
       this.overflowUntil[host] = this.now() + EXPIRE_MS;
       return true;
     }
-    const s = sources.get(key) || { at: 0, groups: [], quotaAt: 0, quotaSeq: 0, calls: null, callsAt: 0, callsSeq: 0 };
+    const s = sources.get(key) || { at: 0, groups: [], quotaAt: 0, quotaSeq: 0, calls: null, callsAt: 0, callsSeq: 0, account: null, accountAt: 0 };
     if (seq <= (isQuota ? s.quotaSeq : s.callsSeq)) return true;
     s.at = this.now();
     if (isQuota) { s.groups = groups; s.quotaAt = s.at; s.quotaSeq = seq; }
     else { s.calls = subagentCalls(observation.calls); s.callsAt = s.at; s.callsSeq = seq; }
+    // 账号随观测一起保存（缺失时保留上一次）：账号不参与额度新鲜度判断，心跳不会让旧额度变新。
+    const account = quotaAccount(observation.account);
+    if (account) { s.account = account; s.accountAt = s.at; }
     sources.set(key, s);
     return true;
   }
 
-  /** @param {'ide'|'desktop'} host @param {boolean} ambiguousBridge @param {string} [sessionId] */
+  /** 单个来源的额度快照：沿用原来的新鲜度规则，过期即不可用。 */
+  quotaOf(value) {
+    const now = this.now();
+    if (!value?.groups.length || now - value.quotaAt >= EXPIRE_MS) return { sampledAt: null, groups: [], status: "unavailable" };
+    return { groups: value.groups, sampledAt: value.quotaAt, status: now - value.quotaAt < FRESH_MS ? "live" : "stale" };
+  }
+
+  /**
+   * 按账号汇总来源：同一账号（小写邮箱）多次观测取最新的一条，每条带该来源自己的额度分组与新鲜度。
+   * 没有邮箱的来源无法去重，不参与分组（多来源时仍按歧义处理，不猜归属）。
+   */
+  accountRows(sources) {
+    const byKey = new Map();
+    for (const s of sources.values()) {
+      if (!s.account || !AccountCore) continue;
+      const key = AccountCore.accountKey(s.account);
+      if (!key) continue;
+      const at = s.accountAt || s.quotaAt;
+      const prev = byKey.get(key);
+      if (prev && prev.sampledAt >= at) continue;
+      const quota = this.quotaOf(s);
+      byKey.set(key, { key, name: s.account.name, email: s.account.email, plan: s.account.plan, credits: s.account.credits,
+        sampledAt: at, status: quota.status, groups: quota.groups });
+    }
+    return Array.from(byKey.values()).sort((a, b) => b.sampledAt - a.sampledAt);
+  }
+
+  /**
+   * @param {'ide'|'desktop'} host @param {boolean} ambiguousBridge @param {string} [sessionId]
+   * 返回每条观测的账号（account）与按账号汇总的 accounts。
+   * 多个来源来自不同账号时不再一律 ambiguous，而是按账号分别返回；
+   * 同一账号多来源、或无法区分归属（无邮箱、桥不唯一、来源溢出）时保持原有的 ambiguous 行为。
+   */
   read(host, ambiguousBridge, sessionId = "") {
     const sources = this.active(host);
     const empty = { sampledAt: null, groups: [] };
-    if (ambiguousBridge || this.overflowUntil[host] > this.now() || sources.size > 1) return { quota: { ...empty, status: "ambiguous" }, subagentCalls: null };
+    const accounts = this.accountRows(sources);
+    // 每个来源都带邮箱且账号互不相同时，才认为可以按账号分别展示
+    const split = sources.size > 1 && accounts.length === sources.size && accounts.length > 1;
+    if (ambiguousBridge || this.overflowUntil[host] > this.now() || (sources.size > 1 && !split)) {
+      return { quota: { ...empty, status: "ambiguous" }, subagentCalls: null, account: null, accounts };
+    }
+    if (split) {
+      // 各账号的额度已经分到各自条目里，合并后的总量没有意义，所以不再给单一额度。
+      return { quota: { groups: [], sampledAt: accounts[0].sampledAt, status: "split" }, subagentCalls: null, account: null, accounts };
+    }
     const value = sources.values().next().value;
-    const quota = !value?.groups.length || this.now() - value.quotaAt >= EXPIRE_MS ? { ...empty, status: "unavailable" }
-      : { groups: value.groups, sampledAt: value.quotaAt, status: this.now() - value.quotaAt < FRESH_MS ? "live" : "stale" };
+    const quota = this.quotaOf(value);
+    // 单一来源时账号原样返回（含首字母等展示字段）；额度不可用不影响账号展示
+    const account = value?.account ? { ...value.account } : null;
     const calls = host === "desktop" && value?.calls && value.calls.sessionId === sessionId && this.now() - value.callsAt < SUBAGENT_CALLS_TTL_MS
       ? { ...value.calls, sampledAt: value.callsAt } : null;
-    return { quota, subagentCalls: calls };
+    return { quota, subagentCalls: calls, account, accounts };
   }
 }
 

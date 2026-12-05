@@ -33,7 +33,8 @@
   // 版本 18：侧栏「Agy-Proxy」菜单改用新的 MCP 服务名（antigravity-proxy-monitor_agp），旧名因工具全名超长导致视图空白。
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
-  const VERSION = "22"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 23：客户端左下角新增账号条（同源只读 GetUserStatus：显示名、套餐与两项额度），观测随额度一起上报账号白名单字段。
+  const VERSION = "23"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -50,6 +51,8 @@
   }
   const Core = window.AGPSummaryCore;
   if (!Core) return;
+  // 账号信息白名单核心（可选）：旧版插件没有注入 account-core.js 时，账号条自动隐藏，其余功能不受影响
+  const AccountCore = window.AGPAccountCore || null;
 
   // ============================================================
   // 常量与状态
@@ -63,6 +66,8 @@
   // 设置回读间隔：在别处（监控页、另一窗口）改了设置后，聊天页最迟这么久跟上
   const CONFIG_POLL_MS = 5000;
   const QUOTA_POLL_MS = 60000;
+  /** 账号信息与额度同频（60 秒）；失败时保持 null，等下一轮轮询再试 */
+  const ACCOUNT_POLL_MS = 60000;
   /** 额度为空时的 10 秒快速重试上限；用完后只按 QUOTA_POLL_MS 常规轮询，页面重新可见时重置 */
   const QUOTA_FAST_RETRIES = 6;
   /** 用量面板的时间区间（自然日对齐、含今天）；再加上“本会话”共五个视图 */
@@ -148,6 +153,12 @@
     quota: /** @type {any[]} */ ([]),
     quotaAt: 0,
     quotaError: false,
+    /** 账号信息白名单产物（account-core 归一化）；只存在本页内存，随额度观测上报给本机桥 */
+    account: /** @type {any} */ (null),
+    accountAt: 0,
+    /** 上次请求账号信息的时刻（60 秒去抖用） */
+    accountTriedAt: 0,
+    accountError: false,
     /** @type {{ kind: "title" | "usage", pane: any, editing: boolean, period: "" | "today" | "d3" | "d7" | "d30" | "session" } | null} */
     open: null,
     /** @type {Map<Element, any>} 标题栏元素 → 窗格 */
@@ -539,6 +550,40 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-slot.agp-k-rail{gap:2px;margin:0 2px}
 .agp-slot.agp-k-rail .agp-rail-btn{margin-left:0}
 .agp-nav{display:flex;flex-direction:column;gap:6px}
+/* 客户端左下角账号条：外层用宿主按钮类名，这里只补内部布局与两段小进度条 */
+.agp-acc{display:flex;align-items:center;gap:8px;min-width:0;width:100%}
+.agp-acc-ava{flex:0 0 auto;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:color-mix(in srgb,var(--agp-accent) 22%,transparent);color:var(--agp-accent);font-size:11px;font-weight:600;line-height:1}
+.agp-acc-txt{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:14px;text-align:start}
+.agp-acc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--agp-fg)}
+.agp-acc-sub{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--agp-fg3)}
+.agp-acc-plan{padding:0 6px;border-radius:999px;background:var(--agp-track);color:var(--agp-fg2);white-space:nowrap}
+.agp-acc-bars{display:inline-flex;align-items:center;gap:3px}
+.agp-acc-bar{display:inline-block;width:26px;height:4px;border-radius:2px;background:var(--agp-track);overflow:hidden}
+.agp-acc-bar>i{display:block;width:0;height:100%;border-radius:2px;background:var(--agp-q)}
+.agp-acc-bar[data-tone="low"]>i{background:var(--agp-warn)}
+.agp-acc-bar[data-tone="crit"]>i{background:var(--agp-crit)}
+.agp-acc-pct{font-variant-numeric:tabular-nums}
+.agp-acc-pop{position:fixed;z-index:2147483002;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--agp-line);border-radius:12px;background:var(--agp-bg);box-shadow:var(--agp-shadow);color:var(--agp-fg);font-size:12px;line-height:1.5;animation:agp-net-in .16s ease-out}
+.agp-acc-pop:focus{outline:none}
+.agp-acc-pop-h{display:flex;align-items:center;gap:10px;min-width:0}
+.agp-acc-pop-h .agp-acc-ava{width:32px;height:32px;font-size:14px}
+.agp-acc-pop-id{display:flex;flex-direction:column;gap:2px;min-width:0}
+.agp-acc-pop-id b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
+.agp-acc-mail{font:11px var(--font-mono,ui-monospace,Consolas,monospace);color:var(--agp-fg2);overflow-wrap:anywhere}
+.agp-acc-row{display:flex;flex-direction:column;gap:4px}
+.agp-acc-rows{display:flex;flex-direction:column;gap:10px}
+.agp-acc-row-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.agp-acc-row-h b{font-size:11.5px;font-weight:500;color:var(--agp-fg2)}
+.agp-acc-nums{font-variant-numeric:tabular-nums;color:var(--agp-fg)}
+.agp-acc-track{display:block;height:5px;border-radius:3px;background:var(--agp-track);overflow:hidden}
+.agp-acc-track>i{display:block;width:0;height:100%;border-radius:3px;background:var(--agp-q)}
+.agp-acc-track[data-tone="low"]>i{background:var(--agp-warn)}
+.agp-acc-track[data-tone="crit"]>i{background:var(--agp-crit)}
+.agp-acc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;color:var(--agp-fg3)}
+.agp-acc-up{overflow-wrap:anywhere}
+.agp-acc-f{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.agp-acc-f .agp-btn:disabled{opacity:.45;cursor:default}
+@media (prefers-reduced-motion:reduce){.agp-acc-pop{animation:none}}
 .agp-net{position:fixed;right:16px;bottom:16px;z-index:2147483001;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--agp-line);border-radius:12px;background:var(--agp-bg);box-shadow:var(--agp-shadow);color:var(--agp-fg);font-size:12px;line-height:1.5;animation:agp-net-in .18s ease-out}
 .agp-net:focus{outline:none}
 .agp-net .agp-pop-ic.agp-bad{background:color-mix(in srgb,var(--agp-crit) 16%,transparent);color:var(--agp-crit)}
@@ -703,6 +748,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return null;
   }
 
+  /** 上报用的额度分组（只保留三个白名单字段） */
+  const quotaPayload = () => ({ groups: state.quota.slice(0, 32).map(({ id, five, week }) => ({ id, five, week })) });
+
   /** 调用宿主自己的额度查询（与菜单 View Usage 相同的接口，凭据由宿主自行处理） */
   let quotaRequest = 0;
   async function loadQuota() {
@@ -721,13 +769,70 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       state.quota = groups;
       state.quotaAt = Date.now();
       state.quotaError = groups.length === 0;
-      // DTO 不包含云端返回对象、账户、显示名称或令牌。
-      void publishObservation({ groups: groups.slice(0, 32).map(({ id, five, week }) => ({ id, five, week })) });
+      // 额度 DTO 不包含云端返回对象或令牌；账号信息走单独的 account 白名单（见 loadAccount）。
+      void publishObservation(quotaPayload());
     } catch {
       if (attempt !== quotaRequest || state.destroyed) return;
       hostCore = null;
       state.quotaError = true;
       void publishObservation({ groups: [] });
+    }
+  }
+
+  /**
+   * 宿主页面自己的 CSRF 令牌：聊天页与语言服务器同源，宿主自己也在用它。
+   * 只读窗口配置 / localStorage 里的这一项，不碰 cookie、令牌或任何凭据内容。
+   */
+  function hostCsrfToken() {
+    try {
+      const cfg = window.__APP_CONFIG__;
+      if (cfg && typeof cfg.csrfToken === "string" && cfg.csrfToken) return cfg.csrfToken;
+    } catch { /* 宿主没暴露配置时退回 localStorage */ }
+    try {
+      const t = localStorage.getItem("agy_session_csrf_token");
+      if (typeof t === "string" && t) return t;
+    } catch { /* 隐私模式下 localStorage 不可用 */ }
+    return "";
+  }
+
+  let accountRequest = 0;
+  /**
+   * 读取账号信息（本机同源只读）：只取显示名、套餐与两项额度，交给 account-core 归一化成白名单对象。
+   * 失败保持 null 并记录一个标记，不打印异常堆栈（每 60 秒一次，避免刷屏）；不发往任何外部网络。
+   * @returns {Promise<boolean>} 是否取到账号
+   */
+  async function loadAccount() {
+    if (!AccountCore || state.destroyed) return false;
+    // 60 秒去抖：首次加载、重新可见与 tick 同时命中时只发一次请求
+    if (Date.now() - state.accountTriedAt < ACCOUNT_POLL_MS - 5000) return false;
+    state.accountTriedAt = Date.now();
+    const token = hostCsrfToken();
+    if (!token) { state.accountError = true; return false; }
+    const attempt = ++accountRequest;
+    try {
+      const res = await fetch("/exa.language_server_pb.LanguageServerService/GetUserStatus", {
+        method: "POST",
+        headers: { "content-type": "application/json", "connect-protocol-version": "1", "x-codeium-csrf-token": token },
+        body: "{}",
+        cache: "no-store",
+        credentials: "omit",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (attempt !== accountRequest || state.destroyed) return false;
+      if (!res || !res.ok) { state.accountError = true; return false; }
+      const json = await res.json();
+      if (attempt !== accountRequest || state.destroyed) return false;
+      const norm = AccountCore.normalizeUserStatus(json);
+      state.account = norm.ok ? norm.account : null;
+      state.accountError = !norm.ok;
+      state.accountAt = norm.ok ? Date.now() : 0;
+      // 账号晚于额度到时补发一次观测：否则监控页要等下一轮额度（最多 60 秒）才看得到账号
+      if (norm.ok && state.quota.length) void publishObservation(quotaPayload());
+      return Boolean(state.account);
+    } catch {
+      // 未登录、接口未就绪或超时：保持 null，等下一轮
+      if (attempt === accountRequest) state.accountError = true;
+      return false;
     }
   }
 
@@ -738,7 +843,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     try {
       await fetch(`http://127.0.0.1:${b.port}/v1/host-meta`, {
         method: "POST", headers: { "x-agp-token": b.token, "content-type": "application/json" },
-        body: JSON.stringify({ source: observationSource, seq: ++observationSeq, ...fields }),
+        // account 已是 account-core 的白名单产物（名称 / 邮箱 / 套餐 / 两项额度），其余字段不会离开本页。
+        body: JSON.stringify({ source: observationSource, seq: ++observationSeq, ...(state.account ? { account: state.account } : null), ...fields }),
         cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(5000),
       });
     } catch { /* 桥关闭或旧版本不支持时，监控使用独立空态。 */ }
@@ -2403,6 +2509,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   function onDocPointerDown(e) {
+    // 账号浮层：点在账号条或浮层里不算外部
+    const inAccount = Boolean(e.target instanceof Node && ((accountPop && accountPop.contains(e.target)) || (accountChip && accountChip.contains(e.target))));
+    if (accountPop && !inAccount) closeAccountPop(false);
     // 右侧固定面板不随点击外部收起
     if (!state.open || !popEl || openIsDock()) return;
     const t = e.target;
@@ -2413,6 +2522,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   function onDocKeyDown(e) {
+    // 账号浮层打开时的 Esc 优先收起它（焦点可能已经不在浮层里）
+    if (e.key === "Escape" && accountPop) { e.preventDefault(); e.stopPropagation(); closeAccountPop(true); return; }
     if (e.key === "Escape" && railEsc(e)) return;
     if (e.key !== "Escape" || !state.open) return;
     const chip = chipOf(state.open);
@@ -2573,6 +2684,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     ensureDock();
     renderRail();
     renderPop();
+    // 账号条（仅客户端）：文本只在变化时写入；浮层跟随账号条位置
+    if (accountChip) { updateAccountChip(); if (accountPop) positionAccountPop(); }
     // 联网自检浮窗：只在语言或深浅色变化时重绘（数据轮询不重建，避免打断浮窗内的键盘焦点）
     if (netEl && (netEl.getAttribute("data-lang") !== state.lang || netEl.classList.contains("agp-light") !== isLight())) renderNet();
   }
@@ -3244,6 +3357,211 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     updateNav();
   }
 
+  // ============================================================
+  // 客户端左下角「账号」条（仅桌面客户端）：插在宿主「设置」按钮之前，类名沿用宿主按钮，
+  // 宿主换肤 / 深浅色切换时自动一致；宿主重渲染侧栏后由扫描循环放回原位。
+  // 点击展开账号浮层：本机显示完整邮箱（用户明确要看），数据只来自本机同源的 GetUserStatus。
+  // ============================================================
+
+  /** 宿主「设置」按钮的文案 / 无障碍名称：只认这一个词，避免把别的入口当成锚点 */
+  const ACCOUNT_LABEL_RE = /设置|Settings/;
+  /** 找不到锚点时的退避（与 findHostRouter 一致）：30 秒内不重复遍历 DOM */
+  const ACCOUNT_MISS_MS = 30000;
+  /** 回位最短间隔：与 placeNav 共用一个扫描循环，避免两者互相触发重排抖动 */
+  const ACCOUNT_MOVE_MS = 500;
+  let accountChip = null;
+  let accountPop = null;
+  let accountAnchor = null;
+  let accountMissAt = 0;
+  let accountMovedAt = 0;
+  let accountChipKey = "";
+
+  /**
+   * 运行时找宿主左下角的「设置」按钮：可见、在页面左半侧、文案 / aria-label / title 命中，取最靠下的一个。
+   * 不写死选择器：宿主换版本、换语言或改结构时只依赖可见文案。
+   */
+  function findAccountAnchor() {
+    if (accountAnchor && accountAnchor.isConnected) return accountAnchor;
+    accountAnchor = null;
+    if (Date.now() - accountMissAt < ACCOUNT_MISS_MS) return null;
+    const half = (window.innerWidth || 0) / 2;
+    let best = null;
+    let bestTop = -Infinity;
+    for (const el of document.querySelectorAll("a,button")) {
+      // 不把本插件自己的账号条与「Agy-Proxy」菜单（含「代理设置」字样）当成锚点
+      if (el.closest(".agp-acc") || el.closest(".agp-nav")) continue;
+      const label = `${el.textContent || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`;
+      if (!ACCOUNT_LABEL_RE.test(label)) continue;
+      const r = el.getBoundingClientRect();
+      // 隐藏（0 尺寸）的与主内容区里的入口都不算，只看左侧栏最靠下的那个
+      if (r.width <= 0 || r.height <= 0 || (half > 0 && r.left > half)) continue;
+      if (r.top > bestTop) { bestTop = r.top; best = el; }
+    }
+    if (!best) { accountMissAt = Date.now(); return null; }
+    accountAnchor = best;
+    return best;
+  }
+
+  /** 剩余比例（0-100 整数）：月度总额缺失或为 0 时为 null，界面显示「—」而不是 0% */
+  function creditPct(credits) {
+    if (!credits || !Number.isFinite(credits.monthly) || credits.monthly <= 0 || !Number.isFinite(credits.available)) return null;
+    return Math.max(0, Math.min(100, Math.round((credits.available / credits.monthly) * 100)));
+  }
+  /** 档位沿用 account-core 的阈值（<20% 告急、<50% 偏低）；核心缺失时不加档位色 */
+  const creditTone = (credits) => (AccountCore && credits ? AccountCore.accountTone({ credits: { prompt: credits } }) : null);
+
+  /** 账号条：外层沿用宿主按钮类名（尺寸 / 圆角 / 悬停 / 深浅色），内部结构由 .agp-acc-* 自绘 */
+  function buildAccountChip(hostBtn) {
+    const chip = h("button", { type: "button", class: `${hostBtn.className} agp-acc`, "data-agp": "account", "data-lang": state.lang,
+      title: L("accountTitle"), "aria-haspopup": "dialog", "aria-expanded": "false" },
+      h("span", { class: "agp-acc-ava", "aria-hidden": "true", "data-agp-acc": "ava" }),
+      h("span", { class: "agp-acc-txt" },
+        h("span", { class: "agp-acc-name", "data-agp-acc": "name" }),
+        h("span", { class: "agp-acc-sub" },
+          h("span", { class: "agp-acc-plan", "data-agp-acc": "plan" }),
+          h("span", { class: "agp-acc-bars" },
+            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-prompt", "aria-hidden": "true" }, h("i")),
+            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-flow", "aria-hidden": "true" }, h("i")),
+            h("span", { class: "agp-acc-pct", "data-agp-acc": "pct" })))));
+    chip.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggleAccountPop(); });
+    return chip;
+  }
+
+  /** 同步账号条文本（只在变化时写 DOM：宿主布局频繁重排，多余写入会触发额外渲染） */
+  function updateAccountChip() {
+    if (!accountChip) return;
+    const a = state.account;
+    const name = (a && a.name) || L("accountTitle");
+    const plan = (a && a.plan && a.plan.name) || L("accountFree");
+    const key = JSON.stringify([state.lang, name, plan, a ? [a.initial, a.credits] : null]);
+    if (key === accountChipKey) return;
+    accountChipKey = key;
+    const field = (id) => accountChip.querySelector(`[data-agp-acc="${id}"]`);
+    const put = (id, text) => { const el = field(id); if (el && el.textContent !== text) el.textContent = text; };
+    put("ava", (a && a.initial) || "?");
+    put("name", name);
+    put("plan", plan);
+    const prompt = creditPct(a && a.credits && a.credits.prompt);
+    const flow = creditPct(a && a.credits && a.credits.flow);
+    put("pct", prompt === null ? "—" : `${prompt}%`);
+    // 两段小进度条：宽度按剩余比例写，档位交给 CSS 的 data-tone
+    for (const [which, credits, pct] of [["prompt", a && a.credits && a.credits.prompt, prompt], ["flow", a && a.credits && a.credits.flow, flow]]) {
+      const bar = field(`bar-${which}`);
+      if (!bar) continue;
+      const fill = bar.firstElementChild;
+      if (fill) fill.style.width = `${pct === null ? 0 : pct}%`;
+      const tone = creditTone(credits);
+      if (tone) bar.setAttribute("data-tone", tone); else bar.removeAttribute("data-tone");
+    }
+    const label = `${L("accountTitle")} · ${name} · ${plan}`;
+    if (accountChip.getAttribute("aria-label") !== label) accountChip.setAttribute("aria-label", label);
+    if (accountChip.getAttribute("title") !== label) accountChip.setAttribute("title", label);
+  }
+
+  /** 把账号条放到宿主「设置」按钮之前；已经在位就不写 DOM，找不到锚点时等待下次扫描 */
+  function placeAccountChip() {
+    if (!state.client || state.destroyed) return;
+    const anchor = findAccountAnchor();
+    if (!accountChip) {
+      if (!anchor) return;
+      accountChip = buildAccountChip(anchor);
+    }
+    updateAccountChip();
+    if (!anchor) {
+      if (accountChip.isConnected) accountChip.remove();
+      closeAccountPop(false);
+      return;
+    }
+    // 同父且在本条之前即视为在位（同 placeNav：别的脚本插在中间时不反复挪动）
+    const inPlace = accountChip.parentElement === anchor.parentElement && (anchor.compareDocumentPosition(accountChip) & 2) !== 0;
+    if (!inPlace) {
+      if (Date.now() - accountMovedAt < ACCOUNT_MOVE_MS) return;
+      accountMovedAt = Date.now();
+      anchor.before(accountChip);
+      if (accountPop) positionAccountPop();
+    }
+    if (accountChip.getAttribute("data-lang") !== state.lang) accountChip.setAttribute("data-lang", state.lang);
+  }
+
+  /** 账号浮层贴着账号条上方展开；上方放不下就贴到窗口底部上方 */
+  function positionAccountPop() {
+    if (!accountPop || !accountChip || !accountChip.isConnected) return;
+    const r = accountChip.getBoundingClientRect();
+    const width = Math.max(240, Math.min(320, innerWidth - 16));
+    accountPop.style.width = `${width}px`;
+    accountPop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 8 - width))}px`;
+    accountPop.style.top = "";
+    accountPop.style.bottom = `${Math.max(8, innerHeight - r.top + 6)}px`;
+  }
+
+  function closeAccountPop(refocus) {
+    if (!accountPop) return;
+    accountPop.remove();
+    accountPop = null;
+    if (accountChip) accountChip.setAttribute("aria-expanded", "false");
+    if (refocus && accountChip && accountChip.isConnected) accountChip.focus({ preventScroll: true });
+  }
+
+  function toggleAccountPop() {
+    if (accountPop) closeAccountPop(true);
+    else openAccountPop();
+  }
+
+  /** 账号浮层：名称、完整邮箱、套餐 / 状态、两项额度数值与进度条、三个动作；Esc 或点击外部关闭 */
+  function openAccountPop() {
+    closeAccountPop(false);
+    if (!accountChip || !accountChip.isConnected) return;
+    const a = state.account;
+    const plan = (a && a.plan) || {};
+    const credits = (a && a.credits) || {};
+    const fmt = (v) => (Number.isFinite(v) ? Core.formatCount(v) : null);
+    const row = (label, c) => {
+      const pct = creditPct(c);
+      const tone = creditTone(c);
+      const nums = c && (fmt(c.available) !== null || fmt(c.monthly) !== null)
+        ? L("accountFull", { a: fmt(c.available) ?? "—", m: fmt(c.monthly) ?? "—" })
+        : "—";
+      return h("div", { class: "agp-acc-row" },
+        h("div", { class: "agp-acc-row-h" }, h("b", { text: label }), h("span", { class: "agp-acc-nums", text: nums })),
+        h("span", { class: "agp-acc-track", "data-tone": tone || undefined, "aria-hidden": "true" }, h("i", { style: { width: `${pct === null ? 0 : pct}%` } })),
+        h("div", { class: "agp-acc-meta", text: pct === null ? "—" : L("accountLeft", { p: pct }) }));
+    };
+    const head = h("div", { class: "agp-acc-pop-h" },
+      h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: (a && a.initial) || "?" }),
+      h("div", { class: "agp-acc-pop-id" },
+        h("b", { text: (a && a.name) || L("accountTitle") }),
+        h("span", { class: "agp-acc-mail", text: (a && a.email) || L("accountUnknown") })));
+    const meta = h("div", { class: "agp-acc-meta" },
+      h("span", { class: "agp-acc-plan", text: plan.name || L("accountFree"), title: L("accountPlan") }),
+      h("span", { text: plan.id || plan.name ? L("accountSubscribed") : L("accountFree") }),
+      plan.upgradeText ? h("span", { class: "agp-acc-up", text: `${L("accountUpgrade")} · ${plan.upgradeText}` }) : null);
+    // 「设置」直接转发点击宿主原按钮：不复制宿主的设置入口，也不猜它打开哪一页
+    const openBtn = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-open" }, icon("dashboard", 14), L("accountOpenPage"));
+    openBtn.addEventListener("click", () => { closeAccountPop(false); openNavView(NAV_VIEWS[1].tool); });
+    const setBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-set" }, icon("tune", 14), L("accountSettings"));
+    setBtn.addEventListener("click", () => { const origin = accountAnchor; closeAccountPop(true); if (origin && origin.isConnected) origin.click(); });
+    const switchBtn = h("button", { type: "button", class: "agp-btn", disabled: true, title: L("accountSwitchHint"), "aria-disabled": "true" }, L("accountSwitch"));
+    const foot = h("div", { class: "agp-acc-f" }, openBtn, setBtn, switchBtn);
+    const stamp = a && state.accountAt
+      ? h("div", { class: "agp-acc-meta", text: L("accountSampled", { time: new Date(state.accountAt).toLocaleString(document.documentElement.lang || undefined) }) })
+      : h("div", { class: "agp-acc-meta", text: state.accountError ? L("accountError") : L("accountLoading") });
+    accountPop = h("div", { class: `agp-scope agp-acc-pop${isLight() ? " agp-light" : ""}`, role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
+      head, meta,
+      h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") },
+        row(L("accountPromptCredits"), credits.prompt), row(L("accountFlowCredits"), credits.flow)),
+      foot, stamp);
+    // 面板内的点击与按键不交给宿主（例如输入框抢焦点）；Esc 由这里与文档级监听共同处理
+    accountPop.addEventListener("click", (e) => e.stopPropagation());
+    accountPop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccountPop(true); return; }
+      e.stopPropagation();
+    });
+    document.body.appendChild(accountPop);
+    positionAccountPop();
+    accountChip.setAttribute("aria-expanded", "true");
+    openBtn.focus({ preventScroll: true });
+  }
+
   function scan() {
     scanQueued = false;
     if (state.destroyed || !document.body) return;
@@ -3251,6 +3569,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 客户端：左侧栏「Agy-Proxy」菜单（宿主重渲染侧栏后放回原位、同步当前项高亮）
     // 菜单出错（宿主侧栏结构变化等）只影响菜单本身，不能打断摘要扫描
     if (state.client) { try { placeNav(); } catch { /* 忽略 */ } }
+    // 客户端：左下角账号条（同样在宿主重渲染后放回原位；出错只影响账号条本身）
+    if (state.client) { try { placeAccountChip(); } catch { /* 忽略 */ } }
     const bars = Array.from(document.querySelectorAll('[class*="@container/titlebar"]'));
     const single = bars.length === 1;
     for (const pane of Array.from(state.panes.values())) {
@@ -3669,7 +3989,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     for (const r of records) {
       const t = r.target;
       const el = t instanceof Element ? t : t.parentElement;
-      if (el && (el.closest(".agp-slot") || (popEl && popEl.contains(el)) || (railEl && railEl.contains(el)) || (glowEl && glowEl.contains(el)) || (netEl && netEl.contains(el)))) continue;
+      if (el && (el.closest(".agp-slot") || el.closest(".agp-acc") || (accountPop && accountPop.contains(el)) || (popEl && popEl.contains(el)) || (railEl && railEl.contains(el)) || (glowEl && glowEl.contains(el)) || (netEl && netEl.contains(el)))) continue;
       queueScan();
       return;
     }
@@ -3711,7 +4031,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const quotaFast = state.quota.length === 0 && sec % 10 === 0 && quotaRetries < QUOTA_FAST_RETRIES;
     if (quotaDue || quotaFast) {
       if (state.quota.length === 0) quotaRetries += 1;
-      loadQuota().then(renderAll);
+      // 账号与额度同频刷新：先取账号，随后的额度观测会把账号一起带上
+      loadAccount().then(() => loadQuota()).then(renderAll);
     }
     // 客户端侧卡：展开或正在运行时定期取进度与子智能体（其余时候不读会话库）
     if (state.client && sec % (RAIL_POLL_MS / 1000) === 0) {
@@ -3730,7 +4051,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   function onVisible() {
     // 重新可见：额度仍为空时重新给一轮快速重试
-    if (document.visibilityState === "visible") { quotaRetries = 0; loadQuota().then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
+    if (document.visibilityState === "visible") { quotaRetries = 0; state.accountTriedAt = 0; loadAccount().then(() => loadQuota()).then(renderAll); loadToday().then(renderAll); if (state.open) loadPeriods().then(renderAll); queueScan(); }
     else if (state.client) void publishObservation({ calls: null }); // 隐藏窗口即停止为“当前可见父会话”背书。
   }
 
@@ -3787,6 +4108,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (railEl) railEl.remove();
     if (glowEl) glowEl.remove();
     if (navEl) navEl.remove();
+    if (accountPop) accountPop.remove();
+    if (accountChip) accountChip.remove();
     if (netEl) netEl.remove();
     for (const pane of state.panes.values()) { pane.titleSlot.remove(); pane.usageSlot.remove(); pane.railSlot.remove(); }
     state.panes.clear();
@@ -3824,5 +4147,5 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   const tickTimer = window.setInterval(tick, SCAN_MS);
   scan();
   publishDirectCalls();
-  loadQuota().then(renderAll);
+  loadAccount().then(() => loadQuota()).then(renderAll);
 })();

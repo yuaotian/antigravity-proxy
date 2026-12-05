@@ -58,6 +58,8 @@ function setup({ lang = "zh-cn", summary = true, scripts, bridges = [] } = {}) {
   fs.mkdirSync(path.join(desktop, "shared"), { recursive: true });
   fs.mkdirSync(path.join(desktop, "media"), { recursive: true });
   fs.writeFileSync(path.join(desktop, "shared", "summary-core.js"), "window.DESKTOP_CORE_LOADED=1;");
+  // 账号白名单核心（可选）：存在时必须排在页面之前，页面启动时就地读取 window.AGPAccountCore
+  fs.writeFileSync(path.join(desktop, "shared", "account-core.js"), "window.DESKTOP_ACCOUNT_LOADED=1;");
   fs.writeFileSync(path.join(desktop, "media", "summary-page.js"), "window.DESKTOP_PAGE_LOADED=1;");
   fs.mkdirSync(path.join(shared, "i18n-dict"), { recursive: true });
   fs.mkdirSync(media, { recursive: true });
@@ -173,6 +175,7 @@ test("客户端钩子：主界面下发翻译与摘要；webview、非回环地�
     assert.match(summary, /__AGP_SUMMARY_HOST=\{"kind":"client"/);
     assert.doesNotMatch(summary, /clientPlacement|window.CORE_LOADED|window.PAGE_LOADED/);
     assert.ok(summary.includes("DESKTOP_CORE_LOADED") && summary.indexOf("DESKTOP_CORE_LOADED") < summary.indexOf("DESKTOP_PAGE_LOADED"), "桌面包 core 必须先于 page");
+    assert.ok(summary.indexOf("DESKTOP_CORE_LOADED") < summary.indexOf("DESKTOP_ACCOUNT_LOADED") && summary.indexOf("DESKTOP_ACCOUNT_LOADED") < summary.indexOf("DESKTOP_PAGE_LOADED"), "桌面包 core → account → page");
     assert.ok(!summary.includes("ab".repeat(24)), "不把 IDE 登记的令牌交给桌面");
     assert.ok(summary.includes('"port":51234'));
     // 登记里进程已退出的数据桥不下发

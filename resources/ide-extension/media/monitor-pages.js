@@ -980,6 +980,8 @@
     }
 
     // ---- 页面 04 账号与额度；示例仅供用户展开查看，与真实数据分开 ----
+    // 真实数据：hostMeta.account（单一账号）或 hostMeta.accounts（多个窗口不同账号时按账号列出），
+    // 额度分组仍是 hostMeta.quota.groups；两者都只来自本机桥的短期缓存，页面不联网、不另取账号。
     const SAMPLE_QUOTA = [
       { key: "gemini", five: { p: 94, min: 190 }, wk: { p: 77, min: 5800 } },
       { key: "other", five: { p: 100, min: 0 }, wk: { p: 88, min: 5900 } },
@@ -1006,23 +1008,88 @@
         h("div", { class: "g-s", text: t("mon.g.acReset", { time: q.resetLabel ?? fmtReset(q.min) }) }));
     }
 
+    /** 宿主给的分组键换成可读名称（3p 是第三方分组，其余保留原键） */
+    const quotaGroupName = (id) => (id === "3p" ? t("mon.g.acGroupOther") : id === "gemini" ? "Gemini" : id);
+
+    /** 过期时间只显示实际时间；不到刷新时不猜测宿主是否已经恢复满额。 */
+    const realSlot = (s) => s && { disabled: s.disabled, p: Number.isFinite(s.frac) ? Math.round(s.frac * 100) : null,
+      resetLabel: Number.isFinite(s.resetMs) ? new Date(s.resetMs).toLocaleString(document.documentElement.lang || undefined) : "—" };
+
+    /** 套餐档位徽标：只按 plan.id 判断（含 ultra → Ultra、含 pro → Pro，其余 Free） */
+    function planTier(plan) {
+      const id = String((plan && plan.id) || "").toLowerCase();
+      if (id.includes("ultra")) return t("mon.g.acUltra");
+      if (id.includes("pro")) return t("mon.g.acPro");
+      return t("mon.g.acFree");
+    }
+
+    /** 账号额度（提示词 / Flow）：available / monthly 的数值、百分比与进度条；缺月度总额时只显示可用值 */
+    function creditRow(label, c) {
+      const monthly = c && Number.isFinite(c.monthly) ? c.monthly : null;
+      const available = c && Number.isFinite(c.available) ? c.available : null;
+      const p = monthly && monthly > 0 && available !== null ? Math.round((available / monthly) * 100) : null;
+      const tn = p === null ? null : quotaTone(p);
+      const nums = available === null ? "—" : monthly === null ? Core.formatCount(available) : `${Core.formatCount(available)} / ${Core.formatCount(monthly)}`;
+      return h("div", { class: "g-qrow" },
+        h("div", { class: "g-qhead" }, h("b", { text: label }), h("span", { class: "g-s g-mono", text: nums })),
+        p === null ? h("div", { class: "g-s", text: t("mon.g.acUnknown") }) : meter(p, tn, `${label} ${t("mon.g.acRemain", { p })}`),
+        p === null ? null : h("div", { class: "g-s", text: `${t("mon.g.acRemain", { p })} · ${toneText(tn)}` }));
+    }
+
+    /**
+     * 账号卡：首字母头像、名称、邮箱、套餐徽标、订阅状态与两项额度。
+     * withGroups 为真（多账号）时再列出该账号自己的 5 小时 / 每周额度分组，避免与下方分组重复。
+     */
+    function accountCard(a, withGroups) {
+      const plan = (a && a.plan) || {};
+      const credits = (a && a.credits) || {};
+      const name = (a && (a.name || a.email)) || t("mon.g.acUnknown");
+      const initial = (Array.from(String((a && (a.name || a.email)) || "?"))[0] || "?").toUpperCase();
+      const groups = Array.isArray(a && a.groups) ? a.groups : [];
+      const stamp = a && a.sampledAt ? new Date(a.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
+      return card("c6", "user", t("mon.g.acTitle"), "",
+        h("div", { class: "g-row" },
+          h("span", { class: "g-ss-top" }, h("span", { class: "g-chip", text: initial }), h("b", { class: "g-trunc", text: name })),
+          h("span", { class: "g-chip", text: planTier(plan) })),
+        h("div", { class: "g-s g-trunc", text: (a && a.email) || "—" }),
+        h("div", { class: "g-row" },
+          h("span", { class: "g-s", text: plan.id || plan.name ? t("mon.g.acSubscribed") : t("mon.g.acFreeStatus") }),
+          stamp ? h("span", { class: "g-s", text: t("mon.g.acSampledAt", { time: stamp }) }) : null),
+        creditRow(t("mon.g.acPromptCredits"), credits.prompt),
+        creditRow(t("mon.g.acFlowCredits"), credits.flow),
+        withGroups && groups.length ? groups.map((g) => h("div", { class: "g-qrow" },
+          h("div", { class: "g-qhead" }, h("b", { text: quotaGroupName(g.id) }),
+            h("span", { class: "g-s", text: stamp ? t(a.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp }) : "—" })),
+          quotaRow(t("mon.g.acFive"), realSlot(g.five)),
+          quotaRow(t("mon.g.acWeek"), realSlot(g.week)))) : null,
+        plan.upgradeText ? h("p", { class: "g-s g-pane-desc", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null);
+    }
+
     let quotaExampleOpen = false;
     function buildAccount() {
-      const q = state.hostMeta?.quota;
+      const meta = state.hostMeta || {};
+      const q = meta.quota;
+      // 单一账号用 account；多账号（不同窗口不同账号）用 accounts，每条自带额度分组
+      const accounts = meta.account ? [meta.account] : Array.isArray(meta.accounts) ? meta.accounts : [];
+      const hasAccounts = accounts.length > 0;
       const hasData = (q?.status === "live" || q?.status === "stale") && Array.isArray(q.groups) && q.groups.length > 0;
-      const names = { gemini: "Gemini", other: t("mon.g.acGroupOther"), demo: t("mon.g.acGroupDemo") };
-      // 过期时间只显示实际时间；不到刷新时不猜测宿主是否已经恢复满额。
-      const realSlot = (s) => s && { disabled: s.disabled, p: Number.isFinite(s.frac) ? Math.round(s.frac * 100) : null,
-        resetLabel: Number.isFinite(s.resetMs) ? new Date(s.resetMs).toLocaleString(document.documentElement.lang || undefined) : "—" };
-      const note = hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) })
+      const stamp = q && q.sampledAt ? new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
+      const note = hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp })
+        : q?.status === "split" ? t("mon.g.acSplit")
+        : hasAccounts ? t("mon.g.acAccountOnly")
         : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
       const example = () => h("details", { open: quotaExampleOpen || undefined, on: { toggle: (e) => { quotaExampleOpen = e.currentTarget.open; } } },
-        h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", names[g.key], t("mon.g.example"),
+        h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", g.key === "demo" ? t("mon.g.acGroupDemo") : quotaGroupName(g.key), t("mon.g.example"),
           quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))));
+      // 账号卡在上、额度分组在下；分组卡带上所属账号名（只有一个账号时才写，多账号时分组已在各自账号卡里）
+      const owner = accounts.length === 1 ? accounts[0].name || accounts[0].email || "" : "";
       return h("div", { class: "g-view" },
         h("div", { class: "g-bar" }, ic(hasData && q.status === "live" ? "check" : "info"), h("span", { class: "g-note", text: note })),
-        hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", g.id === "3p" ? names.other : g.id === "gemini" ? names.gemini : g.id, "",
-          quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : example(),
+        hasAccounts ? h("div", { class: "g-bento" }, accounts.map((a) => accountCard(a, accounts.length > 1))) : null,
+        hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", quotaGroupName(g.id), owner,
+          quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
+        // 示例只在没有任何真实账号与额度时出现
+        !hasAccounts && !hasData ? example() : null,
         h("p", { class: "g-s g-pane-desc", text: t("mon.g.acTones") }));
     }
 
