@@ -523,11 +523,12 @@
 
     /**
      * 「语义优化」总统计卡：随顶部时间范围切换，内置（已计入上方费用、Token 与模型表）与第三方（单独计算）左右两栏。
-     * 宿主没有提供数据（旧版宿主 / 账本读取失败）时不显示；该区间没有记录时显示空态。
+     * 宿主没有提供数据（旧版宿主 / 账本读取失败）或近 30 天都没用过语义优化时不显示（不给从不使用的用户常驻一张空卡）；
+     * 近 30 天用过、但所选区间没有记录时显示空态。
      * @param {any} opt usage.optimizer @param {string} key 区间 @param {string} rangeName
      */
     function optCard(opt, key, rangeName) {
-      if (!opt) return null;
+      if (!opt || !opt.d30 || !opt.d30.runs) return null;
       const a = opt[key];
       if (!a || !a.runs) return card("", "spark", t("mon.g.optTitle"), rangeName, h("div", { class: "g-s", text: t("mon.g.optEmpty") }));
       const bp = a.byProvider || { builtin: a, custom: null };

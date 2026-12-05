@@ -121,4 +121,7 @@ test("用量视图并入语义优化（口径 A）：区间与按天合计并入
   const text = JSON.stringify(window.AGPMonitorPages.create(ctx).builders.ov());
   for (const s of ["语义优化", "内置模型", "第三方模型", "已计入合计", "单独计算", "models.dev", "gpt-x-luna"]) assert.ok(text.includes(s), s);
   assert.ok(!text.includes("当前会话活动"));
+  // 近 30 天没用过语义优化：不给从不使用的用户常驻一张空卡
+  ctx.state.usage = buildUsageView({ summaryData, getSummaryConfig: () => cfg, getOptimizerUsage: () => ({ today: null, ranges: { d3: null, d7: null, d30: null }, daily: [] }) });
+  assert.ok(!JSON.stringify(window.AGPMonitorPages.create(ctx).builders.ov()).includes("g-opt"));
 });
