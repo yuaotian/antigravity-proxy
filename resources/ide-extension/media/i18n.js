@@ -454,7 +454,7 @@
     "mon.g.nav.sd": ["侧栏进行中会话", "Running sessions", "Активные сессии"],
     "mon.g.navS.ov": ["概览", "Overview", "Обзор"],
     "mon.g.navS.rq": ["请求", "Requests", "Запросы"],
-    "mon.g.navS.ac": ["额度", "Quota", "Квота"],
+    "mon.g.navS.ac": ["账号", "Account", "Аккаунт"],
     "mon.g.navS.pr": ["价格", "Prices", "Цены"],
     "mon.g.navS.st": ["设置", "Settings", "Настр."],
     "mon.g.navS.mo": ["浮层", "Popover", "Окно"],
