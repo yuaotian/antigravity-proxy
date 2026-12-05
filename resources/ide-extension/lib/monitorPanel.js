@@ -360,10 +360,14 @@ class MonitorPanel {
       case "getAgentState": {
         // 语言服务器会话内容：只读回环接口；未接线或读取失败时返回不可用，页面不填假数据
         const sessionId = String(msg.sessionId || "");
+        const startMs = Number(msg.startMs);
+        const endMs = Number(msg.endMs);
         const okId = /^[a-f0-9-]{8,64}$/i.test(sessionId);
         let state = null;
         if (okId) {
-          try { state = (await this.deps.getAgentState?.(sessionId)) || null; } catch { state = null; }
+          try {
+            state = (await this.deps.getAgentState?.(sessionId, Number.isFinite(startMs) ? startMs : undefined, Number.isFinite(endMs) ? endMs : undefined)) || null;
+          } catch { state = null; }
         }
         this.post({ type: "agentStateUpdate", sessionId, state: state || { ok: false, reason: "unavailable" } });
         break;

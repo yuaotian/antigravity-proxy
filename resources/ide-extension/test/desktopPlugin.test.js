@@ -233,7 +233,7 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     requestLogDays: () => [{ date: "20261205", count: 1 }],
     requestLogItem: (date, id) => { calls.push(["item", date, id]); return { id, model: "M" }; },
     getChatTurn: (sessionId, gen) => { calls.push(["turn", sessionId, gen]); return { gen, user: { text: "hi", truncated: false }, steps: [], count: 0 }; },
-    getAgentState: async (sessionId) => { calls.push(["agent", sessionId]); return { ok: true, messages: [{ role: "assistant", at: "2026-01-01T00:00:00Z", text: "reply" }] }; },
+    getAgentState: async (sessionId, startMs, endMs) => { calls.push(["agent", sessionId, startMs, endMs]); return { ok: true, user: { text: "u", truncated: false }, reply: { text: "reply", thinking: "t", truncated: false }, sampledAt: 1 }; },
     getAccountArchive: () => [{ id: "0123456789abcdef", email: "a***@e.com" }],
     clearAccountArchive: () => { calls.push(["clearArchive"]); },
   };
@@ -263,17 +263,48 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     assert.deepEqual(calls.at(-1), ["turn", "s".repeat(64), 7]);
     const badTurn = await call("monitor_get_chat_turn", { sessionId: "s1", gen: -1 });
     assert.equal(badTurn.chatTurn.item, null);
-    // 语言服务器会话内容：异步读取，返回消息列表
-    const agent = await call("monitor_get_agent_state", { sessionId: "s1" });
+    // 语言服务器会话内容：异步读取，按本轮时间匹配并返回用户输入与助手回复
+    const agent = await call("monitor_get_agent_state", { sessionId: "s1", startMs: 1000, endMs: 2000 });
     assert.equal(agent.agentState.state.ok, true);
-    assert.equal(agent.agentState.state.messages[0].role, "assistant");
-    assert.deepEqual(calls.at(-1), ["agent", "s1"]);
+    assert.equal(agent.agentState.state.reply.text, "reply");
+    assert.deepEqual(calls.at(-1), ["agent", "s1", 1000, 2000]);
     // 多账号档案：读取与清空都走宿主
     const archive = await call("monitor_get_account_archive", {});
     assert.equal(archive.accountArchive.archive[0].email, "a***@e.com");
     const cleared = await call("monitor_clear_account_archive", {});
     assert.deepEqual(cleared.accountArchive.archive, []);
     assert.deepEqual(calls.at(-1), ["clearArchive"]);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("桌面插件更新工具：状态只读、检查走自更新、状态文件可读进度与说明", async () => {
+  const stateDir = makeTmpDir("agp-desktop-upd-");
+  const calls = [];
+  const server = DesktopServer.createDesktopMcpServer({
+    stateDir,
+    home: stateDir,
+    usageClient: { getConfig: () => ({ lang: "zh-cn" }) },
+    selfUpdate: { run: async (opts) => { calls.push(["run", opts]); } },
+  });
+  try {
+    const call = async (name, args) => (await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result.structuredContent;
+    const st = await call("monitor_get_update_status", {});
+    assert.equal(typeof st.update.current, "string");
+    assert.equal(st.update.state, null);
+    const checked = await call("monitor_check_update", {});
+    assert.deepEqual(calls[0], ["run", { force: true }]);
+    assert.ok("update" in checked);
+    // 共享状态文件写入后，状态工具能读到进度与 release 说明
+    const UpdateState = require("../../shared/desktop-update-state.js");
+    UpdateState.write(stateDir, { phase: "downloading", percent: 42, release: { name: "v9", body: "notes" } });
+    const after = await call("monitor_get_update_status", {});
+    assert.equal(after.update.state.percent, 42);
+    assert.equal(after.update.state.release.body, "notes");
+    // 重启工具存在；这里不实际触发，避免影响本机客户端
+    const tools = (await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" })).result.tools.map((t) => t.name);
+    assert.ok(tools.includes("monitor_restart_client"));
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

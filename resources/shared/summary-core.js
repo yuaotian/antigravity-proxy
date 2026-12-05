@@ -507,6 +507,8 @@
       clientMcpDetail: r.clientMcpDetail !== false,
       // 联网同步价目开关（默认开启）：关闭后不联网，也不使用已缓存的同步价目
       priceSync: r.priceSync !== false,
+      // 桌面插件自更新：安装完成后是否自动重启客户端（默认关闭，仍会询问）
+      autoRestart: r.autoRestart === true,
       clientTitleFields: sanitizeFields("title", r.clientTitleFields, CLIENT_DEFAULT_FIELDS),
       clientUsageFields: sanitizeFields("usage", r.clientUsageFields, CLIENT_DEFAULT_FIELDS),
       prices,

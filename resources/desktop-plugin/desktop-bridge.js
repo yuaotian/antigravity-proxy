@@ -327,12 +327,32 @@
     emitToApp({ type: "accountArchiveUpdate", archive });
   }
 
-  /** 语言服务器会话内容：用户输入与助手最终回复；失败按不可用返回。 */
+  /** 语言服务器会话内容：用户输入与助手最终回复；按时间匹配本轮，失败按不可用返回。 */
   async function fetchAgentState(msg) {
     const sessionId = String(msg.sessionId || "");
+    const startMs = Number(msg.startMs);
+    const endMs = Number(msg.endMs);
     let state = null;
-    try { state = (await callServerTool("monitor_get_agent_state", { sessionId }))?.agentState?.state || null; } catch { /* 读不到按未知处理 */ }
+    try {
+      state = (await callServerTool("monitor_get_agent_state", {
+        sessionId,
+        ...(Number.isFinite(startMs) ? { startMs } : {}),
+        ...(Number.isFinite(endMs) ? { endMs } : {}),
+      }))?.agentState?.state || null;
+    } catch { /* 读不到按未知处理 */ }
     emitToApp({ type: "agentStateUpdate", sessionId, state: state || { ok: false, reason: "unavailable" } });
+  }
+
+  /** 插件自更新状态：只读本地状态与插件版本；check=true 时立即触发一次检查。 */
+  async function fetchUpdateStatus(check) {
+    let update = null;
+    try { update = (await callServerTool(check ? "monitor_check_update" : "monitor_get_update_status", {}))?.update || null; } catch { /* 旧版服务端没有该工具 */ }
+    emitToApp({ type: "updateStatusUpdate", update: update || { current: "", state: null } });
+  }
+
+  /** 安装完成后重启客户端：服务端进程会随客户端退出，按「已请求」处理即可。 */
+  async function restartClient() {
+    try { await callServerTool("monitor_restart_client", {}); } catch { /* 忽略：客户端可能已在退出 */ }
   }
 
   /** 写入本端设置；结果以 saveResult 告知页面。 */
@@ -451,6 +471,9 @@
         case "getAccountArchive": void fetchAccountArchive(false); break;
         case "clearAccountArchive": void fetchAccountArchive(true); break;
         case "getAgentState": void fetchAgentState(msg); break;
+        case "getUpdateStatus": void fetchUpdateStatus(false); break;
+        case "checkUpdate": void fetchUpdateStatus(true); break;
+        case "restartClient": void restartClient(); break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

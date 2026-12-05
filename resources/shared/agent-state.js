@@ -193,4 +193,47 @@ function fetchAgentState(opts) {
   });
 }
 
-module.exports = { fetchAgentState, extractMessages, firstEnvelope, listHubs, pickHub, clip, MAX_TEXT };
+/**
+ * 把消息匹配到某一轮：以「本轮用户输入」到下一条用户输入为边界，取边界内最后一条有正文的助手回复
+ * （一轮里可能有多条进行中的短回复，最终回复是最后一条）。边界内没有时退回与 endMs 最接近的一条。
+ * 纯函数，便于单测。
+ * @param {{ role: string, at?: string|null, text?: string }[]} messages
+ * @param {number} startMs
+ * @param {number} endMs
+ */
+function matchTurn(messages, startMs, endMs) {
+  const list = Array.isArray(messages) ? messages : [];
+  const at = (m) => (m && m.at ? Date.parse(m.at) : NaN);
+  const users = list.filter((m) => m && m.role === "user" && Number.isFinite(at(m))).sort((a, b) => at(a) - at(b));
+  const replies = list.filter((m) => m && m.role === "assistant" && typeof m.text === "string" && m.text.trim() && Number.isFinite(at(m))).sort((a, b) => at(a) - at(b));
+  const start = Number.isFinite(startMs) ? startMs : NaN;
+  const end = Number.isFinite(endMs) ? endMs : start;
+  // 本轮用户输入：startMs 之前最近一条（容忍 60 秒时钟差）；找不到时退回 startMs 之后最近一条
+  let user = null;
+  for (const u of users) if (at(u) <= start + 60000) user = u;
+  if (!user && Number.isFinite(start)) user = users.find((u) => at(u) >= start - 60000) || null;
+  // 边界：下一条用户输入；没有用户输入时不设上界，只用时间窗兜底
+  let nextAt = Infinity;
+  if (user) {
+    const after = users.find((u) => at(u) > at(user));
+    if (after) nextAt = at(after);
+  }
+  const from = user ? at(user) - 2000 : start - 60000;
+  const to = Math.min(nextAt, end + 10 * 60 * 1000);
+  const within = replies.filter((r) => at(r) >= from && at(r) < to);
+  let reply = null;
+  if (within.length) {
+    reply = within[within.length - 1];
+  } else if (Number.isFinite(end)) {
+    // 边界内没有正文时，退回与 endMs 最接近、且不超过 10 分钟的一条
+    let best = Infinity;
+    for (const r of replies) {
+      if (user && at(r) < from) continue;
+      const d = Math.abs(at(r) - end);
+      if (d < best && d <= 10 * 60 * 1000) { best = d; reply = r; }
+    }
+  }
+  return { user, reply };
+}
+
+module.exports = { fetchAgentState, extractMessages, firstEnvelope, listHubs, pickHub, clip, matchTurn, MAX_TEXT };

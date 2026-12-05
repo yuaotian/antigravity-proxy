@@ -1381,3 +1381,10 @@ html[data-agp-busy] .g-busybar { display: block; }
 /* 语言服务器会话内容：与本地轨迹并列的分区标题 */
 .g-tr-sec { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
 .g-tr-title { font-size: 12px; }
+
+/* 插件更新卡：进度条与 release 说明 */
+.g-progress { width: 100%; height: 6px; border: 0; border-radius: 999px; overflow: hidden; background: var(--border-soft); appearance: none; }
+.g-progress::-webkit-progress-bar { background: var(--border-soft); border-radius: 999px; }
+.g-progress::-webkit-progress-value { background: var(--primary); border-radius: 999px; }
+.g-up-notes summary { cursor: pointer; font-size: 12px; color: var(--text-2); }
+.g-up-body { margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg-3, rgba(0,0,0,.25)); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }

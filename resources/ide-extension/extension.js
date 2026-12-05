@@ -406,8 +406,13 @@ function activate(context) {
     getRequestsDay: (/** @type {string} */ date) => summaryData.requestsForDay(date),
     // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）：只读本地库，助手最终回复不在库中
     getChatTurn: (/** @type {string} */ sessionId, /** @type {number} */ gen) => summaryData.turnTrace(sessionId, gen),
-    // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文），只读回环接口
-    getAgentState: (/** @type {string} */ sessionId) => AgentState.fetchAgentState({ home: require("os").homedir(), hostSource: "ide", conversationId: sessionId }),
+    // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文），只读回环接口并按时间匹配本轮
+    getAgentState: async (/** @type {string} */ sessionId, /** @type {number|undefined} */ startMs, /** @type {number|undefined} */ endMs) => {
+      const state = await AgentState.fetchAgentState({ home: require("os").homedir(), hostSource: "ide", conversationId: sessionId });
+      if (!state || state.ok !== true) return state;
+      const matched = AgentState.matchTurn(state.messages, startMs, endMs);
+      return { ok: true, user: matched.user, reply: matched.reply, sampledAt: state.sampledAt };
+    },
     requestLogDays: () => optimizer.requestLogDays(),
     requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, opts),
     requestLogItem: (/** @type {string} */ date, /** @type {string} */ id) => optimizer.requestLogItem(date, id),

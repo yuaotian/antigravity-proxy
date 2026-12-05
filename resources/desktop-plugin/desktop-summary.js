@@ -28,7 +28,7 @@ const PromptOptimizerCore = shared("prompt-optimizer-core.js", "../shared");
 const { probeProxy } = shared("proxyProbe.js", "../ide-extension/lib");
 
 // clientUiLang：客户端面板语言（auto / zh / en / ru），与其它设置一起落盘，重启后保留
-const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "clientUiLang", "prices"];
+const KEYS = ["enabled", "style", "unit", "clientPlacement", "clientTitlePlacement", "clientUsagePlacement", "clientTitleFields", "clientUsageFields", "clientTitleFloat", "clientUsageFloat", "clientAutoSide", "clientRailPinned", "clientMcpDetail", "priceSync", "autoRestart", "clientUiLang", "prices"];
 const own = (v, key) => Object.prototype.hasOwnProperty.call(v, key);
 const root = (home) => path.join(home, ".gemini", "antigravity-proxy");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -256,7 +256,12 @@ function createDesktopSummary(opts = {}) {
     // 单轮轨迹（用户输入、思考摘要、工具调用与错误）：桌面端与 IDE 共用同一份只读解析
     getChatTurn: (sessionId, gen) => { try { return data.turnTrace ? data.turnTrace(sessionId, gen) : null; } catch { return null; } },
     // 语言服务器会话内容：用户输入与助手最终回复；未启动或读取失败时由页面显示不可用
-    getAgentState: (sessionId) => AgentState.fetchAgentState({ home, hostSource: "desktop", conversationId: sessionId }),
+    getAgentState: async (sessionId, startMs, endMs) => {
+      const state = await AgentState.fetchAgentState({ home, hostSource: "desktop", conversationId: sessionId });
+      if (!state || state.ok !== true) return state;
+      const matched = AgentState.matchTurn(state.messages, startMs, endMs);
+      return { ok: true, user: matched.user, reply: matched.reply, sampledAt: state.sampledAt };
+    },
     requestLogDays: () => { try { return optimizer.requestLogDays ? optimizer.requestLogDays() : null; } catch { return null; } },
     requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, opts) : null; } catch { return null; } },
     requestLogItem: (date, id) => { try { return optimizer.requestLogItem ? optimizer.requestLogItem(date, id) : null; } catch { return null; } },

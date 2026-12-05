@@ -1067,6 +1067,18 @@
     post({ type: "getSessionActivity", hostSource: b.hostSource, sessionId: b.sessionId });
   }
 
+  // 插件自更新：设置页可见且处于进行中阶段时轮询状态，展示下载进度；同一时刻只保留一个定时器
+  let updatePollTimer = null;
+  function scheduleUpdatePoll() {
+    if (updatePollTimer) return;
+    const active = ["checking", "downloading", "extracting", "installing"];
+    updatePollTimer = setTimeout(() => {
+      updatePollTimer = null;
+      const phase = state.updateStatus?.state?.phase;
+      if (state.page === "st" && HOST_TYPE === "desktop" && active.includes(phase)) post({ type: "getUpdateStatus" });
+    }, 900);
+  }
+
   /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
   function gotoPage(id) {
     state.page = G_NAV.some((n) => n[0] === id) ? id : "ov";
@@ -1074,6 +1086,7 @@
     pendingDetail = "";
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
+    if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" });
     requestMeta(true);
     requestActivity(true);
     if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
@@ -1117,7 +1130,7 @@
       h("span", { class: `badge ${st.cls}`, text: st.text }),
       h("span", { class: "g-sp" }),
       inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
-      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); requestMeta(true); }),
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" }); requestMeta(true); }),
       HOST_TYPE === "ide"
         ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
         : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
@@ -1332,6 +1345,12 @@
       case "agentStateUpdate":
         // 语言服务器会话内容（用户输入与助手最终回复）；页面按当前行丢弃迟到结果
         if (Pages && Pages.applyAgentState) Pages.applyAgentState(msg);
+        break;
+      case "updateStatusUpdate":
+        // 客户端插件自更新状态：阶段、进度与 release 说明；进行中时按需轮询
+        state.updateStatus = msg.update || null;
+        scheduleBackgroundRender();
+        scheduleUpdatePoll();
         break;
       case "accountArchiveUpdate":
         // 多账号档案（只读快照）；账号页直接读 state

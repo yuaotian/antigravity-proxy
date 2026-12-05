@@ -744,7 +744,7 @@
       rerender();
       if (isChat) {
         post({ type: "getChatTurn", sessionId: row.sid, gen: row.gen });
-        post({ type: "getAgentState", sessionId: row.sid });
+        post({ type: "getAgentState", sessionId: row.sid, startMs: row.startMs, endMs: row.endMs });
       } else if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
     }
 
@@ -796,7 +796,7 @@
         uiAg.key = String(cur.sid || "");
         uiAg.loading = true;
         post({ type: "getChatTurn", sessionId: cur.sid, gen: cur.gen });
-        post({ type: "getAgentState", sessionId: cur.sid });
+        post({ type: "getAgentState", sessionId: cur.sid, startMs: cur.startMs, endMs: cur.endMs });
       }
       rerender();
     }
@@ -826,19 +826,8 @@
       const st = uiAg.key === String(cur.sid || "") ? uiAg.state : null;
       if (uiAg.loading) return h("p", { class: "g-s", text: t("mon.g.agReading") });
       if (!st || st.ok !== true) return h("p", { class: "g-s", text: t("mon.g.agUnavailable") });
-      const msgs = Array.isArray(st.messages) ? st.messages : [];
-      const at = (x) => (x && x.at ? Date.parse(x.at) : NaN);
-      const endMs = Number.isFinite(cur.endMs) ? cur.endMs : cur.startMs;
-      const users = msgs.filter((m) => m.role === "user" && Number.isFinite(at(m)) && at(m) <= cur.startMs + 5000);
-      const user = users.length ? users[users.length - 1] : null;
-      const replies = msgs.filter((m) => m.role === "assistant" && (m.text || "").trim() && Number.isFinite(at(m)));
-      let reply = null;
-      let best = Infinity;
-      for (const r of replies) {
-        const d = Math.abs(at(r) - endMs);
-        if (d < best) { best = d; reply = r; }
-      }
-      if (best > 10 * 60 * 1000) reply = null; // 时间差过大时不硬凑到本轮
+      const user = st.user || null;
+      const reply = st.reply || null;
       if (!user && !reply) return h("p", { class: "g-s", text: t("mon.g.agNone") });
       const pre = (text) => h("pre", { class: "g-tr-pre", text });
       return h("div", { class: "g-tr" },
@@ -1195,6 +1184,43 @@
       return h("div", {}, rows, h("div", { class: "g-s g-pane-prev", text: on.length ? t("mon.g.stPreview", { list: on.join(" · ") }) : t("mon.g.stNone") }));
     }
 
+    /** 客户端插件更新卡：版本、阶段/进度、更新说明与操作；只读状态，检查/重启由宿主执行 */
+    function buildUpdateCard() {
+      if (ctx.host !== "desktop") return null;
+      const u = state.updateStatus;
+      const st = (u && u.state) || null;
+      const phase = st && typeof st.phase === "string" ? st.phase : "";
+      const percent = st && Number.isFinite(st.percent) ? Math.max(0, Math.min(100, st.percent)) : null;
+      const release = st && st.release;
+      const phaseMap = {
+        checking: "mon.g.upPhase.checking",
+        downloading: "mon.g.upPhase.downloading",
+        extracting: "mon.g.upPhase.extracting",
+        installing: "mon.g.upPhase.installing",
+        "ready-to-restart": "mon.g.upPhase.ready-to-restart",
+        done: "mon.g.upPhase.done",
+        "up-to-date": "mon.g.upPhase.up-to-date",
+        failed: "mon.g.upPhase.failed",
+      };
+      const label = phaseMap[phase] ? t(phaseMap[phase]) : t("mon.g.upUnknown");
+      const extra = [];
+      if (phase === "downloading" && percent !== null) extra.push(`${percent}%`);
+      if (st && st.from && st.to) extra.push(`${st.from} → ${st.to}`);
+      return pane("c12", t("mon.g.upTitle"), t("mon.g.upDesc"),
+        h("div", { class: "g-s" }, t("mon.g.upCurrent", { v: (u && u.current) || "—" })),
+        h("div", { class: "g-s", "aria-live": "polite", text: label + (extra.length ? " · " + extra.join(" · ") : "") }),
+        phase === "downloading" && percent !== null ? h("progress", { class: "g-progress", max: "100", value: String(percent), "aria-label": label }) : null,
+        st && st.error ? h("p", { class: "g-s", text: t("mon.g.upError", { code: String(st.error) }) }) : null,
+        release && release.body ? h("details", { class: "g-up-notes" },
+          h("summary", {}, t("mon.g.upNotes", { name: release.name || release.tag || "" })),
+          h("pre", { class: "g-up-body", text: release.body })) : null,
+        h("div", { class: "g-bar" },
+          h("button", { type: "button", class: "g-btn", "data-f": "up:check", on: { click: () => post({ type: "checkUpdate" }) } }, ic("refresh"), t("mon.g.upCheck")),
+          phase === "ready-to-restart" ? h("button", { type: "button", class: "g-btn", "data-f": "up:restart", on: { click: () => post({ type: "restartClient" }) } }, t("mon.g.upRestart")) : null,
+          h("label", { class: "g-check" }, h("input", { type: "checkbox", checked: state.usage?.config?.autoRestart === true, "data-f": "up:autoRestart",
+            on: { change: (e) => setCfg({ autoRestart: e.target.checked === true }, "up:autoRestart") } }), t("mon.g.upAutoRestart"))));
+    }
+
     function buildSettings() {
       // 配置源独立于会话采样；即使没有任何用量，也应能配置本端。
       const c = state.usage?.config;
@@ -1221,6 +1247,7 @@
       const transPane = desktop ? pane("c4", t("mon.g.stTransTitle"), t("mon.g.stTransDesc"), seg(t("mon.g.stTransTitle"), trans, state.usage.translation || "off", pickTrans, "st:tr")) : null;
       return h("div", { class: "g-view" },
         h("div", { class: "g-bar" }, h("span", { class: "g-note", text: t("mon.g.stNote") })),
+        desktop ? buildUpdateCard() : null,
         h("div", { class: "g-bento" },
           pane("c4", t("mon.g.stEnableTitle"), t("mon.g.stEnableDesc"), enable),
           pane("c4", t("mon.g.stStyleTitle"), t("mon.g.stStyleDesc"), sg(t("mon.g.stStyleTitle"), styles, c.style, "style")),

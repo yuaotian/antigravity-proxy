@@ -24,7 +24,7 @@ const { createDesktopSummary, resolveDataDir } = require("./desktop-summary");
 const { createAssistantTools } = require("./activity-tools");
 const { createPatchGuard, fileLogger, nativeDialog } = require("./patch-guard");
 // 客户端自更新（优先级最高）：只在确认由桌面客户端启动后运行，失败静默交给 IDE 提示兜底
-const { createSelfUpdate } = require("./self-update");
+const { createSelfUpdate, readPluginVersion } = require("./self-update");
 
 function loadShared(relPackaged, relDev) {
   const packaged = path.join(__dirname, relPackaged);
@@ -46,6 +46,8 @@ const { createNetDoctor } = loadShared("shared/netDoctor.js", "../ide-extension/
 const { ConfigStore } = loadShared("shared/configStore.js", "../ide-extension/lib/configStore.js");
 const I18n = loadShared("media/i18n.js", "../ide-extension/media/i18n.js");
 const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
+// 桌面插件更新状态（与 IDE 共享）：自更新进度、release 说明与 DLL 替换结果
+const UpdateState = loadShared("shared/desktop-update-state.js", "../shared/desktop-update-state.js");
 const LinkCore = loadShared("shared/desktop-link-core.js", "../shared/desktop-link-core.js");
 // 界面翻译语言偏好（与 IDE 插件共用 ~/.gemini/antigravity-proxy/i18n-pref.json）
 const I18nPref = loadShared("shared/i18n-pref.js", "../shared/i18n-pref.js");
@@ -204,8 +206,18 @@ function createDesktopMcpServer(opts = {}) {
     dialog: nativeDialog,
     // 重启复用代理设置页的重启器：两跳拉起、活过插件进程退出，正常关闭后重新打开
     restart: async () => { const exe = clientExe(netClientDir()); return exe ? relaunchClient(exe) : { ok: false, reason: "noClient" }; },
+    // 设置页的「安装后自动重启」：usageClient 在下方创建，调用发生在客户端会话开始后
+    getAutoRestart: () => { try { return usageClient.getConfig().autoRestart === true; } catch { return false; } },
     lang: () => panelUiLang() || "zh-cn",
   });
+  /** 自更新状态快照：当前插件版本 + 共享状态文件（含进度、release 说明与 DLL 替换结果） */
+  const updateSnapshot = () => {
+    let current = "";
+    try { current = readPluginVersion(__dirname) || ""; } catch { current = ""; }
+    let state = null;
+    try { state = UpdateState.read(home) || null; } catch { state = null; }
+    return { current, state };
+  };
   const onDesktopOwner = (/** @type {number} */ pid) => {
     const timer = setTimeout(() => { void patchGuard.run(pid).catch(() => {}); }, 3000);
     if (typeof timer.unref === "function") timer.unref();
@@ -535,8 +547,16 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "monitor_get_agent_state",
       title: "Read Conversation Content",
-      description: "App-only read of the local language server's conversation content: user inputs and the assistant's final replies (plus thinking). Loopback only; nothing is stored.",
-      inputSchema: { type: "object", properties: { sessionId: { type: "string", maxLength: 64 } }, additionalProperties: false },
+      description: "App-only read of the local language server's conversation content: user inputs and the assistant's final replies (plus thinking), matched to one turn by start/end time. Loopback only; nothing is stored.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sessionId: { type: "string", maxLength: 64 },
+          startMs: { type: "number" },
+          endMs: { type: "number" },
+        },
+        additionalProperties: false,
+      },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
@@ -550,6 +570,27 @@ function createDesktopMcpServer(opts = {}) {
       name: "monitor_clear_account_archive",
       title: "Clear Account Archive",
       description: "App-only deletion of the local account archive file contents.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_get_update_status",
+      title: "Read Plugin Update Status",
+      description: "App-only read of the desktop plugin's self-update state: phase, download progress, release notes and DLL replacement result. No network access.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_check_update",
+      title: "Check for Plugin Update",
+      description: "App-only trigger of the desktop plugin self-update check. May download and install a newer release; restart follows the autoRestart setting.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_restart_client",
+      title: "Restart Desktop Client",
+      description: "App-only restart of the desktop client after an update; the MCP server exits with the client.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
@@ -570,6 +611,7 @@ function createDesktopMcpServer(opts = {}) {
           // 步骤内 MCP 详情与价目同步开关：此前漏列，additionalProperties:false 会让监控页保存这两个键被拒
           clientMcpDetail: { type: "boolean" },
           priceSync: { type: "boolean" },
+          autoRestart: { type: "boolean" },
           clientTitleFloat: { type: "boolean" },
           clientUsageFloat: { type: "boolean" },
           clientAutoSide: { type: "boolean" },
@@ -935,11 +977,36 @@ function createDesktopMcpServer(opts = {}) {
       }
 
       if (name === "monitor_get_agent_state") {
-        // 语言服务器会话内容：只读回环，失败按不可用返回，不填假数据
+        // 语言服务器会话内容：只读回环，按时间匹配本轮；失败按不可用返回，不填假数据
         const sessionId = String(args.sessionId || "").slice(0, 64);
+        const startMs = Number(args.startMs);
+        const endMs = Number(args.endMs);
         let state = null;
-        try { state = (await usageClient.getAgentState?.(sessionId)) || null; } catch { state = null; }
+        try {
+          state = (await usageClient.getAgentState?.(sessionId,
+            Number.isFinite(startMs) ? startMs : undefined,
+            Number.isFinite(endMs) ? endMs : undefined)) || null;
+        } catch { state = null; }
         return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { agentState: { sessionId, state: state || { ok: false, reason: "unavailable" } } } } };
+      }
+
+      if (name === "monitor_get_update_status") {
+        // 只读本地状态文件与插件版本，不联网
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { update: updateSnapshot() } } };
+      }
+
+      if (name === "monitor_check_update") {
+        // 立即检查：force 跳过 6 小时节流；失败由状态文件反映，不抛给界面
+        try { if (selfUpdate && typeof selfUpdate.run === "function") await selfUpdate.run({ force: true }); } catch { /* 失败由状态反映 */ }
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { update: updateSnapshot() } } };
+      }
+
+      if (name === "monitor_restart_client") {
+        // 重启器脱离客户端进程树；响应可能来不及返回，前端按「已请求重启」处理
+        setTimeout(() => {
+          try { const exe = clientExe(netClientDir()); if (exe) void relaunchClient(exe); } catch { /* 忽略 */ }
+        }, 200);
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { restarting: true } } };
       }
 
       if (name === "monitor_get_account_archive") {

@@ -106,6 +106,7 @@ function extractZip(src, dst) {
  *   log?: (text: string) => void,
  *   dialog?: (kind: "ask" | "info", title: string, text: string) => Promise<"yes" | "no" | "ok">,
  *   restart?: () => Promise<{ ok: boolean, reason?: string }>,
+ *   getAutoRestart?: () => boolean,     // 设置里开启「安装后自动重启」时为 true
  *   lang?: () => string,
  *   state?: typeof State,
  *   releases?: typeof Releases,
@@ -124,6 +125,8 @@ function createSelfUpdate(deps) {
   const getProxy = deps.getProxy || (() => null);
   const dialog = deps.dialog || (async () => "no");
   const restart = deps.restart || (async () => ({ ok: false, reason: "unsupported" }));
+  const getAutoRestart = deps.getAutoRestart || (() => false);
+  const ClientPatch = loadShared("shared/client-patch-core.js", "../shared/client-patch-core.js");
   const lang = deps.lang || (() => "zh-cn");
   const updateRoot = path.join(home, ".gemini", "antigravity-proxy", "desktop-plugin-updates");
   const lockFile = path.join(home, ".gemini", "antigravity-proxy", "desktop-plugin-update.lock");
@@ -221,7 +224,48 @@ function createSelfUpdate(deps) {
   /** 版本比较优先用真实插件版本；带 v 前缀的 tag 也能直接比较 */
   const isNewer = (a, b) => releases.isNewer(a, b);
 
-  async function run() {
+  /** 写进状态文件的 release 摘要（更新面板展示用）；说明正文限长，避免状态文件过大 */
+  function releaseInfoOf(release) {
+    return {
+      name: release.name || release.tag,
+      tag: release.tag,
+      version: release.version,
+      body: typeof release.body === "string" ? release.body.slice(0, 20000) : "",
+      htmlUrl: typeof release.htmlUrl === "string" ? release.htmlUrl : "",
+      publishedAt: typeof release.publishedAt === "string" ? release.publishedAt : "",
+    };
+  }
+
+  /**
+   * 安装完成后同步客户端目录的 version.dll：哈希不同才替换，替换前备份旧文件。
+   * 只处理能确认架构一致的目录；任何失败都跳过，不影响插件本身已完成的升级。
+   */
+  function replaceClientDll() {
+    const payloadDll = path.join(pluginDir, "payload", "version.dll");
+    if (!fs.existsSync(payloadDll)) return { replaced: [], reason: "noPayload" };
+    const want = ClientPatch.sha256OrUndefined(payloadDll);
+    if (!want) return { replaced: [], reason: "noHash" };
+    const dirs = ClientPatch.findClientDirs ? ClientPatch.findClientDirs() : [];
+    const replaced = [];
+    for (const dir of dirs) {
+      const dll = path.join(dir, "version.dll");
+      const cur = ClientPatch.sha256OrUndefined(dll);
+      if (!cur || cur === want) continue;
+      const exeMachine = ClientPatch.readPeMachine(path.join(dir, ClientPatch.CLIENT_EXE_NAME || "Antigravity.exe"));
+      const dllMachine = ClientPatch.readPeMachine(payloadDll);
+      if (exeMachine === null || dllMachine === null || exeMachine !== dllMachine) continue;
+      try {
+        const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+        fs.copyFileSync(dll, `${dll}.agp-old-${stamp}`);
+        ClientPatch.atomicCopyFile(payloadDll, dll, null);
+        replaced.push(dir);
+      } catch { /* 单个目录失败不影响其它目录 */ }
+    }
+    return { replaced };
+  }
+
+  async function run(opts = {}) {
+    const force = opts && opts.force === true;
     if (running) return { action: "busy" };
     if (process.platform !== "win32" || typeof deps.request !== "function" || typeof deps.download !== "function") {
       return { action: "unsupported" };
@@ -244,7 +288,7 @@ function createSelfUpdate(deps) {
       }
       // 跨会话节流：避免每个窗口 / 每次重连都请求 GitHub
       const last = Number(previous && previous.lastCheckAt || 0);
-      if (last && now() - last < CHECK_INTERVAL_MS) return { action: "throttled" };
+      if (!force && last && now() - last < CHECK_INTERVAL_MS) return { action: "throttled" };
       if (!acquireLock()) return { action: "busy" };
       locked = true;
 
@@ -255,8 +299,9 @@ function createSelfUpdate(deps) {
         log("检查更新失败：未能获取 GitHub Release");
         return { action: "failed", reason: "release" };
       }
+      const info = releaseInfoOf(release);
       if (!isNewer(current, release.version)) {
-        stateApi.write(home, { phase: "up-to-date", tag: release.tag, to: release.version, error: "" });
+        stateApi.write(home, { phase: "up-to-date", tag: release.tag, to: release.version, release: info, percent: null, downloaded: null, total: null, error: "" });
         log(`已是最新版本 ${current}`);
         return { action: "uptodate" };
       }
@@ -265,7 +310,7 @@ function createSelfUpdate(deps) {
       const asset = releases.pickVsixAsset(release.assets, process.arch) ||
         releases.pickVsixAsset(release.assets, process.arch === "x64" ? "ia32" : "x64");
       if (!asset) {
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: "noAsset" });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: "noAsset" });
         log(`版本 ${release.tag} 没有匹配当前架构的 VSIX 资产`);
         return { action: "failed", reason: "noAsset" };
       }
@@ -273,7 +318,7 @@ function createSelfUpdate(deps) {
       const expected = sums ? sums.get(asset.name) : "";
       if (!expected) {
         // 没有校验值就不安装：宁可留给 IDE 的手动升级，也不冒替换成损坏包的风险
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: "checksumMissing" });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: "checksumMissing" });
         log("缺少 SHA256SUMS.txt 或其中没有该资产，已放弃自动升级");
         return { action: "failed", reason: "checksumMissing" };
       }
@@ -281,59 +326,83 @@ function createSelfUpdate(deps) {
       const dir = path.join(updateRoot, release.tag);
       fs.mkdirSync(dir, { recursive: true });
       const vsixPath = path.join(dir, asset.name);
-      stateApi.write(home, { phase: "downloading", tag: release.tag, to: release.version, asset: asset.name, error: "" });
+      const total = Number(asset.size) || 0;
+      let lastProgressAt = 0;
+      stateApi.write(home, { phase: "downloading", tag: release.tag, to: release.version, asset: asset.name, release: info, downloaded: 0, total, percent: total > 0 ? 0 : null, error: "" });
       const result = await deps.download(asset.url, vsixPath, {
         proxy: getProxy(),
         timeoutMs: DOWNLOAD_TIMEOUT_MS,
         maxBytes: MAX_VSIX_BYTES,
         headers: { accept: "application/octet-stream" },
+        onProgress: (bytes) => {
+          // 进度写盘节流：避免每收到一块就写一次状态文件
+          const t = now();
+          if (t - lastProgressAt < 300) return;
+          lastProgressAt = t;
+          const downloaded = Number(bytes) || 0;
+          stateApi.write(home, {
+            phase: "downloading", tag: release.tag, to: release.version, asset: asset.name, release: info,
+            downloaded, total, percent: total > 0 ? Math.max(0, Math.min(100, Math.round((downloaded / total) * 100))) : null, error: "",
+          });
+        },
       });
       if (!result || result.sha256 !== expected) {
         try { fs.rmSync(vsixPath, { force: true }); } catch { /* 清理失败不影响结论 */ }
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: "checksumMismatch" });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: "checksumMismatch" });
         log("下载校验失败（SHA256 不一致），已删除临时文件");
         return { action: "failed", reason: "checksumMismatch" };
       }
 
-      stateApi.write(home, { phase: "extracting", tag: release.tag, error: "" });
+      stateApi.write(home, { phase: "extracting", tag: release.tag, release: info, percent: null, error: "" });
       const extractDir = path.join(dir, "extract");
       try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch { /* 目录不存在 */ }
       const extracted = await extractZip(vsixPath, extractDir);
       const payload = path.join(extractDir, "extension", "payload", "desktop-plugin");
       if (!extracted.ok || !fs.existsSync(path.join(payload, "plugin.json"))) {
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: "extract" });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: "extract" });
         log(`解压安装包失败：${extracted.reason || "missing payload"}`);
         return { action: "failed", reason: "extract" };
       }
       const packagedVersion = readPluginVersion(payload);
       if (!packagedVersion || !isNewer(current, packagedVersion)) {
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: "versionMismatch" });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: "versionMismatch" });
         log(`安装包内版本与 Release 不一致：${packagedVersion || "?"}`);
         return { action: "failed", reason: "versionMismatch" };
       }
 
-      stateApi.write(home, { phase: "installing", tag: release.tag, error: "" });
+      stateApi.write(home, { phase: "installing", tag: release.tag, release: info, percent: null, error: "" });
       // 复用 IDE 侧的修复流程：先完整备份，再按清单原子替换，plugin.json 最后写
       const installed = await deploy.repairDesktopPlugin({ home, srcDir: payload });
       if (!installed.ok) {
-        stateApi.write(home, { phase: "failed", tag: release.tag, error: installed.error || installed.reason });
+        stateApi.write(home, { phase: "failed", tag: release.tag, release: info, error: installed.error || installed.reason });
         log(`替换插件失败：${installed.reason}`);
         return { action: "failed", reason: installed.reason };
       }
+      // 插件目录已替换；再比对客户端目录的 version.dll，哈希不同则备份替换（架构不一致时跳过）
+      let dll = { replaced: [] };
+      try { dll = replaceClientDll(); } catch { dll = { replaced: [], reason: "failed" }; }
       stateApi.write(home, {
         phase: "ready-to-restart", tag: release.tag, from: current, to: packagedVersion,
-        backup: installed.backupDir, error: "",
+        backup: installed.backupDir, release: info, dll: dll.replaced || [], dllReason: dll.reason || "", error: "",
       });
       pruneUpdates(release.tag);
       log(`桌面插件已升级 ${current} → ${packagedVersion}，备份在 ${installed.backupDir}`);
 
-      // 重启必须经用户确认：文件已替换，用户拒绝也不影响下次手动重启生效
-      const answer = await dialog("ask", fmt(TEXT.title, lang()),
-        fmt(TEXT.ready, lang(), { from: current, to: packagedVersion }));
-      if (answer === "yes") {
+      // 自动重启由设置决定；默认仍需用户确认：文件已替换，拒绝也不影响下次手动重启生效
+      let auto = false;
+      try { auto = getAutoRestart() === true; } catch { auto = false; }
+      if (auto) {
         const r = await restart();
-        if (!r || !r.ok) log(`重启客户端失败：${(r && r.reason) || "unknown"}`);
-        else stateApi.write(home, { phase: "done" });
+        if (!r || !r.ok) log(`自动重启客户端失败：${(r && r.reason) || "unknown"}`);
+        else stateApi.write(home, { phase: "done", release: info });
+      } else {
+        const answer = await dialog("ask", fmt(TEXT.title, lang()),
+          fmt(TEXT.ready, lang(), { from: current, to: packagedVersion }));
+        if (answer === "yes") {
+          const r = await restart();
+          if (!r || !r.ok) log(`重启客户端失败：${(r && r.reason) || "unknown"}`);
+          else stateApi.write(home, { phase: "done", release: info });
+        }
       }
       return { action: "updated", from: current, to: packagedVersion };
     } catch (e) {

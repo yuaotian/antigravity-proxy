@@ -95,10 +95,9 @@ function smoke() {
     check(window.sent.slice(sentBeforeReopen).some((m) => m.type === "getChatTurn"), "再次勾选重新取数");
     // 语言服务器会话内容：同样默认请求，按时间匹配本轮用户输入与助手回复
     check(window.sent.some((m) => m.type === "getAgentState" && m.sessionId === "s1"), "打开聊天行即请求会话内容");
-    window.receive({ type: "agentStateUpdate", sessionId: "s1", state: { ok: true, messages: [
-      { role: "user", at: new Date(t0 - 1000).toISOString(), text: "USER-LS-TEXT" },
-      { role: "assistant", at: new Date(t0 + 900).toISOString(), text: "REPLY-LS-TEXT", thinking: "THINK-LS" },
-    ] } });
+    window.receive({ type: "agentStateUpdate", sessionId: "s1", state: { ok: true,
+      user: { text: "USER-LS-TEXT", truncated: false },
+      reply: { text: "REPLY-LS-TEXT", thinking: "THINK-LS", truncated: false }, sampledAt: 1 } });
     check(q(".g-rq-drawer").textContent.includes("USER-LS-TEXT") && q(".g-rq-drawer").textContent.includes("REPLY-LS-TEXT"), "会话内容应渲染（含助手回复）");
     // 账号页：归档账号只读展示
     q('.g-rail [data-v="ac"]').click();
