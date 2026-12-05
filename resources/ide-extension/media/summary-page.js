@@ -1279,6 +1279,12 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       sub ? h("div", { class: "agp-tile-s", text: sub }) : null);
   }
 
+  /**
+   * 页脚「打开完整监控」按钮：IDE 交给插件命令打开监控面板；客户端在客户端内部打开左侧栏「Agy-Proxy · 会话监控」视图
+   * （与侧栏菜单同一路由，见 openNavView），取代原来只给一段手动操作提示的文字。
+   */
+  const monitorButton = () => h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor", title: state.client ? L("openMonitorHint") : null }, icon("open", 14), L("openMonitor"));
+
   const secH = (ic, title, aux, extra) => h("div", { class: "agp-sec-h" }, icon(ic, 14), h("span", { text: title }), h("span", { class: "agp-grow" }), extra || null, aux ? h("span", { class: "agp-aux", text: aux }) : null);
   const lg = (color, name, val) => h("span", { class: "agp-lg" }, h("i", { class: "agp-dot", style: { background: `var(${color})` } }), h("span", { class: "agp-nm", text: name }), h("span", { class: "agp-vl", text: val }));
 
@@ -1732,7 +1738,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const models = modelShare(rows, (!tt || baseRows.length === 0) && !optRows.length);
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: td && td.sampledAt ? Core.formatClock(td.sampledAt) : "—" }) }),
-      state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
+      monitorButton());
     // 新对话：今天全部的语义优化合计（有记录才显示），放在最下面、默认展开，不压在今日合计之上
     return { body: h("div", { class: "agp-pop-b" }, hero, h("p", { class: "agp-note", text: L("todayHint") }), comp, models, optUsageView(state.open, "today")), foot };
   }
@@ -1799,7 +1805,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       h("p", { class: "agp-note", text: L("activityScope") })] : null);
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: s && s.sampledAt ? Core.formatClock(s.sampledAt) : "—" }) }),
-      state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
+      monitorButton());
     // 桌面端：Token 统计放在概览卡片之后（IDE 端返回 null，不渲染）
     const tkStats = tokenStatsView(state.open);
     // 桌面端：子智能体记录（最近在前，可展开看各自的步骤与用量）放在概览卡片之后
@@ -1858,7 +1864,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || (period !== "session" && state.periods && state.periods.unknownTs > 0 ? L("unknownTsNote", { n: state.periods.unknownTs }) : L("costHint")) }),
-      state.client ? h("span", { class: "agp-manual", text: L("localPricesHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "prices", "data-fkey": "prices" }, icon("tune", 14), L("editPrices")));
+      h("button", { type: "button", class: "agp-btn", "data-act": "prices", "data-fkey": "prices", title: state.client ? L("localPricesHint") : null }, icon("tune", 14), L("editPrices")));
     return { body: h("div", { class: "agp-pop-b" }, quota, usage, models, speed), foot };
   }
 
@@ -2173,8 +2179,11 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       case "unit": if (Core.UNITS.includes(id)) { c.unit = id; saveConfig("unit"); } break;
       case "period": o.period = id === "session" || PERIODS.includes(id) ? id : ""; break;
       case "refresh": loadQuota().then(renderAll); loadToday().then(renderAll); loadPeriods().then(renderAll); break;
-      case "monitor": sendAction("openMonitor", o.pane.id).then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
-      case "prices": sendAction("openPrices").then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } }); break;
+      case "monitor": case "prices":
+        // 客户端：在客户端内部打开「Agy-Proxy · 会话监控」（与左侧栏菜单同一入口；价目在其「价格」页），先收起弹层
+        if (state.client) { closePop(false); openNavView(NAV_VIEWS[1].tool); return; }
+        sendAction(act === "monitor" ? "openMonitor" : "openPrices", act === "monitor" ? o.pane.id : undefined).then((r) => { if (!r) { state.note = bridgeDownText(); renderAll(); } });
+        break;
       default: return;
     }
     renderAll();
