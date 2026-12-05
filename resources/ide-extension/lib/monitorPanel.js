@@ -38,6 +38,7 @@ class MonitorPanel {
    * @property {() => any} [getSummaryConfig]
    * @property {(patch: Record<string, any>) => Promise<void>} [updateSummaryConfig]
    * @property {() => any} [getUserPrices]
+   * @property {(prices: any) => any} [getOptimizerUsage] 语义优化用量（本机账本）：概览「语义优化」卡与热力图日详情
    * @property {string} version
    */
 
@@ -216,8 +217,8 @@ class MonitorPanel {
    */
   buildUsage() {
     // 桌面和 IDE 各自在本端运行同一个视图构建器。
-    const { summaryData, getSummaryConfig, getUserPrices } = this.deps;
-    return buildUsageView({ summaryData, getSummaryConfig, getUserPrices });
+    const { summaryData, getSummaryConfig, getUserPrices, getOptimizerUsage } = this.deps;
+    return buildUsageView({ summaryData, getSummaryConfig, getUserPrices, getOptimizerUsage });
   }
 
   /** 把最新用量与设置推给前端 */

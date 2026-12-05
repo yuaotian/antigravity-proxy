@@ -85,3 +85,40 @@ test("摘要数据桥：/v1/usage 只读返回用量视图；/v1/config 接受 e
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test("用量视图并入语义优化（口径 A）：区间与按天合计并入内置，模型表追加带 opt 的内置行，第三方只在 optimizer 里；概览渲染「语义优化」卡与日详情", () => {
+  const vm = require("node:vm");
+  const { createT } = require("../media/i18n");
+  const cfg = { ...SummaryCore.sanitizeConfig({}), lang: "zh" };
+  const day = { date: "2026-12-05", tsMs: 0, has: true, reqs: 2, errors: 0, input: 100, cache: 1000, output: 50, total: 1150, cost: 1, costPartial: false, byModel: [{ model: "Gemini 4 Neon", total: 1150, reqs: 2 }], hourly: Array(24).fill(0), peakCtx: null, avgTtft: null };
+  const per = { since: 0, reqs: 2, conversations: 1, totals: { input: 100, cache: 1000, output: 50, total: 1150 }, byModel: [{ model: "Gemini 4 Neon", reqs: 2, input: 100, cache: 1000, output: 50, total: 1150, costUsd: 1 }], cost: 1, costPartial: false };
+  const summaryData = { daily: () => ({ days: [day] }), periods: () => ({ periods: { today: per, d3: per, d7: per, d30: per } }) };
+  const sub = (o) => ({ runs: 1, ok: 1, failed: 0, calls: 2, input: 0, output: 0, cache: 0, total: 0, ms: 60000, estimated: false, cost: null, costPartial: false, costCatalog: false, costApprox: false, ...o });
+  const agg = {
+    runs: 2, ok: 2, failed: 0, cancelled: 0, normal: 1, deep: 1, calls: 4, total: 380, estimated: false, cost: 0.06,
+    byProvider: { builtin: sub({ input: 200, output: 30, total: 230, cost: 0.05 }), custom: sub({ input: 100, cache: 20, output: 30, total: 150, cost: 0.01, costCatalog: true }) },
+    byModel: [{ model: "Gemini 4 Neon (High)", pv: "builtin", reqs: 2, input: 200, cache: 0, output: 30, total: 230, costUsd: 0.05 }, { model: "gpt-x-luna", pv: "custom", reqs: 2, input: 100, cache: 20, output: 30, total: 150, costUsd: 0.01, costSrc: "catalog" }],
+  };
+  const getOptimizerUsage = () => ({ session: null, today: agg, ranges: { d3: agg, d7: agg, d30: agg }, daily: [{ date: "2026-12-05", runs: 2, total: 380, cost: 0.06, byProvider: agg.byProvider }] });
+  const u = buildUsageView({ summaryData, getSummaryConfig: () => cfg, getOptimizerUsage });
+  const today = u.periods.periods.today;
+  assert.deepEqual([today.totals.input, today.totals.output, today.totals.total], [300, 80, 1380]);
+  assert.equal(today.cost, 1.05);
+  assert.equal(today.reqs, 2); // 请求数仍是聊天轮次
+  assert.deepEqual(today.byModel.map((r) => [r.model, Boolean(r.opt)]), [["Gemini 4 Neon", false], ["Gemini 4 Neon (High)", true]]);
+  assert.equal(u.daily.days[0].total, 1380);
+  assert.equal(u.daily.days[0].optBuiltin.total, 230);
+  assert.equal(u.optimizer.today.byProvider.custom.total, 150);
+  assert.equal(per.totals.total, 1150); // 不改数据层返回的对象
+  // 没有语义优化数据源：与旧行为一致
+  assert.equal(buildUsageView({ summaryData, getSummaryConfig: () => cfg }).optimizer, null);
+  // 渲染：概览出现「语义优化」卡（内置 / 第三方两栏与 models.dev 说明），模型表的内置优化行带标签，日详情有语义优化一栏
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "media", "monitor-pages.js"), "utf8"), { window, document: { querySelector: () => null, documentElement: { lang: "zh-CN" } }, requestAnimationFrame: () => {}, Intl });
+  const h = (tag, props, ...kids) => ({ tag, props, children: kids.flat(Infinity).filter((c) => c != null) });
+  const MonitorCore = require("../../shared/monitor-core.js");
+  const ctx = { host: "ide", state: { usage: u, monitor: { bindState: "unbound" } }, h, svgEl: h, Core: MonitorCore, t: createT("zh-cn"), post() {}, rerender() {} };
+  const text = JSON.stringify(window.AGPMonitorPages.create(ctx).builders.ov());
+  for (const s of ["语义优化", "内置模型", "第三方模型", "已计入合计", "单独计算", "models.dev", "gpt-x-luna"]) assert.ok(text.includes(s), s);
+  assert.ok(!text.includes("当前会话活动"));
+});

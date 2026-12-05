@@ -321,6 +321,26 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-day-stat { display: grid; align-content: start; gap: 4px; }
 .g-day-models, .g-day-hours { display: grid; align-content: start; min-width: 0; gap: 8px; border-top: 1px solid var(--g-line); padding-top: 10px; }
 .g-day-models .g-legend { margin: 0; }
+/* 概览「语义优化」卡：内置（已计入合计）与第三方（单独计算）左右两栏；窄栏堆叠。内置沿用强调色，第三方用琥珀色区分 */
+.g-opt { grid-column: span 12; display: grid; gap: 10px; }
+.g-opt-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.g-opt-col { display: grid; align-content: start; gap: 10px; min-width: 0; padding: 12px; border-radius: 16px; background: color-mix(in srgb, var(--g-accent-soft) 45%, transparent); border: 1px solid var(--g-line); }
+.g-opt-h { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--g-ink); }
+.g-opt-dot { width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto; background: var(--g-accent); }
+.g-opt-dot.custom { background: var(--g-low); }
+.g-opt-badge { margin-left: auto; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; background: var(--g-accent-soft); color: var(--g-accent); }
+.g-opt-badge.custom { background: color-mix(in srgb, var(--g-low) 16%, transparent); color: var(--g-low); }
+.g-opt-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.g-opt-stats > div { display: grid; align-content: start; gap: 2px; min-width: 0; }
+.g-opt-stats b { font-size: 18px; line-height: 1.25; color: var(--g-ink); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-opt-stats .g-s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 520px) { .g-opt-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.g-opt-models { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; }
+.g-opt-models li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; color: var(--g-ink2); font-variant-numeric: tabular-nums; }
+.g-opt-models li > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--g-ink); }
+.g-opt-tag { margin-left: 6px; padding: 2px 7px; border-radius: 999px; font: 10px/1 var(--font-mono); background: var(--g-accent-soft); color: var(--g-accent); }
+.g-opt-day { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--g-ink2); }
+.g-opt-day b { margin-left: auto; color: var(--g-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* 每个小时使用整高的原生按钮，0 次请求也能被鼠标、触屏和键盘选中。 */
 .g-hour-scroll { overflow-x: auto; padding: 3px; }
 .g-hour-bars { display: grid; grid-template-columns: repeat(24, minmax(11px, 1fr)); border-bottom: 1px solid var(--g-line); }

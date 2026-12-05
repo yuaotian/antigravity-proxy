@@ -197,7 +197,9 @@ function createDesktopSummary(opts = {}) {
   }
   // 语言来自当前打开面板，不落盘；避免两个窗口相互修改偏好或依赖 IDE 语言。
   const getUsage = (lang = "zh-cn") => buildUsageView({ host: "desktop", summaryData: data,
-    getSummaryConfig: () => ({ ...getConfig(), lang: Core.resolveLang(lang) }), getUserPrices: () => read().prices || {} });
+    getSummaryConfig: () => ({ ...getConfig(), lang: Core.resolveLang(lang) }), getUserPrices: () => read().prices || {},
+    // 语义优化用量（本机账本，IDE 与客户端共用）：概览的「语义优化」卡与热力图日详情；optimizer 在下方创建，调用时才取值
+    getOptimizerUsage: (prices) => optimizer.usageSummary({ prices, days: 140 }) });
   const inspectOwner = opts.inspectOwner || inspectDesktopOwner;
   // 模型价目同步：到期才联网（每天至多成功一次），只取官方价目写入本地缓存；priceSync 关闭、设置损坏或没有 fetcher 时不联网，失败静默，不影响摘要
   const syncPrices = async () => {

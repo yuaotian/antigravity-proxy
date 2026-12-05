@@ -1060,7 +1060,8 @@
   // 仅在展示本次采样的页上读取，并始终回传明确绑定的来源和会话。
   function requestActivity(force) {
     const b = state.monitor?.bound;
-    if (!b || state.monitor.bindState !== "bound" || !["ov", "mo"].includes(state.page) || document.visibilityState === "hidden") return;
+    // 「当前会话活动」卡只留在浮层页（mo），概览已不再显示，不再为概览轮询
+    if (!b || state.monitor.bindState !== "bound" || state.page !== "mo" || document.visibilityState === "hidden") return;
     if (!force && Date.now() - lastActivityRead < 10000) return;
     lastActivityRead = Date.now();
     post({ type: "getSessionActivity", hostSource: b.hostSource, sessionId: b.sessionId });

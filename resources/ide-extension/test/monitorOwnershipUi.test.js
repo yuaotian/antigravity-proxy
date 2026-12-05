@@ -52,15 +52,18 @@ for (const host of ["desktop", "ide"]) test(host + " 无用量仍显示且只重
   assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientTitlePlacement:")), host === "desktop");
   assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientUsagePlacement:")), host === "desktop");
   assert.equal(rows.some((n) => n.props["data-f"]?.startsWith("st:clientPlacement:")), false);
+  // 「当前会话活动」卡已从概览移除（会话概览弹层已有同类信息），只留在浮层页（mo）：
   // 前一会话的观测不得出现在新会话；缺失的技能 / Rules / 压缩不渲染为 0。
   state.activity = { status: "observed", hostSource: host, sessionId: "sessionA", sampledAt: 1, mcpCalls: 7, events: [{ tool: "mcp_demo", at: 1, ok: true }] };
-  const view = () => JSON.stringify(builders.ov());
+  const view = () => JSON.stringify(builders.mo());
+  const overview = () => JSON.stringify(builders.ov());
   assert.doesNotMatch(view(), /mcp_demo/);
   state.monitor = { bindState: "bound", bound: { hostSource: host, sessionId: "sessionA" } };
   assert.match(view(), /MCP · 7/);
   assert.match(view(), /技能 · 未知/);
   assert.doesNotMatch(view(), /mcp_demo/);
   assert.match(view(), /其他 MCP（匿名）.*成功/);
+  assert.doesNotMatch(overview(), /MCP · 7|技能 · 未知|当前会话活动/);
   state.monitor.bound.sessionId = "sessionB";
   assert.doesNotMatch(view(), /mcp_demo/);
 });

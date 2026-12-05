@@ -68,6 +68,8 @@
       pause: [Ci(12, 12, 9), P("M10 9v6M14 9v6")],
       folder: [P("M3 6h6l2 2h10v11H3z")],
       plus: [P("M12 5v14M5 12h14")],
+      // 语义优化（提示词优化）：四角星
+      spark: [P("M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z")],
     };
 
     /** @param {string} name 图标名；未知名回落到 info */
@@ -251,7 +253,8 @@
     // ---- 页面 01 概览 ----
     function buildOverview() {
       const gate = usageGate();
-      if (gate) return h("div", { class: "g-view" }, activityCard(), gate);
+      // 「当前会话活动」卡已从概览移除：会话概览弹层已有同类信息，概览只看用量（浮层页仍保留该卡）
+      if (gate) return h("div", { class: "g-view" }, gate);
       const u = state.usage;
       const s = ui.ov;
       const RG = [["today", t("mon.g.rangeToday")], ["d3", t("mon.g.rangeD3")], ["d7", t("mon.g.rangeD7")], ["d30", t("mon.g.rangeD30")]];
@@ -313,7 +316,9 @@
             return h("tr", {},
               h("td", { class: "g-mono" }, h("span", { class: "g-mdl" },
                 h("span", { class: `g-mdot ${m.cls}` }), m.base,
-                m.level ? h("span", { class: "g-lv", "data-l": m.level.toLowerCase(), text: m.level }) : null)),
+                m.level ? h("span", { class: "g-lv", "data-l": m.level.toLowerCase(), text: m.level }) : null,
+                // 口径 A：内置模型的语义优化消耗已并入区间合计，行尾带「语义优化」标签区分
+                r.opt ? h("span", { class: "g-opt-tag", text: t("mon.g.optTag") }) : null)),
               h("td", { text: Core.formatCount(r.reqs) }),
               h("td", { text: fmtTok(r.total) }),
               h("td", { text: all > 0 ? pct((r.total / all) * 100) : "—" }),
@@ -377,9 +382,12 @@
       }
       const weekdays = Array.from({ length: 7 }, (_, i) => h("span", { text: i % 2 === 0 ? weekFmt.format(new Date(Date.UTC(2024, 0, 7 + i))) : "" }));
       const dayKids = [];
+      // 所选日的语义优化（宿主按本地自然日分桶）：内置已并入当天合计，第三方单独列出
+      const optDay = dd && u.optimizer && Array.isArray(u.optimizer.daily) ? u.optimizer.daily.find((x) => x.date === dd.date) || null : null;
       if (dd) {
         if (!dd.has) {
           dayKids.push(h("div", { class: "g-s", text: t("mon.g.dayEmpty") }));
+          if (optDay) dayKids.push(optDayBand(optDay));
         } else {
           // 模型分布：同一型号的各思考等级合成一段，颜色与模型表同源
           const dg = new Map();
@@ -409,6 +417,7 @@
               h("div", { class: "g-legend" }, dl.map(([name, g]) => h("span", {}, h("b", { class: g.cls }), name)))));
           }
           dayKids.push(hourlyChart(dd));
+          if (optDay) dayKids.push(optDayBand(optDay));
         }
       }
       const calendar = h("div", { class: "g-calendar-scroll" }, h("div", { class: "g-months", "aria-hidden": "true" }, months),
@@ -430,7 +439,7 @@
           h("i", { class: "g-heat-cell g-no-value", "aria-hidden": "true" }), t("mon.g.unknownValue"))));
       // 将所选日从高矮不一的左右卡中移出：宽屏利用整行，窄栏自然按摘要、模型、小时顺序排列。
       const detail = dd ? card("g-day", "layers", t("mon.g.dayTitle", { date: dd.date }), "", dayKids[0],
-        dd.has ? h("div", { class: "g-day-bands" }, dayKids.slice(1)) : null) : null;
+        dayKids.length > 1 ? h("div", { class: "g-day-bands" }, dayKids.slice(1)) : null) : null;
 
       // 近 30 天趋势：折线用 SVG path 属性；有记录但没有价目的日子（费用为 null）断开，不画成 0
       // 新增：悬停时显示日期与数值的 tooltip
@@ -481,7 +490,64 @@
             on: { click: () => pickDay(stats.peak.date) } }, fmtMetric(s.mt, stats.peak.value), h("small", { text: stats.peak.date })) : "—"))),
         stats.partial ? h("div", { class: "g-s", text: t("mon.g.knownOnly") }) : null);
 
-      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, activityCard(), comp, priceCard, table, heat, trend, detail));
+      return h("div", { class: "g-view" }, bar, h("div", { class: "g-bento" }, hero, reqCard, hitCard, comp, priceCard, table, optCard(u.optimizer, s.r, rangeName), heat, trend, detail));
+    }
+
+    // ---- 概览：语义优化（提示词优化）----
+    /** 「N 次 · Token · $」一行；费用缺价时显示无匹配价目 @param {any} g */
+    /** 耗时：不足 1 秒用 ms，10 分钟内用秒（一位小数），更长用分钟；语义优化一次常是几十秒到几分钟，统一写成 ms 难读 @param {number | null | undefined} ms */
+    const fmtSpan = (ms) => (ms === null || ms === undefined || !Number.isFinite(ms) ? "—" : ms < 1000 ? `${Math.round(ms)} ms` : ms < 600000 ? `${(ms / 1000).toFixed(1)} s` : `${(ms / 60000).toFixed(1)} min`);
+    const optLine = (g) => t("mon.g.dayOptVal", { n: Core.formatCount(g.runs), t: (g.estimated ? "≈" : "") + fmtTok(g.total), c: g.cost === null || g.cost === undefined ? t("mon.g.optNoPrice") : (g.costApprox ? "≈" : "") + usd(g.cost) });
+
+    /** 一个来源（内置 / 第三方）的一栏：标题 + 是否计入合计、四项指标、按模型明细 @param {"builtin" | "custom"} pv @param {any} g @param {any[]} models */
+    function optCol(pv, g, models) {
+      const head = h("div", { class: "g-opt-h" }, h("span", { class: `g-opt-dot ${pv}` }), t(pv === "custom" ? "mon.g.optCustom" : "mon.g.optBuiltin"),
+        h("span", { class: `g-opt-badge ${pv}`, text: t(pv === "custom" ? "mon.g.optSeparate" : "mon.g.optCounted") }));
+      if (!g || !(g.runs > 0 || g.total > 0)) return h("div", { class: "g-opt-col" }, head, h("div", { class: "g-s", text: t("mon.g.optNone") }));
+      const ap = g.estimated ? "≈" : "";
+      const stat = (label, value, sub) => h("div", {}, h("b", { text: value }), h("span", { class: "g-s", text: label }), sub ? h("span", { class: "g-s", text: sub }) : null);
+      const okRate = g.runs > 0 ? (g.ok / g.runs) * 100 : null;
+      const rows = models.filter((r) => (r.pv === "custom") === (pv === "custom")).slice(0, 6);
+      return h("div", { class: "g-opt-col" }, head,
+        h("div", { class: "g-opt-stats" },
+          stat(t("mon.g.optRuns"), Core.formatCount(g.runs), t("mon.g.optOk", { p: pct(okRate) })),
+          stat(t("mon.g.metricTokens"), ap + fmtTok(g.total), t("mon.g.optCalls", { n: Core.formatCount(g.calls) })),
+          stat(t("mon.g.costTitle"), g.cost === null || g.cost === undefined ? "—" : (g.costApprox ? "≈" : ap) + usd(g.cost), g.cost === null || g.cost === undefined ? t("mon.g.optNoPrice") : g.costCatalog ? t("mon.g.optCatalogShort") : g.costPartial ? t("mon.g.knownOnly") : ""),
+          stat(t("mon.g.optTime"), fmtSpan(g.ms), g.runs > 0 ? t("mon.g.optAvg", { v: fmtSpan(g.ms / g.runs) }) : "")),
+        stackBar([{ cls: "g-fill-in", v: g.input }, { cls: "g-fill-cache", v: g.cache }, { cls: "g-fill-out", v: g.output }], t("mon.g.compTitle")),
+        rows.length ? h("ul", { class: "g-opt-models" }, rows.map((r) => h("li", {},
+          h("span", { class: "g-mono", text: r.model, title: r.model }),
+          h("span", { text: `${Core.formatCount(r.reqs)} · ${r.est ? "≈" : ""}${fmtTok(r.total)}` }),
+          h("b", { text: r.costUsd === null || r.costUsd === undefined ? "—" : (r.costApprox ? "≈" : "") + usd(r.costUsd) })))) : null);
+    }
+
+    /**
+     * 「语义优化」总统计卡：随顶部时间范围切换，内置（已计入上方费用、Token 与模型表）与第三方（单独计算）左右两栏。
+     * 宿主没有提供数据（旧版宿主 / 账本读取失败）时不显示；该区间没有记录时显示空态。
+     * @param {any} opt usage.optimizer @param {string} key 区间 @param {string} rangeName
+     */
+    function optCard(opt, key, rangeName) {
+      if (!opt) return null;
+      const a = opt[key];
+      if (!a || !a.runs) return card("", "spark", t("mon.g.optTitle"), rangeName, h("div", { class: "g-s", text: t("mon.g.optEmpty") }));
+      const bp = a.byProvider || { builtin: a, custom: null };
+      const models = Array.isArray(a.byModel) ? a.byModel : [];
+      const notes = [t("mon.g.optNote"), bp.custom && bp.custom.costCatalog ? t("mon.g.optCatalog") : "", a.estimated ? t("mon.g.optEst") : ""].filter(Boolean);
+      return card("g-opt", "spark", t("mon.g.optTitle"), rangeName,
+        h("div", { class: "g-opt-cols" }, optCol("builtin", bp.builtin, models), optCol("custom", bp.custom, models)),
+        notes.map((x) => h("div", { class: "g-s", text: x })));
+    }
+
+    /** 日详情里的语义优化一栏：内置 / 第三方各一行 @param {any} d usage.optimizer.daily 的一天 */
+    function optDayBand(d) {
+      const bp = d.byProvider || {};
+      const line = (pv) => {
+        const g = bp[pv];
+        return h("div", { class: "g-opt-day" }, h("span", { class: `g-opt-dot ${pv}` }), h("span", { text: t(pv === "custom" ? "mon.g.optCustom" : "mon.g.optBuiltin") }),
+          h("b", { text: g && g.runs > 0 ? optLine(g) : t("mon.g.optNone") }));
+      };
+      return h("div", { class: "g-day-models" }, h("b", { text: t("mon.g.dayOpt") }), line("builtin"), line("custom"),
+        h("div", { class: "g-s", text: t("mon.g.optDayNote") }));
     }
 
     // ---- 会话类页面共用 ----
