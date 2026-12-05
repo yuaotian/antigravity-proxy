@@ -30,7 +30,7 @@ param(
 # ============================================================
 # 版本信息 (在此处统一管理版本号)
 # ============================================================
-$Version = "2.6.20"
+$Version = "2.6.21"
 
 # ============================================================
 # 辅助函数
@@ -837,7 +837,7 @@ if ($Lite) {
     New-Item -ItemType Directory -Path $extSharedDir -Force | Out-Null
     # 桌面界面翻译：词典目录与引擎/注入/守护模块（IDE 以守护方式向桌面客户端注入翻译）
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\i18n-dict") -Destination $extSharedDir -Recurse -Force
-    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js", "session-activity.js", "price-sync.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "model-catalog.js", "desktop-update-state.js")) {
+    foreach ($sharedFile in @("monitor-core.js", "announcement-core.js", "session-reader.js", "client-patch-core.js", "desktop-link-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "summary-data.js", "session-activity.js", "price-sync.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "request-log.js", "model-catalog.js", "desktop-update-state.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sharedFile") -Destination (Join-Path $extSharedDir $sharedFile) -Force
     }
 
@@ -1013,7 +1013,7 @@ if ($Lite) {
     New-Item -ItemType Directory -Path $dpSharedDir -Force | Out-Null
     New-Item -ItemType Directory -Path $dpMediaDir -Force | Out-Null
     # 监控读取绑定会话的步骤元数据时，两端复用同一套只读解码逻辑。
-    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "account-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "model-catalog.js", "desktop-update-state.js")) {
+    foreach ($sf in @("config-core.js", "monitor-core.js", "announcement-core.js", "session-reader.js", "summary-data.js", "summary-core.js", "account-core.js", "session-activity.js", "price-sync.js", "client-patch-core.js", "i18n-engine-core.js", "dom-translator.js", "i18n-injector-core.js", "i18n-watcher.js", "i18n-pref.js", "desktop-link-core.js", "prompt-optimizer-core.js", "optimizer-llm.js", "optimizer-project.js", "optimizer-usage.js", "optimizer-history.js", "request-log.js", "model-catalog.js", "desktop-update-state.js")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "resources\shared\$sf") -Destination (Join-Path $dpSharedDir $sf) -Force
     }
     # configStore / core / proxyProbe / proxyScan：「Agy-Proxy」代理设置页在客户端里读写 config.json、探测协议与扫描本机代理
