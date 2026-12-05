@@ -1,0 +1,395 @@
+// @ts-check
+"use strict";
+
+/**
+ * 请求级日志（「请求事件」页）：按天保存语义优化的每一次真实模型调用，供回溯排错。
+ *
+ * - 目录：~/.gemini/antigravity-proxy/request-log/，文件名 YYYYMMDD.jsonl（本地时区，与 optimizer-history 的日期键一致）；
+ *   每行一条 JSON，字段固定（见 normalizeEntry），多余字段丢弃；
+ * - 脱敏：req.body / req.system / req.messages[].content / res.text 一律先过 redact()，凭据键值与 Bearer / sk- 密钥整条替换；
+ *   请求头一律不记（Key 只在请求头里，正文里不会再出现）；
+ * - res.truncated 表示响应被接口截断（结束原因 length / max_tokens / incomplete），便于一眼看出「结果不完整」；
+ *   正文本身的长度上限见 MAX_TEXT / MAX_SYSTEM / MAX_BODY（超长直接截掉）；
+ * - 保留：7 天（读与写都按 at 过滤，超期整天删除）；单日文件上限 20 MB，超出时只保留最新的部分（先写临时文件再 rename，
+ *   与 optimizer-usage.trimFile 同一手法，读者不会读到半截文件）；append 后顺带清理，最多每 10 分钟一次；
+ * - 写入失败只记日志，绝不影响优化本身；读取按行容错（坏行跳过）。
+ */
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const SUBDIR = "request-log";
+const FILE_RE = /^(\d{8})\.jsonl$/;
+const DATE_RE = /^\d{8}$/;
+const ID_RE = /^[0-9a-f]{16}$/;
+/** 保留天数（今天算第 1 天） */
+const KEEP_DAYS = 7;
+/** 单日文件上限 */
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** 清理的最小间隔（append 后顺带执行） */
+const PRUNE_GAP_MS = 10 * 60 * 1000;
+const MAX_SYSTEM = 200000;
+const MAX_BODY = 400000;
+const MAX_TEXT = 200000;
+const MAX_MSG = 40000;
+const MAX_MSGS = 32;
+const MAX_MODEL = 120;
+const MAX_HOST = 120;
+const MAX_ERR = 40;
+const MAX_SID = 80;
+const LIMIT_DEFAULT = 200;
+const LIMIT_MAX = 500;
+const SOURCES = ["ide", "client"];
+const PROVIDERS = ["builtin", "custom"];
+const PROTOCOLS = ["builtin", "openai", "anthropic", "responses"];
+/** 关键字搜索覆盖的字段（不搜正文片段，只搜这几处） */
+const QUERY_MAX = 200;
+
+const pad2 = (/** @type {number} */ n) => String(n).padStart(2, "0");
+
+/** 本地时区日期键 YYYYMMDD @param {number} ms */
+function dateKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+}
+
+/** @param {number} ms */
+function startOfDay(ms) {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** 超过上限时截断（按字符数，与字段说明一致） @param {any} v @param {number} max */
+function clip(v, max) {
+  const s = typeof v === "string" ? v : v === null || v === undefined ? "" : String(v);
+  return s.length > max ? s.slice(0, max) : s;
+}
+
+/** @param {any} v */
+const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+
+/**
+ * 脱敏：凭据键值（Authorization / api-key / x-api-key / apiKey / access_token …）、Bearer 令牌与 sk- 密钥整条替换。
+ * 键值对连键名一起换成 [已脱敏]，保证日志里不再出现凭据的任何一个片段；
+ * 带引号的值（JSON 写法）替换到收尾引号，裸值只替换到空白（头写法后面还有其它文字时不误伤）。
+ * @param {any} text
+ * @returns {string}
+ */
+function redact(text) {
+  let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
+  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{3,}/gi, "sk-[已脱敏]");
+  return s;
+}
+
+/** 消息列表规整：角色与正文都限长，正文脱敏 @param {any} list */
+function normalizeMessages(list) {
+  return (Array.isArray(list) ? list : []).slice(0, MAX_MSGS).map((m) => ({
+    role: clip(m && typeof m.role === "string" ? m.role : "user", 20),
+    content: clip(redact(m && m.content), MAX_MSG),
+  }));
+}
+
+/** SSE 统计（事件数、首 / 末事件时间、是否收到 [DONE]）；没有流式时为 null @param {any} s */
+function normalizeSse(s) {
+  if (!s || typeof s !== "object") return null;
+  return { events: num(s.events), firstAt: num(s.firstAt), lastAt: num(s.lastAt), done: s.done === true };
+}
+
+/**
+ * 严格规整一条记录：字段与顺序固定，多余字段丢弃，长文本先脱敏再限长。
+ * @param {any} e @param {string} id @param {number} fallbackAt
+ */
+function normalizeEntry(e, id, fallbackAt) {
+  const r = e && typeof e === "object" ? e : {};
+  const req = r.req && typeof r.req === "object" ? r.req : {};
+  const res = r.res && typeof r.res === "object" ? r.res : null;
+  const usage = r.usage && typeof r.usage === "object" ? r.usage : {};
+  const at = num(r.at);
+  const endAt = r.endAt === null || r.endAt === undefined ? null : num(r.endAt) || null;
+  return {
+    v: 1,
+    t: "req",
+    id,
+    at: at > 0 ? at : fallbackAt,
+    endAt,
+    sid: clip(r.sid, MAX_SID),
+    src: SOURCES.includes(r.src) ? r.src : "",
+    kind: "optimizer",
+    provider: PROVIDERS.includes(r.provider) ? r.provider : "",
+    model: clip(r.model, MAX_MODEL),
+    protocol: PROTOCOLS.includes(r.protocol) ? r.protocol : "",
+    host: clip(r.host, MAX_HOST),
+    status: num(r.status),
+    ok: r.ok === true,
+    err: clip(r.err, MAX_ERR),
+    req: {
+      system: clip(redact(req.system), MAX_SYSTEM),
+      messages: normalizeMessages(req.messages),
+      body: clip(redact(req.body), MAX_BODY),
+    },
+    res: res ? { text: clip(redact(res.text), MAX_TEXT), truncated: res.truncated === true, sse: normalizeSse(res.sse) } : null,
+    usage: { input: num(usage.input), output: num(usage.output), cache: num(usage.cache), thinking: num(usage.thinking) },
+    conv: clip(r.conv, MAX_SID),
+    turn: num(r.turn),
+  };
+}
+
+/**
+ * 列表行：只给排查需要的摘要，不含 req / res 正文（只给长度与 SSE 统计）。
+ * @param {any} e 规整后的记录（缺字段时按空处理，不抛）
+ */
+function summarize(e) {
+  const r = e && typeof e === "object" ? e : {};
+  const req = r.req && typeof r.req === "object" ? r.req : {};
+  const res = r.res && typeof r.res === "object" ? r.res : null;
+  const usage = r.usage && typeof r.usage === "object" ? r.usage : {};
+  const at = num(r.at);
+  const endAt = r.endAt === null || r.endAt === undefined ? null : num(r.endAt) || null;
+  return {
+    v: 1,
+    t: "req",
+    id: clip(r.id, 32),
+    at,
+    endAt,
+    ms: endAt !== null ? Math.max(0, endAt - at) : null,
+    sid: clip(r.sid, MAX_SID),
+    src: SOURCES.includes(r.src) ? r.src : "",
+    kind: "optimizer",
+    provider: PROVIDERS.includes(r.provider) ? r.provider : "",
+    model: clip(r.model, MAX_MODEL),
+    protocol: PROTOCOLS.includes(r.protocol) ? r.protocol : "",
+    host: clip(r.host, MAX_HOST),
+    status: num(r.status),
+    ok: r.ok === true,
+    err: clip(r.err, MAX_ERR),
+    req: {
+      systemChars: clip(req.system, MAX_SYSTEM).length,
+      messages: Array.isArray(req.messages) ? req.messages.length : 0,
+      bodyChars: clip(req.body, MAX_BODY).length,
+    },
+    res: res ? { chars: clip(res.text, MAX_TEXT).length, truncated: res.truncated === true, sse: normalizeSse(res.sse) } : null,
+    usage: { input: num(usage.input), output: num(usage.output), cache: num(usage.cache), thinking: num(usage.thinking) },
+    conv: clip(r.conv, MAX_SID),
+    turn: num(r.turn),
+  };
+}
+
+/** 关键字是否命中（model / host / sid / err / res.text / req.system，不区分大小写） @param {any} e @param {string} q */
+function matches(e, q) {
+  const needle = String(q).toLowerCase();
+  if (!needle) return true;
+  const text = [
+    e.model,
+    e.host,
+    e.sid,
+    e.err,
+    e.res && e.res.text,
+    e.req && e.req.system,
+  ];
+  return text.some((v) => String(v === null || v === undefined ? "" : v).toLowerCase().includes(needle));
+}
+
+/**
+ * @param {{ home?: string, now?: () => number, log?: (level: string, text: string) => void,
+ *   maxBytes?: number, keepDays?: number }} [opts] maxBytes / keepDays 只供测试缩小
+ */
+function createRequestLog(opts = {}) {
+  const home = opts.home || os.homedir();
+  const dir = path.join(home, ".gemini", "antigravity-proxy", SUBDIR);
+  const now = opts.now || Date.now;
+  const log = opts.log || (() => {});
+  const maxBytes = Math.max(1024, Number(opts.maxBytes) || MAX_FILE_BYTES);
+  const keepDays = Math.min(30, Math.max(1, Math.round(Number(opts.keepDays) || KEEP_DAYS) || KEEP_DAYS));
+  /** 上次清理时间（最多每 10 分钟清理一次） */
+  let lastPrune = 0;
+
+  /** 保留窗口的起点（本地时区当天 0 点向前 keepDays - 1 天） */
+  const cutoff = () => startOfDay(now()) - (keepDays - 1) * 86400000;
+  /** @param {string} date */
+  const fileOf = (date) => path.join(dir, `${date}.jsonl`);
+
+  /** 删除超出保留天数的整天文件 */
+  const prune = () => {
+    const oldest = dateKey(cutoff());
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      const m = FILE_RE.exec(n);
+      if (m && m[1] < oldest) { try { fs.unlinkSync(path.join(dir, n)); } catch { /* 被占用时下次再删 */ } }
+    }
+  };
+
+  /**
+   * 单日文件超限时只保留最新的部分：从末尾往回累计字节，先写临时文件再改名（读者不会读到半截文件）。
+   * 至少保留最后一行（单行本身超限时也只能留着）。
+   * @param {string} file
+   */
+  const trim = (file) => {
+    let size = 0;
+    try { size = fs.statSync(file).size; } catch { return; }
+    if (size <= maxBytes) return;
+    const budget = Math.floor(maxBytes * 0.8);
+    const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    let keep = lines.length;
+    let bytes = 0;
+    while (keep > 0) {
+      const b = Buffer.byteLength(lines[keep - 1]) + 1;
+      if (bytes + b > budget && keep < lines.length) break;
+      keep -= 1;
+      bytes += b;
+    }
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, `${lines.slice(keep).join("\n")}\n`);
+    fs.renameSync(tmp, file);
+  };
+
+  /** 读一天的记录（逐行容错解析）；读不到返回 null @param {string} date */
+  const readDay = (date) => {
+    if (!DATE_RE.test(String(date))) return null;
+    let text = "";
+    try { text = fs.readFileSync(fileOf(String(date)), "utf8"); } catch { return null; }
+    /** @type {any[]} */
+    const out = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const j = JSON.parse(line);
+        if (j && typeof j === "object" && j.t === "req" && ID_RE.test(String(j.id))) out.push(j);
+      } catch { /* 坏行跳过 */ }
+    }
+    return out;
+  };
+
+  /** 行数缓存（days 只数行不解析）：文件大小与修改时间都没变就复用 @type {Map<string, { key: string, count: number }>} */
+  const countCache = new Map();
+  /** 统计文件里的有效行数 @param {string} file */
+  const countLines = (file) => {
+    let st;
+    try { st = fs.statSync(file); } catch { return 0; }
+    const key = `${st.size}:${st.mtimeMs}`;
+    const hit = countCache.get(file);
+    if (hit && hit.key === key) return hit.count;
+    let text = "";
+    try { text = fs.readFileSync(file, "utf8"); } catch { return 0; }
+    let n = 0;
+    for (const line of text.split("\n")) if (line.trim()) n += 1;
+    countCache.set(file, { key, count: n });
+    if (countCache.size > 16) countCache.delete(countCache.keys().next().value);
+    return n;
+  };
+
+  return {
+    dir,
+
+    /**
+     * 记一次请求：成功、失败都记（返回写入的 id；失败只记日志，不抛）。
+     * @param {any} entry
+     * @returns {string}
+     */
+    append(entry) {
+      const id = entry && ID_RE.test(String(entry.id || "")) ? String(entry.id) : crypto.randomBytes(8).toString("hex");
+      try {
+        const rec = normalizeEntry(entry, id, now());
+        // 超出保留窗口的记录不再写入（读时也会按 at 过滤）
+        if (rec.at < cutoff()) return id;
+        fs.mkdirSync(dir, { recursive: true });
+        const file = fileOf(dateKey(rec.at));
+        fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
+        trim(file);
+        const t = now();
+        if (t - lastPrune >= PRUNE_GAP_MS) { lastPrune = t; prune(); }
+      } catch (e) {
+        log("warn", `请求日志写入失败：${String(/** @type {any} */ (e).message || e)}`);
+      }
+      return id;
+    },
+
+    /**
+     * 有记录的日期键（新到旧，带条数与字节，最多保留天数项）。
+     * @returns {{ date: string, count: number, bytes: number }[]}
+     */
+    days() {
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { return []; }
+      const oldest = dateKey(cutoff());
+      /** @type {{ date: string, count: number, bytes: number }[]} */
+      const out = [];
+      for (const n of names) {
+        const m = FILE_RE.exec(n);
+        if (!m || m[1] < oldest) continue;
+        const file = path.join(dir, n);
+        let bytes = 0;
+        try { bytes = fs.statSync(file).size; } catch { continue; }
+        out.push({ date: m[1], count: countLines(file), bytes });
+      }
+      out.sort((a, b) => (a.date < b.date ? 1 : -1));
+      return out.slice(0, keepDays);
+    },
+
+    /**
+     * 某天的摘要列表（新的在前）。q 在 model / host / sid / err / res.text / req.system 里不区分大小写匹配；
+     * 返回的是摘要行，不含 req / res 正文。
+     * @param {string} date @param {{ q?: string, sid?: string, kind?: string, ok?: boolean, limit?: number }} [q]
+     */
+    list(date, q = {}) {
+      const all = readDay(date);
+      if (!all) return [];
+      const kw = clip(q.q, QUERY_MAX).trim();
+      const sid = clip(q.sid, MAX_SID);
+      const kind = clip(q.kind, 40);
+      const ok = typeof q.ok === "boolean" ? q.ok : null;
+      const limit = Math.max(1, Math.min(LIMIT_MAX, Math.trunc(Number(q.limit)) || LIMIT_DEFAULT));
+      const from = cutoff();
+      /** @type {any[]} */
+      const rows = [];
+      for (let i = all.length - 1; i >= 0 && rows.length < limit; i -= 1) {
+        const e = all[i];
+        if (!e || num(e.at) < from) continue;
+        if (sid && e.sid !== sid) continue;
+        if (kind && e.kind !== kind) continue;
+        if (ok !== null && (e.ok === true) !== ok) continue;
+        if (!matches(e, kw)) continue;
+        rows.push(summarize(e));
+      }
+      return rows;
+    },
+
+    /**
+     * 一条完整记录（含 req / res 正文）；日期或 id 非法、找不到时返回 null。
+     * @param {string} date @param {string} id
+     */
+    item(date, id) {
+      if (!DATE_RE.test(String(date)) || !ID_RE.test(String(id))) return null;
+      const all = readDay(String(date));
+      if (!all) return null;
+      const from = cutoff();
+      for (let i = all.length - 1; i >= 0; i -= 1) {
+        // 读时也按 at 过滤：文件还没来得及清理时，超期记录同样看不到
+        if (all[i] && all[i].id === id) return num(all[i].at) < from ? null : all[i];
+      }
+      return null;
+    },
+  };
+}
+
+module.exports = {
+  SUBDIR,
+  KEEP_DAYS,
+  MAX_FILE_BYTES,
+  PRUNE_GAP_MS,
+  DATE_RE,
+  ID_RE,
+  dateKey,
+  startOfDay,
+  redact,
+  normalizeEntry,
+  normalizeMessages,
+  summarize,
+  createRequestLog,
+};

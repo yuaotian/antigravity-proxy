@@ -249,8 +249,8 @@ class SummaryBridge {
       if (action === "restart") return this.send(res, req, 200, { result: await this.deps.netDoctor.restart() });
       return this.send(res, req, 400, { error: "action" });
     }
-    // 提示词优化：与会话摘要的开关无关（摘要关闭时优化仍可用），未注入优化服务时视为不支持
-    if (url.pathname.startsWith("/v1/optimizer/")) {
+    // 提示词优化与请求事件（只读）：与会话摘要的开关无关（摘要关闭时优化仍可用），未注入优化服务时视为不支持
+    if (url.pathname.startsWith("/v1/optimizer/") || url.pathname.startsWith("/v1/request-log/")) {
       if (!this.deps.optimizer) return this.send(res, req, 404, { error: "optimizer" });
       return handleOptimizerRoute(this, req, res, url, this.deps.optimizer);
     }

@@ -1791,3 +1791,129 @@ test("礼物访问顺序：跟随 DLL 代理时先经代理访问 raw，失败�
   const img = "https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/img/sponsor/apex-luna.png";
   assert.deepEqual(seen, [[img, "proxy"], [`https://wget.la/${img}`, "direct"], [img, "direct"]]);
 });
+
+// ============================================================
+// 请求事件（request-log）：每次真实模型调用落一条，含请求体与响应正文，凭据不落盘
+// ============================================================
+
+test("请求事件：内置与第三方流式调用各记一条（模型 / 主机 / SSE 统计 / 用量 / 会话与轮次），正文里不含 Key", async () => {
+  const root = makeProject();
+  const rootUri = new URL(`file:///${root.replace(/\\/g, "/")}`).href;
+  const projects = (r2) => Project.listProjectFiles(r2, { useGit: false });
+  const ls = await startFakeLs({ reply: () => "## 目标\n内置结果" });
+  const srv = await startSseServer();
+  try {
+    // 内置：整条对话序列化进 req.system，messages 为空
+    const a = Core.createOptimizerService({ home: ls.home, source: "ide", historyDirs: { own: () => [tmpDir("agp-reqlog-hist-")] }, listFiles: projects });
+    a.saveConfig({ builtin: { modelId: "gemini-4-neon-high" } });
+    await a.run({ mode: "normal", input: "记一次内置请求", sessionId: "sess-123456", hubPort: ls.port, pageRoots: [rootUri] }, () => {});
+    const days = a.requestLogDays();
+    assert.equal(days.length, 1);
+    const date = days[0].date;
+    assert.match(date, /^\d{8}$/);
+    assert.ok(days[0].count >= 1 && days[0].bytes > 0);
+    const builtin = a.requestLogList(date, { q: "gemini 4 neon" });
+    assert.equal(builtin.length, 1);
+    assert.equal(builtin[0].provider, "builtin");
+    assert.equal(builtin[0].protocol, "builtin");
+    assert.equal(builtin[0].host, "127.0.0.1");
+    assert.equal(builtin[0].sid, "sess-123456");
+    assert.equal(builtin[0].turn, 1);
+    assert.equal(builtin[0].status, 200);
+    assert.equal(builtin[0].ok, true);
+    assert.ok(builtin[0].req.systemChars > 0 && builtin[0].res.chars > 0);
+    const bi = a.requestLogItem(date, builtin[0].id);
+    assert.ok(bi.req.system.includes("记一次内置请求"));
+    assert.deepEqual(bi.req.messages, []);
+    assert.equal(bi.res.text, "## 目标\n内置结果");
+    assert.equal(bi.res.sse, null);
+    assert.match(bi.conv, /^[0-9a-f]{12}$/);
+    assert.ok(bi.usage.input > 0 && bi.usage.output > 0);
+    assert.equal(bi.endAt >= bi.at, true);
+
+    // 第三方流式：请求体（含 stream）、消息链、SSE 统计（事件数 / 首末事件 / [DONE]）与用量
+    const homeB = tmpDir("agp-reqlog-custom-");
+    // 预置模型目录缓存（未到期）：离线跑测试时不会去 models.dev 刷新，避免挂到超时
+    write(path.join(homeB, ".gemini", "antigravity-proxy", "model-catalog.json"), JSON.stringify({ v: 2, fetchedAt: Date.now(), triedAt: Date.now(), models: {} }));
+    const b = Core.createOptimizerService({ home: homeB, request, source: "ide", historyDirs: { own: () => [tmpDir("agp-reqlog-hist2-")] }, listFiles: projects });
+    b.saveConfig({ source: "custom", custom: { url: `http://127.0.0.1:${srv.port}/v1`, apiKey: "sk-secret-key-999", protocol: "chat", model: "deepseek-v4-flash" } });
+    await b.run({ mode: "normal", input: "记一次第三方请求", sessionId: "", pageRoots: [rootUri] }, () => {});
+    const dateB = b.requestLogDays()[0].date;
+    const custom = b.requestLogList(dateB, { q: "deepseek" });
+    assert.ok(custom.length >= 1);
+    const stream = custom.find((r) => r.res && r.res.sse);
+    assert.ok(stream, `没有流式记录：${JSON.stringify(custom.map((r) => r.protocol))}`);
+    assert.equal(stream.provider, "custom");
+    assert.equal(stream.protocol, "openai");
+    assert.equal(stream.host, "127.0.0.1");
+    assert.equal(stream.sid, "");
+    assert.equal(stream.ok, true);
+    assert.ok(stream.res.sse.events >= 4, JSON.stringify(stream.res.sse));
+    assert.equal(stream.res.sse.done, true);
+    assert.ok(stream.res.sse.firstAt > 0 && stream.res.sse.lastAt >= stream.res.sse.firstAt);
+    assert.ok(stream.ms >= 0 && stream.endAt !== null);
+    const ci = b.requestLogItem(dateB, stream.id);
+    assert.ok(ci.req.body.includes('"stream":true'));
+    assert.deepEqual(ci.req.messages.at(-1).role, "user");
+    assert.ok(ci.req.messages.at(-1).content.includes("记一次第三方请求"));
+    assert.ok(ci.req.system.length > 0);
+    assert.equal(ci.res.text, "结果");
+    assert.deepEqual(ci.usage, { input: 4, output: 2, thinking: 0, cache: 0 });
+    // Key 只在请求头里：日志的任何字段都不含它
+    const dump = JSON.stringify(ci);
+    assert.equal(dump.includes("sk-secret-key-999"), false);
+    assert.equal(dump.toLowerCase().includes("authorization"), false);
+  } finally {
+    await ls.close();
+    await srv.close();
+  }
+});
+
+test("数据桥：请求事件 GET 只读（无需 Origin），日期 / id / 关键字 / 条数严格校验，找不到返回 422", async () => {
+  const seen = {};
+  const service = {
+    getConfig: () => ({}), saveConfig: () => ({}), listModels: async () => ({}), probe: async () => ({}), test: async () => ({}), testProxy: async () => ({}), run: async () => ({}),
+    requestLogDays: () => [{ date: "20261205", count: 2, bytes: 100 }],
+    requestLogList: (date, opts) => { seen.list = [date, opts]; return [{ id: rid(1), model: "m-1" }]; },
+    requestLogItem: (date, id) => (id === rid(1) ? { id, req: { system: "S", messages: [], body: "" }, res: { text: "R", truncated: false, sse: null } } : null),
+  };
+  const { bridge, port, host } = await startOptimizerBridge(service);
+  try {
+    const get = (p) => rawRequest(port, { path: p, headers: { host, "x-agp-token": bridge.token } });
+    const days = await get("/v1/request-log/days");
+    assert.equal(days.status, 200);
+    assert.equal(days.json.ok, true);
+    assert.deepEqual(days.json.days, [{ date: "20261205", count: 2, bytes: 100 }]);
+
+    const list = await get("/v1/request-log/list?date=20261205&q=deep&ok=1&limit=5");
+    assert.equal(list.status, 200);
+    assert.deepEqual(seen.list, ["20261205", { q: "deep", sid: "", kind: "", ok: true, limit: 5 }]);
+    assert.deepEqual(list.json.rows, [{ id: rid(1), model: "m-1" }]);
+    // ok 省略时传 null（不过滤）；limit 默认 200
+    await get("/v1/request-log/list?date=20261205");
+    assert.deepEqual(seen.list, ["20261205", { q: "", sid: "", kind: "", ok: null, limit: 200 }]);
+
+    // 参数校验：日期 / 关键字长度 / limit / ok / kind / id
+    for (const bad of ["/v1/request-log/list?date=2026-12-05", "/v1/request-log/list", `/v1/request-log/list?date=20261205&q=${"a".repeat(201)}`,
+      "/v1/request-log/list?date=20261205&limit=501", "/v1/request-log/list?date=20261205&limit=0", "/v1/request-log/list?date=20261205&limit=1.5",
+      "/v1/request-log/list?date=20261205&ok=maybe", "/v1/request-log/list?date=20261205&kind=chat", "/v1/request-log/item?date=20261205&id=zz",
+      "/v1/request-log/item?date=bad&id=" + rid(1)]) {
+      assert.equal((await get(bad)).status, 400, bad);
+    }
+    const hit = await get(`/v1/request-log/item?date=20261205&id=${rid(1)}`);
+    assert.equal(hit.status, 200);
+    assert.equal(hit.json.item.res.text, "R");
+    const miss = await get(`/v1/request-log/item?date=20261205&id=${rid(2)}`);
+    assert.equal(miss.status, 422);
+    assert.equal(miss.json.error.code, "notFound");
+    assert.equal((await get("/v1/request-log/nope?date=20261205")).status, 404);
+    // 令牌仍然必须（与其它数据桥接口一致）
+    assert.equal((await rawRequest(port, { path: "/v1/request-log/days", headers: { host } })).status, 401);
+  } finally { bridge.dispose(); }
+  // 旧宿主没有这些方法时视为不支持
+  const legacy = { getConfig: () => ({}), saveConfig: () => ({}), listModels: async () => ({}), probe: async () => ({}), test: async () => ({}), testProxy: async () => ({}), run: async () => ({}) };
+  const b = await startOptimizerBridge(legacy);
+  try {
+    assert.equal((await rawRequest(b.port, { path: "/v1/request-log/days", headers: { host: b.host, "x-agp-token": b.bridge.token } })).status, 404);
+  } finally { b.bridge.dispose(); }
+});

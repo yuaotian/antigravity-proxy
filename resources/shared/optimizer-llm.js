@@ -464,6 +464,63 @@ function bodyStop(protocol, j) {
   return j.status === "incomplete" ? "incomplete" : "";
 }
 
+/** 日志里的协议名（与 request-log 的字段约定一致：chat 记 openai，其余同名） @param {string} protocol */
+function wireProtocol(protocol) {
+  return protocol === "chat" ? "openai" : protocol === "anthropic" ? "anthropic" : protocol === "responses" ? "responses" : "openai";
+}
+
+/** 接口主机名（不含端口、路径与查询；解析不了返回空串） @param {string} url */
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^\[|\]$/g, ""); } catch { return ""; }
+}
+
+/**
+ * 请求级日志（「请求事件」页）：包住一次真实的模型调用，成功、失败都记一条。
+ * 日志对象由宿主注入（不是全局单例）；没有注入或写入失败时一律静默，绝不影响优化本身。
+ * @param {any} ctx { requestLog, sid, src, provider, conv, turn }
+ * @param {{ protocol: string, host: string, model: string, system?: string, messages?: ChatMessage[] }} meta
+ * @returns {{ end: (r: { status?: number, ok: boolean, err?: string, body?: string, text?: string, truncated?: boolean, sse?: any, usage?: any, system?: string, messages?: any[] }) => void } | null}
+ */
+function startRequestLog(ctx, meta) {
+  const book = ctx && ctx.requestLog;
+  if (!book || typeof book.append !== "function") return null;
+  const at = Date.now();
+  const id = crypto.randomBytes(8).toString("hex");
+  let closed = false;
+  return {
+    /** 只写一次（同一次调用里先成功后抛错的路径不会写两条） */
+    end(r) {
+      if (closed) return;
+      closed = true;
+      try {
+        const hasRes = r.text !== undefined || r.sse !== undefined;
+        book.append({
+          id, at, endAt: Date.now(),
+          sid: String(ctx.sid || ""),
+          src: ctx.src === "client" ? "client" : "ide",
+          kind: "optimizer",
+          provider: ctx.provider === "builtin" ? "builtin" : "custom",
+          model: String(meta.model || ""),
+          protocol: meta.protocol,
+          host: String(meta.host || ""),
+          status: Number(r.status) || 0,
+          ok: r.ok === true,
+          err: String(r.err || ""),
+          req: {
+            system: r.system !== undefined ? r.system : (meta.system || ""),
+            messages: r.messages !== undefined ? r.messages : (meta.messages || []),
+            body: String(r.body || ""),
+          },
+          res: hasRes ? { text: String(r.text || ""), truncated: r.truncated === true, sse: r.sse || null } : null,
+          usage: r.usage || null,
+          conv: String(ctx.conv || ""),
+          turn: Number(ctx.turn) || 0,
+        });
+      } catch { /* 日志失败不影响优化 */ }
+    },
+  };
+}
+
 /**
  * SSE 增量解析（第 6 条：流式统计思考 / 生成字数；与 promptfmt codec 实测的三种格式一致）：
  * - chat：choices[0].delta.content / reasoning_content | reasoning，最后一块带 usage（stream_options.include_usage）；
@@ -477,12 +534,18 @@ function createSseReader(protocol, onDelta) {
   let buf = "";
   let fed = false;
   // stop：结束原因（length / max_tokens / incomplete 等表示被截断）；failed：流里的错误事件（中转上游出错时常以 200 结束流）
-  const out = { text: "", think: "", thinking: false, /** @type {Usage | null} */ usage: null, stop: "", failed: "" };
+  // sse：请求级日志用的统计（事件数、首 / 末事件时间、是否收到 [DONE]；未逐块喂入时整体解析，时间会挤在一起）
+  const out = { text: "", think: "", thinking: false, /** @type {Usage | null} */ usage: null, stop: "", failed: "", sse: { events: 0, firstAt: 0, lastAt: 0, done: false } };
   /** @type {any} */ let aStart = null;
   /** @type {any} */ let aOut = null;
   /** @param {string} data */
   const handle = (data) => {
-    if (!data || data === "[DONE]") return;
+    if (!data) return;
+    const at = Date.now();
+    out.sse.events += 1;
+    if (!out.sse.firstAt) out.sse.firstAt = at;
+    out.sse.lastAt = at;
+    if (data === "[DONE]") { out.sse.done = true; return; }
     /** @type {any} */ let j;
     try { j = JSON.parse(data); } catch { return; }
     if (!j || typeof j !== "object") return;
@@ -569,7 +632,7 @@ function isLoopbackUrl(url) {
  * @param {CustomConfig} cfg
  * @param {GenPayload} payload
  * @param {CustomDeps} deps
- * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean, logCtx?: any }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）；logCtx：请求级日志上下文（随重试原样传下去）
  */
 async function customGenerate(target, cfg, payload, deps, opts) {
   const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
@@ -588,17 +651,24 @@ async function customGenerate(target, cfg, payload, deps, opts) {
 /**
  * 发一次请求并解析（流式 / 非流式）。
  * @param {{ protocol: string, root: string }} target @param {CustomConfig} cfg @param {GenPayload} payload @param {CustomDeps} deps
- * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）
+ * @param {{ timeoutMs: number, signal?: AbortSignal, onDelta?: (s: { text: string, think: string }) => void, strict?: boolean, logCtx?: any }} opts strict：生成提示词的调用（被截断时报 truncated；试探 / 测试连接不开）；logCtx：请求级日志上下文
  */
 async function customOnce(target, cfg, payload, deps, opts) {
   const a = ADAPTERS[/** @type {keyof typeof ADAPTERS} */ (target.protocol)];
   const url = target.root + a.path;
   const sse = payload.stream ? createSseReader(target.protocol, opts.onDelta) : null;
+  // 请求体先序列化：既用于发送，也写进请求级日志（请求头一律不记，Key 不会落盘）
+  const bodyText = JSON.stringify(a.body(payload));
+  const rec = startRequestLog(opts.logCtx, { protocol: wireProtocol(target.protocol), host: hostOf(url), model: payload.model, system: payload.system || "", messages: payloadMessages(payload) });
+  /** 首个数据块的到达时间（首字节时间；宿主不支持 onChunk 时为 0，日志回落到首个 SSE 事件时间） */
+  let firstByteAt = 0;
+  /** SSE 统计：首事件时间取真正的首字节时间 */
+  const sseStats = (/** @type {any} */ s) => (s ? { ...s, firstAt: firstByteAt || s.firstAt } : s);
   let res;
   try {
     res = await deps.request(url, {
       method: "POST",
-      body: JSON.stringify(a.body(payload)),
+      body: bodyText,
       headers: { "content-type": "application/json", ...a.headers(cfg.apiKey) },
       accept: sse ? "text/event-stream" : "application/json",
       proxy: isLoopbackUrl(url) ? null : deps.proxy,
@@ -607,30 +677,57 @@ async function customOnce(target, cfg, payload, deps, opts) {
       maxBytes: MAX_HTTP_BYTES,
       signal: opts.signal,
       // 流式：每收到一块就交给 SSE 解析（宿主 httpClient 支持 onChunk；不支持时在结束后整体解析）
-      ...(sse ? { onChunk: (/** @type {Buffer} */ c) => sse.push(c) } : {}),
+      ...(sse ? { onChunk: (/** @type {Buffer} */ c) => { if (!firstByteAt) firstByteAt = Date.now(); sse.push(c); } } : {}),
     });
   } catch (e) {
-    throw mapNetError(e, opts.signal);
+    const err = mapNetError(e, opts.signal);
+    if (rec) rec.end({ status: 0, ok: false, err: err.code, body: bodyText });
+    throw err;
   }
   const raw = res.body.toString("utf8");
   if (sse && res.status < 400 && isSseResponse(res, raw)) {
     const s = sse.finish(raw);
     // 流里带了错误事件：即使已有部分正文也按失败处理（不能把半截结果写进输入框；配了回退链会换模型）
-    if (s.failed) throw optError("http", s.failed);
+    if (s.failed) {
+      if (rec) rec.end({ status: res.status, ok: false, err: "http", body: bodyText, text: s.text, sse: sseStats(s.sse), usage: s.usage });
+      throw optError("http", s.failed);
+    }
     const r = stripThink({ text: s.text, thinking: s.thinking });
-    if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
-    if (opts.strict && TRUNCATED_STOPS.has(s.stop)) throw optError("truncated", s.stop);
+    const cut = TRUNCATED_STOPS.has(s.stop);
+    if (!r.text.trim()) {
+      if (rec) rec.end({ status: res.status, ok: false, err: "emptyResult", body: bodyText, text: r.text, sse: sseStats(s.sse), usage: s.usage });
+      throw optError("emptyResult", raw.slice(0, 200));
+    }
+    if (opts.strict && cut) {
+      if (rec) rec.end({ status: res.status, ok: false, err: "truncated", body: bodyText, text: r.text, sse: sseStats(s.sse), usage: s.usage, truncated: true });
+      throw optError("truncated", s.stop);
+    }
+    if (rec) rec.end({ status: res.status, ok: true, body: bodyText, text: r.text, sse: sseStats(s.sse), usage: s.usage, truncated: cut });
     return { ...r, usage: s.usage };
   }
   let j = null;
   try { j = JSON.parse(raw); } catch { /* 非 JSON */ }
-  if (res.status >= 400 || !j) throw httpError(res.status, j, raw);
+  if (res.status >= 400 || !j) {
+    const err = httpError(res.status, j, raw);
+    // 错误响应体是排查的关键信息（写日志时脱敏并限长）
+    if (rec) rec.end({ status: res.status, ok: false, err: err.code, body: bodyText, text: raw.slice(0, 4000) });
+    throw err;
+  }
   const r = stripThink(a.parse(j));
-  if (!r.text.trim()) throw optError("emptyResult", raw.slice(0, 200));
+  const usage = a.usage(j);
   const stop = bodyStop(target.protocol, j);
-  if (opts.strict && TRUNCATED_STOPS.has(stop)) throw optError("truncated", stop);
+  const cut = TRUNCATED_STOPS.has(stop);
+  if (!r.text.trim()) {
+    if (rec) rec.end({ status: res.status, ok: false, err: "emptyResult", body: bodyText, text: r.text, usage });
+    throw optError("emptyResult", raw.slice(0, 200));
+  }
+  if (opts.strict && cut) {
+    if (rec) rec.end({ status: res.status, ok: false, err: "truncated", body: bodyText, text: r.text, usage, truncated: true });
+    throw optError("truncated", stop);
+  }
+  if (rec) rec.end({ status: res.status, ok: true, body: bodyText, text: r.text, usage, truncated: cut });
   // 附上接口返回的用量（没给时为 null，由调用方按字数估算）
-  return { ...r, usage: a.usage(j) };
+  return { ...r, usage };
 }
 
 /** 配置指纹：URL / 协议 / 模型 / Key 任一变化都使缓存的试探结果失效（只存哈希，不存明文） @param {CustomConfig} cfg */
@@ -640,7 +737,7 @@ function customFingerprint(cfg) {
 
 /**
  * 自适应试探：所选协议（auto 为三种）× 根地址变体并发发送最小请求，成功者中取最低延迟。
- * @param {CustomConfig} cfg @param {CustomDeps} deps @param {{ signal?: AbortSignal }} [opts]
+ * @param {CustomConfig} cfg @param {CustomDeps} deps @param {{ signal?: AbortSignal, logCtx?: any }} [opts]
  */
 async function probeCustom(cfg, deps, opts = {}) {
   if (!cfg.model) throw optError("noModel");
@@ -652,7 +749,7 @@ async function probeCustom(cfg, deps, opts = {}) {
   const results = await Promise.all(tasks.map(async (t) => {
     const t0 = Date.now();
     try {
-      const r = await customGenerate(t, cfg, { model: cfg.model, system: "", prompt: TEST_PROMPT, maxTokens: t.protocol === "anthropic" ? 256 : 0 }, deps, { timeoutMs, signal: opts.signal });
+      const r = await customGenerate(t, cfg, { model: cfg.model, system: "", prompt: TEST_PROMPT, maxTokens: t.protocol === "anthropic" ? 256 : 0 }, deps, { timeoutMs, signal: opts.signal, logCtx: opts.logCtx });
       // 试探也会消耗 Token：带上用量，运行中的首次试探计入本次优化的消耗
       return { ...t, ok: true, latencyMs: Date.now() - t0, thinking: r.thinking, code: "", detail: "", usage: r.usage || estimateUsage(TEST_PROMPT, r.text), est: !r.usage };
     } catch (e) {
@@ -790,7 +887,8 @@ async function listCustomModels(cfg, deps, opts = {}) {
 }
 
 /**
- * @typedef {{ onDelta?: (s: { text: string, think: string }) => void }} CallOpts
+ * @typedef {{ onDelta?: (s: { text: string, think: string }) => void, conv?: string, turn?: number }} CallOpts
+ *   conv / turn 只用于请求级日志（逻辑会话 id 与轮次），不参与生成
  * @typedef {{
  *   kind: string,
  *   meter: Meter,
@@ -816,11 +914,27 @@ async function listCustomModels(cfg, deps, opts = {}) {
  *   listHubs?: typeof listHubs,
  *   meter?: Meter,
  *   modelCaps?: (model: string) => any,
+ *   requestLog?: any,
+ *   sessionId?: string,
+ *   source?: "ide" | "client",
  * }} ctx
  * @returns {Provider}
  */
 function createProvider(cfg, ctx) {
   const signal = ctx.signal;
+  /**
+   * 请求级日志上下文：sid 取本次优化传入的会话 ID，conv / turn 由流程层每次调用给出。
+   * 日志对象由宿主注入（不是全局单例）；没有注入时为 null，调用处照常生成。
+   * @param {CallOpts | null | undefined} o
+   */
+  const logCtxOf = (o) => (ctx.requestLog ? {
+    requestLog: ctx.requestLog,
+    provider: cfg.source === "custom" ? "custom" : "builtin",
+    sid: String(ctx.sessionId || ""),
+    src: ctx.source === "client" ? "client" : "ide",
+    conv: o && o.conv ? String(o.conv) : "",
+    turn: o && Number.isFinite(Number(o.turn)) ? Number(o.turn) : 0,
+  } : null);
   if (cfg.source === "custom") {
     const c = /** @type {CustomConfig} */ (cfg.custom);
     const deps = { request: /** @type {any} */ (ctx.request), proxy: ctx.proxy || null };
@@ -851,7 +965,7 @@ function createProvider(cfg, ctx) {
           target = { protocol: cached.protocol, root: cached.root };
           thinking = cached.thinking === true;
         } else {
-          const p = await probeCustom(c, deps, { signal });
+          const p = await probeCustom(c, deps, { signal, logCtx: logCtxOf(null) });
           for (const r of p.results) if (r.ok) meter.add(r.usage, r.est, c.model, "custom");
           if (!p.best) {
             const first = p.results.find((r) => r.code === "auth") || p.results.find((r) => r.code === "notFound") || p.results[0];
@@ -889,7 +1003,7 @@ function createProvider(cfg, ctx) {
         if (!target) throw optError("notConnected");
         // 本次运行已经降级过（中转不认流式 / 思考参数）：后续调用直接发普通请求
         const r = await customGenerate(target, c, { model: c.model, system, messages, reasoning: plain ? null : reasoning }, deps,
-          { timeoutMs: timeoutMs(), signal, onDelta: plain ? undefined : o.onDelta, strict: true });
+          { timeoutMs: timeoutMs(), signal, onDelta: plain ? undefined : o.onDelta, strict: true, logCtx: logCtxOf(o) });
         if (r.degraded) plain = true;
         // 接口没给 usage 时按字数估算
         meter.add(r.usage || estimateUsage(`${system}\n\n${messages.map((m) => m.content).join("\n\n")}`, r.text), !r.usage, c.model, "custom");
@@ -928,15 +1042,29 @@ function createProvider(cfg, ctx) {
       return { label: level.configLabel || level.modelId, thinking: true, protocol: "builtin" };
     },
     // 内置接口不流式（GetModelResponse 一次性返回），o.onDelta 不会被调用；进度由流程层按耗时显示
-    async chat(system, messages) {
+    async chat(system, messages, o = {}) {
       if (!hub || !level) throw optError("notConnected");
       const full = serializeConversation(system, messages);
-      const j = await lsCall(hub, "GetModelResponse", { prompt: full, model: level.model }, { timeoutMs: BUILTIN_TIMEOUT_MS, signal });
+      // 内置接口把整条对话序列化进 prompt：日志里放 req.system，messages 留空（与接口形状一致）
+      const rec = startRequestLog(logCtxOf(o), { protocol: "builtin", host: "127.0.0.1", model: builtinLabel(), system: full, messages: [] });
+      let j;
+      try {
+        j = await lsCall(hub, "GetModelResponse", { prompt: full, model: level.model }, { timeoutMs: BUILTIN_TIMEOUT_MS, signal });
+      } catch (e) {
+        const err = /** @type {any} */ (e);
+        // 语言服务器的错误详情里带 HTTP 状态码（如 “GetModelResponse HTTP 503 …”），能取到就记下来
+        const status = Number((/HTTP (\d{3})/.exec(String((err && err.detail) || "")) || [])[1]) || 0;
+        if (rec) rec.end({ status, ok: false, err: String((err && err.code) || "internal") });
+        throw e;
+      }
       const text = j && typeof j.response === "string" ? j.response : "";
       // 语言服务器给了真实用量就用真实值（界面不再标 ≈），否则按字数估算
       const real = lsUsage(j && j.usage);
-      meter.add(real || estimateUsage(full, text), !real, builtinLabel(), "builtin");
-      if (!text.trim()) throw optError("emptyResult");
+      const usage = real || estimateUsage(full, text);
+      const ok = Boolean(text.trim());
+      if (rec) rec.end({ status: 200, ok, err: ok ? "" : "emptyResult", text, usage });
+      meter.add(usage, !real, builtinLabel(), "builtin");
+      if (!ok) throw optError("emptyResult");
       return text;
     },
     generate(system, prompt, o) { return bv.chat(system, [{ role: "user", content: prompt }], o); },

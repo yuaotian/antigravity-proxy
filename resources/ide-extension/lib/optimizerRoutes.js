@@ -38,6 +38,9 @@ let runningCount = 0;
  *   historyPage: (date: string, cursor: number) => any,
  *   historyItem: (ref: string, id: string) => any,
  *   historyOpen: (ref: string) => Promise<any>,
+ *   requestLogDays?: () => any,
+ *   requestLogList?: (date: string, opts: any) => any[],
+ *   requestLogItem?: (date: string, id: string) => any,
  * }} OptimizerService
  * @typedef {{
  *   send: (res: import("http").ServerResponse, req: import("http").IncomingMessage, status: number, body: any) => void,
@@ -110,6 +113,8 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
       return bridge.send(res, req, 422, errorBody(e));
     }
   }
+  // 请求事件（只读，供「请求事件」页回溯排错）：日期 / id / 关键字 / 条数严格校验，不接受路径
+  if (req.method === "GET" && p.startsWith("/v1/request-log/")) return requestLogRoute(bridge, req, res, url, service);
   if (req.method !== "POST" || !origin) return bridge.send(res, req, 403, { error: "origin" });
   if (!String(req.headers["content-type"] || "").startsWith("application/json")) return bridge.send(res, req, 415, { error: "type" });
   /** @type {any} */
@@ -159,6 +164,61 @@ async function handleOptimizerRoute(bridge, req, res, url, service) {
     return bridge.send(res, req, 200, { ok: true, ...out });
   } catch (e) {
     if (!res.writableEnded) bridge.send(res, req, 422, errorBody(e));
+  }
+}
+
+/** 请求事件查询参数的格式与上限（与 shared/request-log.js 的字段约定一致） */
+const LOG_DATE_RE = /^\d{8}$/;
+const LOG_ID_RE = /^[0-9a-f]{16}$/;
+const LOG_QUERY_MAX = 200;
+const LOG_LIMIT_MAX = 500;
+
+/**
+ * 请求事件（只读）：日期 YYYYMMDD、id 16 位 hex、关键字 ≤200 字、limit ≤500。
+ * 参数不合法返回 400（沿用 errorBody 的稳定错误码），记录找不到返回 422 notFound；不接受任何路径参数。
+ * @param {BridgeLike} bridge
+ * @param {import("http").IncomingMessage} req
+ * @param {import("http").ServerResponse} res
+ * @param {URL} url
+ * @param {OptimizerService} service
+ */
+function requestLogRoute(bridge, req, res, url, service) {
+  if (!service.requestLogDays) return bridge.send(res, req, 404, { error: "not found" });
+  const q = url.searchParams;
+  /** @param {string} code */
+  const bad = (code) => bridge.send(res, req, 400, errorBody({ code }));
+  try {
+    if (url.pathname === "/v1/request-log/days") return bridge.send(res, req, 200, { ok: true, days: service.requestLogDays() });
+    const date = String(q.get("date") || "");
+    if (!LOG_DATE_RE.test(date)) return bad("badDate");
+    if (url.pathname === "/v1/request-log/list") {
+      const kw = String(q.get("q") || "");
+      if (kw.length > LOG_QUERY_MAX) return bad("badQuery");
+      const sid = String(q.get("sid") || "");
+      if (sid.length > 80) return bad("badSid");
+      const kind = String(q.get("kind") || "");
+      if (kind && kind !== "optimizer") return bad("badKind");
+      /** @type {boolean | null} */
+      let ok = null;
+      const raw = String(q.get("ok") || "");
+      if (raw === "1" || raw === "true") ok = true;
+      else if (raw === "0" || raw === "false") ok = false;
+      else if (raw) return bad("badOk");
+      const limitRaw = String(q.get("limit") || "");
+      const limit = limitRaw ? Number(limitRaw) : 200;
+      if (!Number.isInteger(limit) || limit < 1 || limit > LOG_LIMIT_MAX) return bad("badLimit");
+      const rows = service.requestLogList ? service.requestLogList(date, { q: kw.trim(), sid, kind, ok, limit }) : [];
+      return bridge.send(res, req, 200, { ok: true, date, rows: Array.isArray(rows) ? rows : [] });
+    }
+    if (url.pathname === "/v1/request-log/item") {
+      const id = String(q.get("id") || "");
+      if (!LOG_ID_RE.test(id)) return bad("badId");
+      const item = service.requestLogItem ? service.requestLogItem(date, id) : null;
+      return item ? bridge.send(res, req, 200, { ok: true, item }) : bridge.send(res, req, 422, errorBody({ code: "notFound" }));
+    }
+    return bridge.send(res, req, 404, { error: "not found" });
+  } catch (e) {
+    return bridge.send(res, req, 422, errorBody(e));
   }
 }
 

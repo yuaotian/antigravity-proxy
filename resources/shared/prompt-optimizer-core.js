@@ -21,6 +21,7 @@ const Llm = require("./optimizer-llm");
 const Project = require("./optimizer-project");
 const Usage = require("./optimizer-usage");
 const History = require("./optimizer-history");
+const RequestLog = require("./request-log");
 const Catalog = require("./model-catalog");
 
 const { optError } = Llm;
@@ -534,7 +535,8 @@ async function runOptimize(p) {
     };
     const model = () => (typeof pv.label === "function" ? String(pv.label()) : "");
     try {
-      const out = typeof pv.chat === "function" ? await pv.chat(system, messages, { onDelta }) : await pv.generate(system, last.content);
+      // 逻辑会话 id 与轮次一并交给模型层：请求级日志据此把同一次优化的各次调用串起来（不参与生成）
+      const out = typeof pv.chat === "function" ? await pv.chat(system, messages, { onDelta, conv: conv.id, turn }) : await pv.generate(system, last.content);
       emit({ type: "progress", purpose, phase: "done", text: out.length });
       trace({ kind: "call", purpose, conv: conv.id, turn, model: model(), system, prompt: last.content, sent: sentChars, response: out, ms: Date.now() - t0, usage: usage() });
       return out;
@@ -854,6 +856,8 @@ function createOptimizerService(deps = {}) {
     now: deps.now,
     log,
   });
+  // 请求级日志（「请求事件」页）：按天保存每一次真实模型调用的请求与响应，供回溯排错；写入失败不影响优化
+  const requestLog = RequestLog.createRequestLog({ home, log, now: deps.now });
   /** 内部写回（试探结果、首次默认模型），不经页面白名单 @param {(cfg: any) => void} fn */
   const mutate = (fn) => {
     try { const cfg = load(); fn(cfg); writeConfig(file, cfg); } catch (e) { log("warn", `提示词优化配置写入失败：${String(/** @type {any} */ (e).message || e)}`); }
@@ -886,6 +890,8 @@ function createOptimizerService(deps = {}) {
     listHubs: deps.listHubs,
     modelCaps: capsOf,
     onSwitch: ctx.onSwitch,
+    // 请求级日志：注入到模型层（不是全局单例），会话 ID 由本次优化传入（测试 / 试探时为空）
+    requestLog, sessionId: ctx.sessionId, source,
     saveResolved: (r) => mutate((c) => { c.custom.resolved = r; }),
     saveBuiltinModel: (id) => mutate((c) => { if (!c.builtin.modelId) c.builtin.modelId = id; }),
   });
@@ -1078,8 +1084,10 @@ function createOptimizerService(deps = {}) {
       // 降级回退时把“已切换到 xx 模型”当作一次连接信息推给页面（tap 在下面定义，先占位）
       /** @type {(ev: any) => void} */
       let tapRef = () => {};
+      // 会话 ID 先归一（新对话为空）：请求级日志与用量归属都用它
+      const sessionId = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(String(req.sessionId || "")) ? String(req.sessionId) : "";
       const pv = provider(cfg, {
-        hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal,
+        hubPort: req.hubPort, composerModelLabel: req.composerModelLabel, signal, sessionId,
         onSwitch: (/** @type {any} */ sw) => tapRef({ type: "info", step: "connect", model: sw.info.label, thinking: sw.info.thinking, protocol: sw.info.protocol, fallback: { from: sw.from, code: sw.code } }),
       });
       // 记账：运行 ID 随 done / error 事件交给页面（新对话发送后据此归属会话）；模型名取连接成功后的标签
@@ -1093,7 +1101,6 @@ function createOptimizerService(deps = {}) {
         book.record({ id: runId, sessionId: String(req.sessionId || ""), source, mode, provider: cfg.source, model, meter: pv.meter, ms: Date.now() - t0, result, code });
       };
       // 优化历史：完整记录这一次流程（各步骤与耗时、关键字、每轮检索命中的代码片段与判断、每次模型调用的完整提示词与原始回复、结果与用量）
-      const sessionId = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/.test(String(req.sessionId || "")) ? String(req.sessionId) : "";
       /** @type {any} */
       const rec = {
         v: 1, id: runId, at: new Date(tStart).toISOString(), source, mode, sessionId,
@@ -1257,6 +1264,12 @@ function createOptimizerService(deps = {}) {
       await deps.openPath(dir);
       return { dir };
     },
+    /** 请求事件：有记录的日期（新到旧，带条数与字节，最多 7 天） */
+    requestLogDays: () => requestLog.days(),
+    /** 请求事件：某天的摘要列表（关键字在 model / host / sid / err / 响应正文 / 系统提示词里匹配，不返回正文） @param {string} date @param {any} [q] */
+    requestLogList: (date, q) => requestLog.list(date, q),
+    /** 请求事件：一条完整记录（含请求与响应正文）；日期或 id 非法、找不到时返回 null @param {string} date @param {string} id */
+    requestLogItem: (date, id) => requestLog.item(date, id),
   };
 }
 

@@ -23,6 +23,8 @@ const { decodeGenMetadataBlob, getDatabaseSync, defaultProductRoots } = require(
 const MAX_CHART_TURNS = 24;
 // 吐字速度明细侧栏最多返回的轮次（长会话只看最近这些轮，界面注明已截断）
 const MAX_SPEED_TURNS = 500;
+// 某一天的逐请求元数据上限（最新的在前，超出时 truncated=true）
+const MAX_DAY_REQUESTS = 500;
 const MAX_SCAN_FILES = 200;
 const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 // steps.status 状态码：2 表示执行中（沿用 5adb0c6 的判定，未见宿主文档，随宿主升级需复核）
@@ -734,6 +736,54 @@ class SummaryData {
   }
 
   /**
+   * 某一天的逐请求元数据（回答「不关联会话也能看全部请求」）：扫描该日及之后修改过的会话库，
+   * 只读 gen_metadata 与 steps.metadata（不读 step_payload），返回开始时间落在当天的生成请求。
+   * 时间取 steps.metadata 的创建时间；拿不到时间戳的轮次无法归入任何一天，计入 unknownTs。
+   * endMs = startMs + ttftMs + decodeMs（有值时），否则为 null；最多返回 MAX_DAY_REQUESTS 条（开始时间新的在前）。
+   * 日期非法或没有 SQLite 支持时返回 null（未知，不当作空）。
+   * @param {string} dateKey 本地日期键 YYYYMMDD（也接受 YYYY-MM-DD）
+   */
+  requestsForDay(dateKey) {
+    const range = parseDayKey(dateKey);
+    if (!range || !getDatabaseSync()) return null;
+    // 用 listDbs(since) 预筛选：该日之后还修改过的会话库也可能含当天的请求（长会话跨天），所以只按起点过滤
+    const { files } = this.listDbs(range.since);
+    /** @type {any[]} */
+    const rows = [];
+    let unknownTs = 0;
+    for (const [id, f] of files) {
+      const data = this.readTurns(f.path, id);
+      if (!data) continue;
+      for (const t of data.turns) {
+        if (t.tsMs === null || t.tsMs === undefined) { unknownTs += 1; continue; }
+        if (t.tsMs < range.since || t.tsMs >= range.until) continue;
+        const startMs = t.tsMs;
+        const decode = Number.isFinite(t.decodeMs) ? Number(t.decodeMs) : null;
+        const ttft = Number.isFinite(t.ttftMs) ? Number(t.ttftMs) : 0;
+        rows.push({
+          sid: id,
+          gen: t.gen,
+          model: t.model || "",
+          startMs,
+          endMs: decode === null ? null : startMs + ttft + decode,
+          ttftMs: t.ttftMs,
+          decodeMs: t.decodeMs,
+          input: t.input,
+          cache: t.cache,
+          output: t.output,
+          thinking: t.thinking,
+          contextTokens: t.contextTokens,
+          contextLimit: t.contextLimit,
+          error: t.error === true,
+        });
+      }
+    }
+    rows.sort((a, b) => b.startMs - a.startMs);
+    const truncated = rows.length > MAX_DAY_REQUESTS;
+    return { date: range.key, rows: truncated ? rows.slice(0, MAX_DAY_REQUESTS) : rows, truncated, unknownTs };
+  }
+
+  /**
    * 列出修改时间不早于 since 的会话库：同一会话在多个根目录各有一份时只取最新的一份，按新到旧排序，最多 MAX_SCAN_FILES 个。
    * @param {number} since
    * @returns {{ files: [string, { path: string, mtimeMs: number, key: string }][], total: number }}
@@ -766,6 +816,25 @@ function startOfDay(nowMs, back) {
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() - back);
   return d.getTime();
+}
+
+/**
+ * 日期键 → 当天本地 0 点（since）与次日 0 点（until）；只接受 YYYYMMDD 与 YYYY-MM-DD，
+ * 非法格式或不存在的日期（如 2026-02-30 会被 Date 顺延）返回 null。
+ * @param {string} key
+ */
+function parseDayKey(key) {
+  const s = String(key || "").trim();
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  if (/^\d{8}$/.test(s)) { y = Number(s.slice(0, 4)); m = Number(s.slice(4, 6)); d = Number(s.slice(6, 8)); }
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) { y = Number(s.slice(0, 4)); m = Number(s.slice(5, 7)); d = Number(s.slice(8, 10)); }
+  else return null;
+  const start = new Date(y, m - 1, d, 0, 0, 0, 0);
+  if (start.getFullYear() !== y || start.getMonth() !== m - 1 || start.getDate() !== d) return null;
+  const next = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
+  return { key: `${y}${String(m).padStart(2, "0")}${String(d).padStart(2, "0")}`, since: start.getTime(), until: next.getTime() };
 }
 
 /** 把一组轮次汇总成区间用量（按模型聚合 + 折算费用）；字段形状与 today() 保持一致，供 periods() 复用 */
@@ -1108,4 +1177,6 @@ module.exports = {
   startOfToday,
   MAX_CHART_TURNS,
   MAX_SPEED_TURNS,
+  MAX_DAY_REQUESTS,
+  parseDayKey,
 };

@@ -385,6 +385,74 @@ test("按自然日用量：固定天数且含空白日，按本地日分桶，�
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("某日逐请求元数据：开始时间落在当天才计入、endMs 由耗时推算、缺时间戳计入 unknownTs、非法日期返回 null", { skip: !getDatabaseSync() }, () => {
+  const DatabaseSync = getDatabaseSync();
+  const { startOfDay, parseDayKey, MAX_DAY_REQUESTS } = require("../../shared/summary-data.js");
+  const dayKeyOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`; };
+  // 日期键：两种写法都认，不存在的日期拒绝
+  assert.equal(parseDayKey("20261203").key, "20261203");
+  assert.equal(parseDayKey("2026-12-03").key, "20261203");
+  assert.equal(parseDayKey("2026-02-30"), null);
+  assert.equal(parseDayKey("20261301"), null);
+  assert.equal(parseDayKey("bad"), null);
+  assert.equal(MAX_DAY_REQUESTS, 500);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agp-reqday-"));
+  const dir = path.join(home, ".gemini", "antigravity", "conversations");
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const day0 = startOfDay(now, 2);
+  const day1 = startOfDay(now, 1);
+  const id = "0a1b2c3d-eeee-bbbb-cccc-ddddeeeeffff";
+  const secret = "TOP-SECRET-PROMPT-TEXT";
+  const db = new DatabaseSync(path.join(dir, `${id}.db`));
+  db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);");
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB);");
+  const turns = [
+    { input: 100, ts: day0 + 3600 * 1000 },
+    { input: 200, ts: day0 + 7200 * 1000 },
+    { input: 300, ts: day1 + 3600 * 1000 },
+    { input: 400, ts: null },
+  ];
+  turns.forEach((r, i) => {
+    const b = genBlob({ input: r.input, output: 50, cacheRead: 10, ttftMs: 1000, decodeMs: 2000, modelSlug: "gemini-4-neon", cascadeId: id });
+    db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)").run(i, b, b.length);
+    if (r.ts !== null) db.prepare("INSERT INTO steps VALUES (?, ?, ?)").run(i, stepMeta({ tsMs: r.ts, genIndex: i }), Buffer.from(secret));
+  });
+  db.close();
+
+  const data = new SummaryData({ homeDir: home, now: () => now });
+  const key = dayKeyOf(day0);
+  const r = data.requestsForDay(key);
+  assert.equal(r.date, key);
+  assert.equal(r.truncated, false);
+  assert.equal(r.unknownTs, 1, "没有时间戳的轮次无法归入任何一天");
+  assert.equal(r.rows.length, 2);
+  // 开始时间新的在前
+  assert.deepEqual(r.rows.map((x) => [x.gen, x.input]), [[1, 200], [0, 100]]);
+  const first = r.rows[0];
+  assert.equal(first.sid, id);
+  assert.equal(first.model, "gemini-4-neon");
+  assert.equal(first.startMs, day0 + 7200 * 1000);
+  assert.equal(first.endMs, day0 + 7200 * 1000 + 1000 + 2000);
+  assert.deepEqual([first.ttftMs, first.decodeMs], [1000, 2000]);
+  assert.deepEqual([first.cache, first.output, first.thinking], [10, 50, null]);
+  assert.equal(first.error, false);
+  assert.equal(first.contextTokens, null);
+  assert.equal(first.contextLimit, null);
+  // 另一天只算那一天；也接受 YYYY-MM-DD
+  const key1 = `${key.slice(0, 4)}-${key.slice(4, 6)}-${String(Number(key.slice(6, 8)) + 1).padStart(2, "0")}`;
+  const r1 = data.requestsForDay(key1);
+  assert.equal(r1.date, dayKeyOf(day1));
+  assert.deepEqual(r1.rows.map((x) => x.input), [300]);
+  // 没有记录的日期返回空列表（不是 null），非法日期返回 null
+  assert.deepEqual(data.requestsForDay("20000101").rows, []);
+  assert.equal(data.requestsForDay("2026-02-30"), null);
+  // 正文列不进结果
+  assert.equal(JSON.stringify(r).includes(secret), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test("逐请求折算费用：出错、无价目、三项 Token 全缺失的请求费用为 null，实测 0 不当成缺失，且不修改入参", () => {
   const { annotateRequestCosts } = require("../../shared/summary-data.js");
   const prices = Core.sanitizeConfig({}).prices;
@@ -611,9 +679,19 @@ function rawString(name) {
   const src = fs.readFileSync(path.join(REPO, "src", "ide", "ConversationSummaryHookJs.hpp"), "utf8");
   const start = src.indexOf(`inline const char* ${name}()`);
   assert.ok(start >= 0, `缺少 ${name}`);
-  const open = src.indexOf('R"AGPJS(', start) + 'R"AGPJS('.length;
-  const close = src.indexOf(')AGPJS"', open);
-  return src.slice(open, close);
+  const OPEN = 'R"AGPJS(', CLOSE = ')AGPJS"';
+  // 钩子脚本按 MSVC 单段上限拆成多段相邻原始字符串（编译期拼接），这里同样按顺序拼回来
+  const parts = [];
+  let open = src.indexOf(OPEN, start) + OPEN.length;
+  for (;;) {
+    const close = src.indexOf(CLOSE, open);
+    parts.push(src.slice(open, close));
+    // 相邻段之间只允许空白与 // 注释
+    const next = /^(?:\s|\/\/[^\n]*\n)*R"AGPJS\(/.exec(src.slice(close + CLOSE.length));
+    if (!next) break;
+    open = close + CLOSE.length + next[0].length;
+  }
+  return parts.join("");
 }
 
 /** 用假的 electron 运行钩子，返回事件触发器与执行记录 */
@@ -660,6 +738,8 @@ test("主进程钩子：只注入本机聊天页；有数据桥时下发脚本�
   fs.mkdirSync(ext, { recursive: true });
   fs.writeFileSync(path.join(ext, "summary-core.js"), "window.CORE_LOADED=1;");
   fs.writeFileSync(path.join(ext, "summary-page.js"), "window.PAGE_LOADED=1;");
+  // 账号白名单核心（可选第三个脚本）：必须排在页面之前，页面启动时就地读取 window.AGPAccountCore
+  fs.writeFileSync(path.join(ext, "account-core.js"), "window.ACCOUNT_LOADED=1;");
   const hook = runHook(home);
   try {
     const chat = hook.addFrame("http://127.0.0.1:14826/c/abc?extensionView=true&ideVersion=1", 1, 2);
@@ -672,13 +752,15 @@ test("主进程钩子：只注入本机聊天页；有数据桥时下发脚本�
 
     fs.writeFileSync(path.join(reg, `bridge-${process.pid}.json`), JSON.stringify({
       v: 1, pid: process.pid, port: 51234, token: "ab".repeat(24), updatedAt: Date.now(),
-      scripts: [path.join(ext, "summary-page.js"), path.join(ext, "summary-core.js"), "C:/evil/summary-page.js"],
+      scripts: [path.join(ext, "summary-page.js"), path.join(ext, "account-core.js"), path.join(ext, "summary-core.js"), "C:/evil/summary-page.js"],
     }));
     hook.load(chat);
     hook.load(other);
     assert.equal(hook.executed.length, 2);
     const code = hook.executed[1].code;
     assert.ok(code.indexOf("CORE_LOADED") < code.indexOf("PAGE_LOADED"), "core 必须先于 page");
+    // 账号核心排在 core 之后、page 之前（页面启动时需要 window.AGPAccountCore 已就位）
+    assert.ok(code.indexOf("CORE_LOADED") < code.indexOf("ACCOUNT_LOADED") && code.indexOf("ACCOUNT_LOADED") < code.indexOf("PAGE_LOADED"), "core → account → page");
     assert.match(code, /"port":51234/);
 
     // 登记里的进程已退出：视为没有数据桥
