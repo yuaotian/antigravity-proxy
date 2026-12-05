@@ -80,14 +80,17 @@ function smoke() {
     q('[data-f="rq:close"]').click();
     q('[data-f="rq:row:s1:1"]').click();
     check(q(".g-rq-drawer").textContent.includes("ChatModel") && q(".g-rq-drawer").textContent.includes(t("mon.g.rqChatNoBody")), "聊天行只说明元数据原因");
-    // 单轮轨迹默认关闭；勾选后才向宿主取数，回包后展示用户输入与工具调用
-    check(!q('[data-f="rq:trtoggle"]').checked, "轨迹必须默认关闭");
-    q('[data-f="rq:trtoggle"]').click();
-    check(window.sent.at(-1).type === "getChatTurn" && window.sent.at(-1).gen === 1, "勾选后才请求单轮轨迹");
+    // 单轮轨迹默认开启：打开聊天行即向宿主取数，回包后展示用户输入与工具调用；可随时关闭
+    check(q('[data-f="rq:trtoggle"]').checked, "轨迹默认开启");
+    check(window.sent.at(-1).type === "getChatTurn" && window.sent.at(-1).gen === 1, "打开聊天行即请求单轮轨迹");
     window.receive({ type: "chatTurnUpdate", sessionId: "s1", gen: 1, item: {
       gen: 1, user: { text: "USER-TRACE-TEXT", truncated: false },
       steps: [{ idx: 2, type: 15, name: "view_file", args: '{"p":1}', thought: "THINK-TRACE", status: "", result: null, error: null }], count: 1 } });
     check(q(".g-rq-drawer").textContent.includes("USER-TRACE-TEXT") && q(".g-rq-drawer").textContent.includes("view_file") && q(".g-rq-drawer").textContent.includes("THINK-TRACE"), "轨迹内容应渲染");
+    q('[data-f="rq:trtoggle"]').click();
+    check(!q(".g-rq-drawer").textContent.includes("USER-TRACE-TEXT"), "取消勾选后收起轨迹内容");
+    q('[data-f="rq:trtoggle"]').click();
+    check(window.sent.at(-1).type === "getChatTurn", "再次勾选重新取数");
     // 账号页：归档账号只读展示
     q('.g-rail [data-v="ac"]').click();
     window.receive({ type: "accountArchiveUpdate", archive: [{ id: "0123456789abcdef", name: "甲", email: "a***@e.com", plan: { id: "g1-pro" }, lastSeenAt: Date.now(), groups: [{ id: "gemini", five: { frac: 0.4, resetMs: null }, week: { frac: 0.8, resetMs: null } }] }] });

@@ -729,13 +729,15 @@
       uiRqAll.itemKey = "";
       uiRqAll.tab = "sum";
       uiRqAll.copied = "";
-      // 单轮轨迹默认关闭；换一条请求即收起，避免把上一轮的正文留在界面上
-      uiTr.on = false;
-      uiTr.loading = false;
+      // 单轮轨迹默认开启；换一条请求立即向宿主取数，取消勾选即停止
+      const isChat = kind === "chat";
+      uiTr.on = isChat;
+      uiTr.loading = isChat;
       uiTr.item = null;
-      uiTr.key = kind === "chat" ? `${row.sid}:${row.gen}` : "";
+      uiTr.key = isChat ? `${row.sid}:${row.gen}` : "";
       rerender();
-      if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
+      if (isChat) post({ type: "getChatTurn", sessionId: row.sid, gen: row.gen });
+      else if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
     }
 
     function closeRqItem() {

@@ -554,7 +554,7 @@
     "mon.g.rqLogNote": ["记录已脱敏并限长，保存 7 天。", "The record is redacted, length-capped and kept for 7 days.", "Запись обезличена, ограничена по длине и хранится 7 дней."],
     "mon.g.rqCopyAi": ["复制给 AI", "Copy for AI", "Копировать для ИИ"],
     "mon.g.trRead": ["读取本机聊天内容", "Read local chat content", "Читать локальные данные чата"],
-    "mon.g.trReadHint": ["只读本机会话库中的轨迹：用户输入、思考摘要、工具调用与错误；助手最终回复不写入该库。", "Reads this computer's conversation store: your input, thinking summaries, tool calls and errors. The assistant's final reply is not stored there.", "Читает локальное хранилище диалога: ваш ввод, краткие рассуждения, вызовы инструментов и ошибки. Итоговый ответ ассистента там не сохраняется."],
+    "mon.g.trReadHint": ["只读本机会话库中的轨迹：用户输入、思考摘要、工具调用与错误；助手最终回复不写入该库。默认开启，可随时关闭。", "Reads this computer's conversation store: your input, thinking summaries, tool calls and errors. The assistant's final reply is not stored there. On by default; turn it off any time.", "Читает локальное хранилище диалога: ваш ввод, краткие рассуждения, вызовы инструментов и ошибки. Итоговый ответ ассистента там не сохраняется. Включено по умолчанию, можно отключить."],
     "mon.g.trUser": ["用户输入", "Your input", "Ваш ввод"],
     "mon.g.trThought": ["思考摘要", "Thinking summary", "Краткие рассуждения"],
     "mon.g.trArgs": ["参数", "Arguments", "Аргументы"],
