@@ -413,6 +413,40 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-opt-st{display:flex;flex-direction:column;min-width:0}
 .agp-opt-st b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:600;line-height:1.3;color:var(--agp-fg);font-variant-numeric:tabular-nums}
 .agp-opt-st span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;color:var(--agp-fg3)}
+/* 「吐字速度」卡片按钮与左侧速度明细侧栏 */
+.agp-tile-btn{appearance:none;display:block;width:100%;border:0;font:inherit;color:inherit;text-align:start;cursor:pointer;transition:background .15s ease,box-shadow .15s ease}
+.agp-tile-btn:hover{background:var(--agp-hover)}
+.agp-tile-btn:focus-visible{outline:2px solid var(--agp-accent);outline-offset:1px}
+.agp-tile-btn[aria-expanded="true"]{box-shadow:inset 0 0 0 1px var(--agp-accent)}
+.agp-spd-chev{transform:rotate(90deg);color:var(--agp-fg3)}
+.agp-tile-btn[aria-expanded="true"] .agp-spd-chev{transform:rotate(-90deg);color:var(--agp-accent)}
+.agp-speed{z-index:2147483001}
+@media (prefers-reduced-motion:no-preference){.agp-speed{animation:agp-spd-in .16s ease-out}}
+@keyframes agp-spd-in{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
+.agp-spd-over{z-index:2147483002}
+.agp-spd-h{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-height:44px;padding:6px 8px 6px 12px;border-bottom:1px solid var(--agp-line);font-size:13px;font-weight:600}
+.agp-spd-b{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;overscroll-behavior:contain}
+.agp-spd-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.agp-spd-sum>div{min-width:0;padding:6px 8px;border-radius:8px;background:var(--agp-tile)}
+.agp-spd-sum b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:600;color:var(--agp-fg);font-variant-numeric:tabular-nums}
+.agp-spd-sum span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;color:var(--agp-fg3)}
+.agp-spd-chart{display:flex;align-items:flex-end;gap:1px;height:56px;padding:4px;border-radius:8px;background:var(--agp-tile)}
+.agp-spd-chart i{flex:1 1 0;min-width:2px;border-radius:2px 2px 0 0;background:var(--agp-accent);opacity:.85}
+.agp-spd-chart i:hover{opacity:1}
+.agp-spd-chart i.agp-err{background:var(--agp-s-out)}
+.agp-spd-list{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
+.agp-spd-row{padding:6px 8px;border-radius:8px}
+.agp-spd-row:nth-child(odd){background:var(--agp-tile)}
+.agp-spd-r1{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:11px;color:var(--agp-fg3)}
+.agp-spd-r1 b{color:var(--agp-fg);font-variant-numeric:tabular-nums}
+.agp-spd-r1 .agp-nm{min-width:0;margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-spd-errtag{color:var(--agp-s-out)}
+.agp-spd-r2{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;gap:4px;margin-top:2px;font-size:11px;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
+.agp-spd-r2>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-spd-r2 b{font-size:13px;color:var(--agp-fg)}
+.agp-spd-meter{height:3px;margin-top:4px;overflow:hidden;border-radius:2px;background:var(--agp-track)}
+.agp-spd-meter i{display:block;height:100%;border-radius:2px;background:var(--agp-accent)}
+.agp-spd-row.agp-err .agp-spd-meter i{background:var(--agp-s-out)}
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
@@ -1758,9 +1792,15 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const kidSum = kidTotals.reduce((a, b) => a + b, 0);
     const kidTile = kidTotals.length ? tile({ ic: "stacks", label: L("subTokens"), value: tok(kidSum), sub: L("subTokensSub", { n: kidTotals.length, p: nd || !t.total ? "—" : `${((kidSum / t.total) * 100).toFixed(1)}%` }) }) : null;
 
+    // 「吐字速度」卡片可点击：在弹层左侧滑出本会话逐轮的速度与耗时明细（左侧放不下时覆盖在弹层上）
+    const speedOpen = Boolean(state.open && state.open.speedOpen);
+    const speedTile = h("button", { type: "button", class: "agp-tile agp-tile-btn", "data-act": "speed", "data-fkey": "speed", "aria-expanded": String(speedOpen), "aria-label": `${L("speed")} · ${L("speedOpen")}`, title: L("speedOpen") },
+      h("div", { class: "agp-tile-k" }, icon("bolt", 14, "agp-k-acc"), h("span", { text: L("speed") }), h("span", { class: "agp-grow" }), icon("chevDown", 12, "agp-spd-chev")),
+      h("div", { class: "agp-tile-v" }, Core.formatSpeed(last && last.tps), last && isNum(last.tps) ? h("small", { text: "tok/s" }) : null),
+      h("div", { class: "agp-tile-s", text: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }));
     const hero = h("div", { class: "agp-tiles" },
       tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) + (s.optBuiltin ? ` · ${L("optInTotal", { v: tok(s.optBuiltin.total) })}` : "") }),
-      tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }), kidTile);
+      speedTile, kidTile);
 
     const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(t, L("composition")),
       t && isNum(t.thinking) && t.thinking > 0 ? h("p", { class: "agp-note", text: L("thinkingOf", { v: tok(t.thinking) }) }) : null);
@@ -1811,6 +1851,141 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 桌面端：子智能体记录（最近在前，可展开看各自的步骤与用量）放在概览卡片之后
     // 语义优化（本会话有记录时才显示）放在最底部、默认折叠：用户第一眼先看会话本身的消耗
     return { body: h("div", { class: "agp-pop-b" }, hero, subRecordsView(pane), tkStats, activity, comp, turns, ctx, live, optUsageView(state.open, "session")), foot };
+  }
+
+  // ============================================================
+  // 吐字速度明细侧栏：点会话概览的「吐字速度」卡片后，在弹层左侧滑出本会话逐轮的速度与耗时；
+  // 左侧放不下（IDE 窄栏）时覆盖在弹层上，标题栏换成「返回概览」。挂在 body 上：弹层有 container-type，固定定位的子元素会被它截住
+  // ============================================================
+
+  const SPEED_W = 300;
+  /** @type {HTMLElement | null} */
+  let speedEl = null;
+  /** @type {{ id: string, data: any, missing: boolean } | null} */
+  let speedData = null;
+  let speedSeq = 0;
+
+  /** 取本会话逐轮速度（/v1/turns）；切会话、关弹层后丢弃晚到结果 @param {string} id */
+  async function loadSpeedTurns(id) {
+    if (!id) return;
+    // 有多个数据桥时无法确定归属，与 Token 统计一样不取（显示提示）
+    if (state.bridges.length !== 1) { speedData = { id, data: null, missing: state.bridges.length === 0 }; renderSpeed(); return; }
+    const seq = ++speedSeq;
+    const json = await bridgeFetch("/v1/turns?id=" + encodeURIComponent(id), undefined, true);
+    if (seq !== speedSeq || state.destroyed || !state.open || state.open.pane.id !== id) return;
+    // 取不到（旧版数据桥 404 / 网络失败）记 missing，界面提示「无数据」而不是 0
+    speedData = { id, data: json && json.turns ? json.turns : null, missing: !json };
+    renderSpeed();
+  }
+
+  /** 收起侧栏，焦点回到「吐字速度」卡片 */
+  function closeSpeed() {
+    if (!state.open) return;
+    state.open.speedOpen = false;
+    renderAll();
+    const tileEl = popEl && popEl.querySelector('[data-fkey="speed"]');
+    if (tileEl) /** @type {HTMLElement} */ (tileEl).focus({ preventScroll: true });
+  }
+
+  /** 中位数（空数组为 null） @param {number[]} list */
+  function median(list) {
+    if (!list.length) return null;
+    const a = list.slice().sort((x, y) => x - y);
+    const m = Math.floor(a.length / 2);
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  }
+
+  /** 侧栏内容：摘要统计、逐轮速度柱图、逐轮列表（最新在前）与口径说明 @param {any} d /v1/turns 的结果 @param {boolean} over 是否覆盖在弹层上 */
+  function speedBody(d, over) {
+    const head = h("div", { class: "agp-spd-h" },
+      icon("bolt", 14, "agp-k-acc"), h("span", { text: L("speedTitle") }), h("span", { class: "agp-grow" }),
+      d && d.total ? h("span", { class: "agp-aux", text: L("turnsCount", { n: d.total }) }) : null,
+      over
+        ? h("button", { type: "button", class: "agp-btn", "data-sact": "close" }, L("speedBack"))
+        : h("button", { type: "button", class: "agp-ib", "data-sact": "close", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
+    const rows = d && Array.isArray(d.rows) ? d.rows : null;
+    const measured = rows ? rows.filter((r) => isNum(r.tps)) : [];
+    if (!rows || !measured.length) {
+      const text = state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : !speedData ? L("loading") : rows ? L("speedEmpty") : L("noData");
+      return [head, h("div", { class: "agp-spd-b" }, h("p", { class: "agp-note", text }))];
+    }
+    // 摘要：均值按输出 Token ÷ 生成总时长加权（与会话均值同口径），其余为逐轮速度的中位数 / 最快 / 最慢
+    let out = 0, dec = 0, ttft = 0, ttftN = 0, gen = 0;
+    for (const r of rows) {
+      if (isNum(r.output) && isNum(r.decodeMs) && r.decodeMs > 0) { out += r.output; dec += r.decodeMs; }
+      if (isNum(r.ttftMs)) { ttft += r.ttftMs; ttftN += 1; }
+      gen += (isNum(r.ttftMs) ? r.ttftMs : 0) + (isNum(r.decodeMs) ? r.decodeMs : 0);
+    }
+    const tpsList = measured.map((r) => r.tps);
+    const max = Math.max(...tpsList);
+    const stat = (label, value) => h("div", null, h("b", { text: value }), h("span", { text: label }));
+    const sum = h("div", { class: "agp-spd-sum" },
+      stat(L("speedAvg"), `${Core.formatSpeed(dec > 0 ? Math.round((out / dec) * 10000) / 10 : null)} tok/s`),
+      stat(L("speedMedian"), Core.formatSpeed(median(tpsList))),
+      stat(L("speedMax"), Core.formatSpeed(max)),
+      stat(L("speedMin"), Core.formatSpeed(Math.min(...tpsList))),
+      stat(L("speedTtftAvg"), `${Core.formatSeconds(ttftN ? ttft / ttftN : null)} s`),
+      stat(L("speedGenTotal"), fmtDur(gen)));
+    // 柱图：最近 60 轮（每柱至少约 3px），出错的轮次用输出色标出；悬停看数值
+    const chartRows = rows.slice(-60);
+    const chart = h("div", { class: "agp-spd-chart", role: "img", "aria-label": L("speedTitle") },
+      chartRows.map((r) => h("i", { class: r.error ? "agp-err" : null, style: { height: `${isNum(r.tps) && max > 0 ? Math.max(3, (r.tps / max) * 100).toFixed(1) : 3}%` }, title: `${L("turnN", { n: r.n })} · ${Core.formatSpeed(r.tps)} tok/s` })));
+    const dur = (r) => (isNum(r.ttftMs) || isNum(r.decodeMs) ? `${Core.formatSeconds((r.ttftMs || 0) + (r.decodeMs || 0))}s` : "—");
+    const list = h("ol", { class: "agp-spd-list", "aria-label": L("speedTitle") }, rows.slice().reverse().map((r) => h("li", { class: `agp-spd-row${r.error ? " agp-err" : ""}` },
+      h("div", { class: "agp-spd-r1" }, h("b", { text: `#${r.n}` }), h("span", { text: isNum(r.tsMs) ? Core.formatClock(r.tsMs) : "—" }), r.error ? h("span", { class: "agp-spd-errtag", text: L("eventFailed") }) : null, h("span", { class: "agp-nm", text: r.model || "—", title: r.model || "" })),
+      h("div", { class: "agp-spd-r2" },
+        h("span", null, h("b", { text: Core.formatSpeed(r.tps) }), " tok/s"),
+        h("span", { title: L("ttft"), text: `${L("ttft")} ${isNum(r.ttftMs) ? Core.formatSeconds(r.ttftMs) + "s" : "—"}` }),
+        h("span", { title: L("speedDur"), text: `${L("speedDur")} ${dur(r)}` }),
+        h("span", { title: L("speedOut"), text: `${L("speedOut")} ${isNum(r.output) ? tok(r.output) : "—"}` })),
+      h("div", { class: "agp-spd-meter", "aria-hidden": "true" }, h("i", { style: { width: `${isNum(r.tps) && max > 0 ? ((r.tps / max) * 100).toFixed(1) : 0}%` } })))));
+    return [head, h("div", { class: "agp-spd-b" }, sum, chart, list,
+      d.truncated ? h("p", { class: "agp-note", text: L("recentTurns", { n: rows.length }) }) : null,
+      h("p", { class: "agp-note", text: L("speedNote") }))];
+  }
+
+  /** 侧栏是否左侧放得下（放不下时覆盖在弹层上） */
+  const speedFitsLeft = () => Boolean(popEl) && popEl.getBoundingClientRect().left >= SPEED_W + 16;
+
+  /** 建立 / 更新 / 移除侧栏：只在本会话概览展开时存在；内容没变化时不重建，保持滚动位置 */
+  function renderSpeed() {
+    const o = state.open;
+    const want = Boolean(o && o.speedOpen && !o.editing && o.kind === "title" && popEl && o.pane.id && !paneIsNew(o.pane));
+    if (!want) { if (speedEl) { speedEl.remove(); speedEl = null; } return; }
+    const d = speedData && speedData.id === o.pane.id ? speedData.data : null;
+    const over = !speedFitsLeft();
+    const key = JSON.stringify([state.lang, isLight(), over, state.bridgeDown, state.bridges.length, speedData && speedData.id === o.pane.id ? (d ? [d.sampledAt, d.total, d.rows.length] : speedData.missing) : "loading"]);
+    if (!speedEl) {
+      speedEl = h("div", { role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("speedTitle") });
+      speedEl.addEventListener("click", (e) => {
+        const b = e.target instanceof Element ? e.target.closest("[data-sact]") : null;
+        if (b && b.getAttribute("data-sact") === "close") closeSpeed();
+      });
+      // 侧栏里的按键不交给宿主的全局快捷键；Esc 由文档级监听统一处理
+      speedEl.addEventListener("keydown", (e) => { if (e.key !== "Escape") e.stopPropagation(); });
+      document.body.appendChild(speedEl);
+    }
+    speedEl.className = `agp-scope agp-pop agp-speed${over ? " agp-spd-over" : ""}${isLight() ? " agp-light" : ""}`;
+    if (speedEl.getAttribute("data-key") !== key) {
+      const prev = speedEl.querySelector(".agp-spd-b");
+      const top = prev ? prev.scrollTop : 0;
+      speedEl.replaceChildren(...speedBody(d, over));
+      const next = speedEl.querySelector(".agp-spd-b");
+      if (next) next.scrollTop = top;
+      speedEl.setAttribute("data-key", key);
+    }
+    positionSpeed();
+  }
+
+  /** 紧贴弹层左侧、与弹层等高；放不下时与弹层完全重合（覆盖） */
+  function positionSpeed() {
+    if (!speedEl || !popEl) return;
+    const r = popEl.getBoundingClientRect();
+    const side = r.left >= SPEED_W + 16;
+    speedEl.style.width = `${side ? SPEED_W : r.width}px`;
+    speedEl.style.left = `${side ? r.left - SPEED_W - 8 : r.left}px`;
+    speedEl.style.top = `${r.top}px`;
+    speedEl.style.height = `${r.height}px`;
   }
 
   // ============================================================
@@ -1983,6 +2158,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 右侧固定模式下手动关闭后不再自动打开，直到用户再次点击摘要
     if (o && isDockKind(o.kind) && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
+    // 吐字速度明细侧栏随弹层一起收起
+    if (speedEl) { speedEl.remove(); speedEl = null; }
     if (o) {
       renderPane(o.pane);
       const chip = chipOf(o);
@@ -2001,7 +2178,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       d ? [d.sampledAt, d.reqs, d.totals && d.totals.total] : null, t ? [t.reqs, t.totals && t.totals.total, t.cost] : null, state.periods ? state.periods.sampledAt : null, mergedOf(o), o.editKind || "", floatOn("title"), floatOn("usage"),
       /* 子智能体记录：行状态、各自用量、展开项的步骤 */ state.client ? railKidRows(o.pane.id).map((x) => { const c = state.sessions.get(x.id); return [x.id, subState(x), x.stepCount, c && c.data && c.data.totals ? c.data.totals.total : null]; }) : null,
       o.subOpen || "", o.subOpen && state.rail.progress.get(o.subOpen) ? (() => { const sp = state.rail.progress.get(o.subOpen); return sp.data && Array.isArray(sp.data.rows) ? sp.data.rows.map((x) => [x.index, x.type, x.completedMs]) : String(sp.data); })() : null,
-      /* 语义优化区块 */ optFingerprint(o)]);
+      /* 语义优化区块 */ optFingerprint(o), /* 吐字速度明细侧栏是否展开（卡片的 aria-expanded） */ Boolean(o.speedOpen)]);
   }
 
   function renderPop() {
@@ -2029,6 +2206,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       o.key = key;
     }
     positionPop();
+    // 吐字速度明细侧栏（只在本会话概览里、展开时显示）
+    renderSpeed();
   }
 
   const CSS_ESCAPE = (s) => (window.CSS && window.CSS.escape ? window.CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
@@ -2089,6 +2268,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       popEl.style.bottom = `${Math.max(8, innerHeight - top + 6)}px`;
       popEl.style.maxHeight = `${Math.max(160, Math.min(POP_MAX_H, top - 14))}px`;
     }
+    // 侧栏紧贴弹层左侧、与弹层等高，随弹层一起重新定位
+    positionSpeed();
   }
 
   function moveField(list, id, delta) {
@@ -2146,6 +2327,11 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         cycleLang();
         break;
       }
+      case "speed":
+        // 吐字速度明细侧栏：展开时立即取一次逐轮数据，之后随 10 秒轮询刷新
+        o.speedOpen = !o.speedOpen;
+        if (o.speedOpen) void loadSpeedTurns(o.pane.id);
+        break;
       case "optFold":
         // 语义优化区块折叠 / 展开（按输入框只存内存）：本会话视图默认折叠，新对话的今日视图默认展开
         if (id === "today") o.pane.optOpen_today = o.pane.optOpen_today === false;
@@ -2221,7 +2407,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (!state.open || !popEl || openIsDock()) return;
     const t = e.target;
     const chip = chipOf(state.open);
-    if (t instanceof Node && (popEl.contains(t) || (chip && chip.contains(t)))) return;
+    // 吐字速度明细侧栏是弹层的一部分：在侧栏里点击不算点击外部
+    if (t instanceof Node && (popEl.contains(t) || (speedEl && speedEl.contains(t)) || (chip && chip.contains(t)))) return;
     closePop(false);
   }
 
@@ -2230,7 +2417,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (e.key !== "Escape" || !state.open) return;
     const chip = chipOf(state.open);
     const a = document.activeElement;
-    const inside = a && ((popEl && popEl.contains(a)) || (chip && chip.contains(a)));
+    const inSpeed = Boolean(a && speedEl && speedEl.contains(a));
+    const inside = a && ((popEl && popEl.contains(a)) || inSpeed || (chip && chip.contains(a)));
+    // 吐字速度明细侧栏展开时，Esc 先收起侧栏（焦点回到「吐字速度」卡片），弹层保持打开
+    if (state.open.speedOpen && inside) { e.preventDefault(); e.stopPropagation(); closeSpeed(); return; }
     // 右侧固定面板只在焦点位于面板内时响应 Esc（在输入框里按 Esc 停止生成不应收起面板）
     if (openIsDock() && !inside) return;
     // 焦点在面板里时独占 Esc（避免宿主把 Esc 当成“停止生成”）；焦点在别处时只顺带收起面板
@@ -3498,6 +3688,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const sec = ticks * (SCAN_MS / 1000);
     if (sec % 15 === 0) publishDirectCalls();
     if (sec % 10 === 0) void loadActivity();
+    // 吐字速度明细侧栏展开期间：每 10 秒刷新逐轮数据（只在展开时读，平时不增加轮询负担）
+    if (sec % 10 === 0 && state.open && state.open.speedOpen && state.open.pane.id) void loadSpeedTurns(state.open.pane.id);
     if (sec % (SESSION_POLL_MS / 1000) === 0) {
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);

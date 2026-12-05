@@ -21,6 +21,8 @@ const os = require("os");
 const { decodeGenMetadataBlob, getDatabaseSync, defaultProductRoots } = require("./session-reader");
 
 const MAX_CHART_TURNS = 24;
+// 吐字速度明细侧栏最多返回的轮次（长会话只看最近这些轮，界面注明已截断）
+const MAX_SPEED_TURNS = 500;
 const MAX_SCAN_FILES = 200;
 const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 // steps.status 状态码：2 表示执行中（沿用 5adb0c6 的判定，未见宿主文档，随宿主升级需复核）
@@ -454,6 +456,31 @@ class SummaryData {
     const db = this.findDb(sessionId, hostSource);
     if (!db) return buildSessionSummary(sessionId, null, prices);
     return buildSessionSummary(sessionId, this.readTurns(db, sessionId), prices);
+  }
+
+  /**
+   * 本会话逐轮的吐字速度与耗时（会话概览「吐字速度明细」侧栏用，只在侧栏打开时请求）。
+   * 与 session() 同一份逐轮记录（复用 readTurns 的 mtime 缓存，不重复解码），只给数值：轮次、时间、模型、输出 Token、速度、首字、生成时长、是否出错。
+   * 最多返回最近 MAX_SPEED_TURNS 轮；读不到库返回 null（未知，不当作 0）。
+   * @param {string} sessionId
+   * @param {string} [hostSource]
+   */
+  speedTurns(sessionId, hostSource) {
+    const db = this.findDb(sessionId, hostSource);
+    const data = db ? this.readTurns(db, sessionId) : null;
+    if (!data) return null;
+    const all = data.turns;
+    const rows = all.slice(-MAX_SPEED_TURNS).map((t, i, arr) => ({
+      n: all.length - arr.length + i + 1,
+      tsMs: t.tsMs,
+      model: t.model || "",
+      output: t.output,
+      tps: speed(t.output, t.decodeMs),
+      ttftMs: t.ttftMs,
+      decodeMs: t.decodeMs,
+      error: t.error === true,
+    }));
+    return { id: sessionId, sampledAt: data.mtimeMs, total: all.length, truncated: all.length > rows.length, rows };
   }
 
   /**
@@ -1080,4 +1107,5 @@ module.exports = {
   priceFor,
   startOfToday,
   MAX_CHART_TURNS,
+  MAX_SPEED_TURNS,
 };

@@ -52,7 +52,7 @@ class SummaryBridge {
    *   host?: 'ide'|'desktop',
    *   desktopOwnerPid?: number,
    *   getActivity?: (id: string) => any,
-   *   data: { session: (id: string, prices: any, host?: string) => any, today: (prices: any) => any, periods: (prices: any) => any },
+   *   data: { session: (id: string, prices: any, host?: string) => any, today: (prices: any) => any, periods: (prices: any) => any, speedTurns?: (id: string, host?: string) => any },
    *   getConfig: () => any,
    *   updateConfig: (patch: { enabled?: boolean, style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[], prices?: Record<string, any> }) => Promise<void>,
    *   getUsage?: () => any,
@@ -285,6 +285,13 @@ class SummaryBridge {
       // IDE 根下的会话库可能早已停更（同 ID 副本在桌面根持续写入），按 ide 根精确读取会读不到本会话，概览被误判为新对话；故 IDE 取各根最新副本，桌面仍精确到 desktop。
       const scope = this.host === "desktop" ? "desktop" : undefined;
       return this.send(res, req, 200, { session: this.deps.data.session(id, cfg.prices, scope), config: cfg });
+    }
+    // 吐字速度明细（只读；桌面桥与 IDE 桥都提供）：逐轮的速度、首字与生成时长，只在会话概览的速度侧栏打开时请求；范围与 /v1/session 同口径
+    if (req.method === "GET" && url.pathname === "/v1/turns") {
+      if (typeof this.deps.data?.speedTurns !== "function") return this.send(res, req, 404, { error: "turns" });
+      const id = String(url.searchParams.get("id") || "");
+      if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
+      return this.send(res, req, 200, { turns: this.deps.data.speedTurns(id, this.host === "desktop" ? "desktop" : undefined) });
     }
     // 运行进度（只读，仅桌面桥）：步骤序号 / 状态 / 起止时间，不含计划与正文；IDE 桥没有该接口
     if (req.method === "GET" && url.pathname === "/v1/progress") {

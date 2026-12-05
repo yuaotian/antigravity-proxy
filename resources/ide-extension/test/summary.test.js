@@ -263,7 +263,13 @@ test("会话摘要与今日用量：只读数值列，正文列内容绝不出�
   assert.equal(t.totals.input, 300);
   // 今日吐字速度 / 首字均值（新对话概览用）：只算今天那一轮，600 / 6s = 100 tok/s
   assert.deepEqual(t.avg, { tps: 100, ttftMs: 1000 });
-  assert.equal(JSON.stringify([s, t]).includes(secret), false);
+  // 吐字速度明细（侧栏）：逐轮速度、首字与生成时长，只有数值
+  const sp = data.speedTurns(id);
+  assert.equal(sp.total, 2);
+  assert.equal(sp.truncated, false);
+  assert.deepEqual(sp.rows.map((r) => [r.n, r.tps, r.ttftMs, r.decodeMs, r.output, r.error]), [[1, 50, 2000, 4000, 200, false], [2, 100, 1000, 6000, 600, false]]);
+  assert.equal(data.speedTurns("ffffffff-0000-0000-0000-000000000000"), null);
+  assert.equal(JSON.stringify([s, t, sp]).includes(secret), false);
   // 不存在的会话：found=false，数值为空
   const none = data.session("ffffffff-0000-0000-0000-000000000000", prices);
   assert.equal(none.found, false);

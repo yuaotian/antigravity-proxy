@@ -50,3 +50,27 @@ test("Token 统计路由：桌面桥固定读 desktop 根并按 clientMcpDetail 
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
   }
 });
+
+test("吐字速度明细路由 /v1/turns：两端都提供，桌面桥固定读 desktop 根、IDE 桥不传范围；旧数据层没有方法时 404；非法 ID 400", async () => {
+  const seen = [];
+  const dirs = [];
+  const make = (host, withTurns) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agp-bridge-turns-"));
+    dirs.push(dir);
+    const data = { session: () => ({}), today: () => ({}), periods: () => ({}) };
+    if (withTurns) data.speedTurns = (id, scope) => { seen.push([host, id, scope]); return { id, total: 1, truncated: false, rows: [{ n: 1, tps: 50 }] }; };
+    return new SummaryBridge({ host, data, getConfig: () => Core.sanitizeConfig({}), updateConfig: async () => {}, onAction: () => ({ handled: true }), scripts: [], log: () => {}, registryDir: dir });
+  };
+  const bridges = [make("desktop", true), make("ide", true), make("ide", false)];
+  for (const b of bridges) await b.start();
+  try {
+    assert.equal(await status(bridges[0], "/v1/turns?id=0a1b2c3d-1111"), 200);
+    assert.equal(await status(bridges[1], "/v1/turns?id=0a1b2c3d-1111"), 200);
+    assert.deepEqual(seen, [["desktop", "0a1b2c3d-1111", "desktop"], ["ide", "0a1b2c3d-1111", undefined]]);
+    assert.equal(await status(bridges[2], "/v1/turns?id=0a1b2c3d-1111"), 404);
+    assert.equal(await status(bridges[1], "/v1/turns?id=../../etc"), 400);
+  } finally {
+    for (const b of bridges) b.dispose();
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
