@@ -244,12 +244,45 @@
   }
 
   // ---------------- 事件 ----------------
+  // 监听函数统一提成具名引用：换卡片（attach）时要能从旧输入框解绑，
+  // 重复注入前的 teardown 也要能整体解绑，避免监听成倍累积。
+
+  function onVisibility() {
+    if (document.hidden) stopLoop();
+    else { lastTime = 0; requestDraw(); }
+  }
+
+  /** 当前输入长度：textarea 读 value；contenteditable（宿主真实输入框）没有 value，读文本内容 */
+  function inputLength() {
+    if (!input) return 0;
+    if (typeof input.value === "string") return input.value.length;
+    return (input.textContent || "").length;
+  }
+
+  // 输入反馈：把当前文本长度交给皮肤（皮肤自己判断是不是 0 -> n）
+  function onInputEvent() {
+    markTyping();
+    if (!instance) return;
+    instance.onInput(inputLength());
+    if (state.reduceMotion) requestDraw();
+  }
+
+  // 指针位置：相对 canvas 的坐标，供「萤火躲开 / 雪面被划过」这类交互使用
+  function onPointerMove(e) {
+    if (!instance || !size || !canvas) return;
+    var r = canvas.getBoundingClientRect();
+    var x = e.clientX - r.left;
+    var y = e.clientY - r.top;
+    if (x < 0 || y < 0 || x > size.w || y > size.h) instance.onLeave();
+    else instance.onHover(x, y);
+  }
+
+  function onBlur() {
+    if (instance) instance.onLeave();
+  }
 
   function bind() {
-    document.addEventListener("visibilitychange", function () {
-      if (document.hidden) stopLoop();
-      else { lastTime = 0; requestDraw(); }
-    });
+    document.addEventListener("visibilitychange", onVisibility);
 
     // 卡片尺寸变化（展开/收起、换行）时重算画布
     if (window.ResizeObserver) {
@@ -262,37 +295,103 @@
     // 离屏暂停
     if (window.IntersectionObserver) {
       intersectObs = new IntersectionObserver(function (entries) {
-        var e = entries[entries.length - 1];
-        onScreen = e ? e.isIntersecting : true;
+        // 换卡片后旧卡片可能还会补发一条「离屏」通知，只认当前卡片的最新一条
+        var e = null;
+        for (var i = entries.length - 1; i >= 0; i--) {
+          if (entries[i].target === card) { e = entries[i]; break; }
+        }
+        if (!e) return;
+        onScreen = e.isIntersecting;
         if (onScreen) { lastTime = 0; requestDraw(); }
         else stopLoop();
       }, { rootMargin: "120px" });
       intersectObs.observe(card);
     }
 
-    // 输入反馈：把当前文本长度交给皮肤（皮肤自己判断是不是 0 -> n）
-    if (input) {
-      input.addEventListener("input", function () {
-        markTyping();
-        if (!instance) return;
-        instance.onInput(input.value.length);
-        if (state.reduceMotion) requestDraw();
-      });
+    if (input) input.addEventListener("input", onInputEvent);
+
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("blur", onBlur);
+  }
+
+  /** bind 的逆操作：断开观察器、移除全部监听（重复注入前清理用） */
+  function unbind() {
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("resize", measure);
+    window.removeEventListener("pointermove", onPointerMove, { passive: true });
+    window.removeEventListener("blur", onBlur);
+    if (input) input.removeEventListener("input", onInputEvent);
+    if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
+    if (intersectObs) { intersectObs.disconnect(); intersectObs = null; }
+  }
+
+  /** 去掉写在卡片上的状态属性，卡片换掉或整体卸载时调用 */
+  function clearCardAttrs(el) {
+    if (!el) return;
+    ["data-skin", "data-skin-enabled", "data-reduce-motion", "data-typing"].forEach(function (k) {
+      el.removeAttribute(k);
+    });
+  }
+
+  /**
+   * 换卡片：宿主（React）开始对话 / 切换会话时会整块替换输入卡片节点，旧节点连同画布层一起被移除。
+   * 这里把同一个画布层搬到新卡片，观察器与输入监听跟着换目标；
+   * 皮肤实例与 rAF 循环保持不变，不新建，也不会重复 bind。
+   */
+  function attach(nextCard, nextInput) {
+    if (!layer || !nextCard) return false;
+    nextInput = nextInput || null;
+    // 只有卡片或画布层真的换了位置才重算尺寸；仅输入框被重绘时不打扰皮肤状态（如积雪）
+    var moved = nextCard !== card || layer.parentNode !== nextCard;
+
+    if (nextCard !== card) {
+      if (resizeObs) {
+        if (card) resizeObs.unobserve(card);
+        resizeObs.observe(nextCard);
+      }
+      if (intersectObs) {
+        if (card) intersectObs.unobserve(card);
+        intersectObs.observe(nextCard);
+      }
+      clearCardAttrs(card);
+      if (typingTimer) { window.clearTimeout(typingTimer); typingTimer = 0; }
+      card = nextCard;
+      // 旧卡片移除时可能已被判为离屏而停了循环：新卡片先按在屏处理，IntersectionObserver 首次回调会再校正
+      onScreen = true;
+      lastTime = 0;
     }
 
-    // 指针位置：相对 canvas 的坐标，供「萤火躲开 / 雪面被划过」这类交互使用
-    window.addEventListener("pointermove", function (e) {
-      if (!instance || !size) return;
-      var r = canvas.getBoundingClientRect();
-      var x = e.clientX - r.left;
-      var y = e.clientY - r.top;
-      if (x < 0 || y < 0 || x > size.w || y > size.h) instance.onLeave();
-      else instance.onHover(x, y);
-    }, { passive: true });
+    // appendChild 会自动把画布层从旧父节点移走；已在新卡片里就不动，避免无谓的 DOM 变动
+    if (layer.parentNode !== nextCard) nextCard.appendChild(layer);
 
-    window.addEventListener("blur", function () {
-      if (instance) instance.onLeave();
-    });
+    if (nextInput !== input) {
+      if (input) input.removeEventListener("input", onInputEvent);
+      input = nextInput;
+      if (input) input.addEventListener("input", onInputEvent);
+    }
+
+    syncCardAttrs();
+    if (moved) measure();
+    return true;
+  }
+
+  /** 画布层、输入框是否已经挂在指定卡片上（自愈检查用，纯读取不改 DOM） */
+  function isAttachedTo(c, inp) {
+    return !!layer && card === c && layer.parentNode === c && input === (inp || null);
+  }
+
+  /** 整体卸载：停循环、销毁实例、解绑监听、移除画布层（重复注入前由外层 destroy 调用） */
+  function teardown() {
+    stopLoop();
+    if (instance) {
+      try { instance.destroy(); } catch (e) { /* 旧实例清理失败不影响卸载 */ }
+    }
+    instance = null;
+    unbind();
+    if (typingTimer) { window.clearTimeout(typingTimer); typingTimer = 0; }
+    if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
+    clearCardAttrs(card);
+    card = input = layer = canvas = g = size = null;
   }
 
   // ---------------- 对外控制 ----------------
@@ -365,12 +464,17 @@
 
   function boot(opts) {
     opts = opts || {};
-    card = document.getElementById(opts.cardId || "composer-card");
-    input = document.getElementById(opts.inputId || "composer-input");
-    if (!card) {
+    // 支持直接传元素（生产挂载用，避免页面里有同 id 节点时取错），否则按 id 查找（预览页用）
+    var c = opts.card || document.getElementById(opts.cardId || "composer-card");
+    var inp = opts.input || (opts.card ? null : document.getElementById(opts.inputId || "composer-input"));
+    if (!c) {
       console.warn("[agp-skills] 未找到输入卡片，动画不启动");
       return;
     }
+    // 已启动过：只换卡片，不再新建画布层、不重复 bind（否则监听与观察器会泄漏）
+    if (layer) { attach(c, inp); return; }
+    card = c;
+    input = inp;
 
     layer = document.createElement("div");
     layer.className = "agp-skin-layer";
@@ -401,6 +505,10 @@
     register: register,
     list: list,
     boot: boot,
+    // 换卡片 / 挂载检查 / 整体卸载：供生产挂载层做自愈与重复注入清理
+    attach: attach,
+    isAttachedTo: isAttachedTo,
+    teardown: teardown,
     setEnabled: setEnabled,
     setSkin: applySkin,
     setIntensity: setIntensity,
@@ -3421,32 +3529,50 @@
     return "light";
   }
 
-  /** 找到输入卡片，并确保它有一份可用的定位上下文 */
+  var CARD_SEL = '[data-testid="agent-input-box"]';
+
+  /** 元素是否真正渲染在页面上（隐藏的输入卡片不挂皮肤） */
+  function isVisible(el) {
+    return el.getClientRects().length > 0 && el.offsetWidth > 0 && el.offsetHeight > 0;
+  }
+
+  /**
+   * 找到应挂皮肤的输入卡片：页面里可能同时有多个 agent-input-box（含隐藏的），优先取第一个可见的；
+   * 都不可见时退回第一个匹配（例如页面在后台、尚未布局），等它显示或被替换时再由自愈检查纠正。
+   */
   function findCard() {
-    var card = document.querySelector('[data-testid="agent-input-box"]');
-    if (!card) return null;
+    var list = document.querySelectorAll(CARD_SEL);
+    for (var i = 0; i < list.length; i++) {
+      if (isVisible(list[i])) return list[i];
+    }
+    return list[0] || null;
+  }
+
+  /**
+   * 确保卡片有一份可用的定位上下文，供画布层与按钮绝对定位。
+   * 不再给卡片写 id：挂载改为直接传元素，换卡片后旧节点残留同名 id 反而会造成重复 id。
+   */
+  function prepareCard(card) {
     try {
       var pos = getComputedStyle(card).position;
       if (pos === "static") card.style.position = "relative";
     } catch (e) { /* 忽略 */ }
-    if (!card.id) card.id = "agp-skin-card";
-    return card;
   }
 
   function findInput(card) {
-    var input = card.querySelector("textarea, [contenteditable='true']");
-    if (input && !input.id) input.id = "agp-skin-input";
-    return input;
+    return card.querySelector("textarea, [contenteditable='true']");
   }
 
-  var mounted = false;
+  // 当前挂载的卡片：宿主替换节点后据此判断是否需要把皮肤与按钮搬到新卡片
+  var mountedCard = null;
 
   /* ---------------- 卡片右上角的小控件：开关 + 切换 ---------------- */
 
   var CSS = [
     "#agp-skin-toggle{position:absolute;top:8px;right:10px;width:24px;height:24px;padding:0;border:0;",
     "border-radius:50%;background:transparent;color:var(--agp-icon,#7d8794);font-size:13px;line-height:24px;cursor:pointer;",
-    "opacity:0;transition:opacity .18s ease,background .18s ease;z-index:3}",
+    // 按钮常驻：默认半透明（深浅色主题都看得见），卡片悬停 / 按钮聚焦 / 动画开启时完全不透明
+    "opacity:.55;transition:opacity .18s ease,background .18s ease;z-index:3}",
     "[data-testid='agent-input-box']:hover #agp-skin-toggle,#agp-skin-toggle:focus-visible,#agp-skin-toggle.on{opacity:1}",
     "#agp-skin-toggle:hover{background:rgba(120,140,170,.14)}",
     // 菜单挂在 body 上做 fixed 浮层：不会被输入卡片的 overflow 裁掉，也不会被卡片层级压住
@@ -3470,8 +3596,24 @@
     ".agp-skin-menu .row .ico{width:13px;text-align:center;font-size:12px;opacity:.85}"
   ].join("");
 
+  // 按钮与刷新函数留引用：换卡片时直接搬按钮，挂载后同步一次开关状态
+  var toggleBtn = null;
+  var paintUI = null;
+  // document / window 级监听的解绑函数，重复注入前由 destroy 统一清理
+  var uiCleanups = [];
+
+  /** 注册一个全局监听并记下解绑方式 */
+  function listen(target, type, fn, opts) {
+    target.addEventListener(type, fn, opts);
+    uiCleanups.push(function () { target.removeEventListener(type, fn, opts); });
+  }
+
   function buildUI(card) {
-    if (document.getElementById("agp-skin-toggle")) return;
+    // 按钮已建过：不在当前卡片里就搬过去（宿主替换卡片后旧节点连同按钮一起被移除）
+    if (toggleBtn) {
+      if (toggleBtn.parentNode !== card) card.appendChild(toggleBtn);
+      return;
+    }
     var style = document.createElement("style");
     style.id = "agp-skin-style";
     style.textContent = CSS;
@@ -3588,25 +3730,24 @@
     });
 
     // 点菜单外任意位置关闭（用 pointerdown 更早于宿主的其它点击处理）
-    document.addEventListener("pointerdown", function (e) {
+    listen(document, "pointerdown", function (e) {
       if (!menu.classList.contains("open")) return;
       if (menu.contains(e.target) || btn.contains(e.target)) return;
       close();
     }, true);
-    document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    listen(document, "keydown", function (e) { if (e.key === "Escape") close(); });
+    listen(window, "resize", close);
+    listen(window, "scroll", close, true);
 
+    toggleBtn = btn;
+    paintUI = paint;
     card.appendChild(btn);
   }
 
-
-  function mount() {
-    if (mounted) return true;
-    var card = findCard();
-    if (!card) return false;
-    var input = findInput(card);
-    AgpSkins.boot({ cardId: card.id, inputId: input ? input.id : "" });
+  /** 首次挂载：启动宿主画布、建按钮、恢复用户设置 */
+  function mount(card) {
+    prepareCard(card);
+    AgpSkins.boot({ card: card, input: findInput(card) });
     buildUI(card);
 
     var enabled = lsGet(LS_ENABLED, "1") !== "0";
@@ -3616,32 +3757,93 @@
     AgpSkins.setTheme(theme === "auto" ? detectTheme() : theme);
     AgpSkins.setSkin(skin);
     AgpSkins.setEnabled(enabled);
-    mounted = true;
-    return true;
+    // 与点击菜单后同一套刷新：保证刷新页面后按钮的开关态（.on / 图标）与已保存设置一致
+    if (paintUI) paintUI();
+    mountedCard = card;
   }
 
-  /** 卡片被宿主重绘后重新挂载 */
-  function watch() {
-    if (mounted) return;
-    var n = 0;
-    var timer = setInterval(function () {
-      if (mount() || ++n > 600) clearInterval(timer);
-    }, 250);
+  /**
+   * 自愈检查（每帧至多一次）：
+   *   - 还没挂上：找到卡片就首次挂载；
+   *   - 已挂卡片仍在文档里、可见，且画布层 / 输入框 / 按钮都还在它身上：什么都不做（快速路径，不查全文档）；
+   *   - 否则（宿主开始对话 / 切换会话替换了卡片节点，或卡片被藏起）：把同一套皮肤与按钮搬到当前可见的卡片。
+   */
+  function check() {
+    var c = mountedCard;
+    var alive = !!c && c.isConnected;
+    if (alive && isVisible(c)) {
+      // 卡片还在且可见：只有画布层 / 输入框 / 按钮被宿主重绘掉时才原地补挂
+      if (!toggleBtn || toggleBtn.parentNode !== c || !AgpSkins.isAttachedTo(c, findInput(c))) relocate(c);
+      return;
+    }
+    var next = findCard();
+    if (!next) return;
+    if (!c) { mount(next); return; }
+    if (next === c) return;
+    // 原卡片仍在、只是暂时被藏起，而且也没有可见的新卡片：先不动，避免在几个隐藏卡片之间来回搬
+    if (alive && !isVisible(next)) return;
+    relocate(next);
   }
 
-  watch();
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) watch(); });
+  /** 把同一套皮肤画布层与按钮搬到指定卡片（不重建实例、不重复绑定） */
+  function relocate(card) {
+    prepareCard(card);
+    AgpSkins.attach(card, findInput(card));
+    buildUI(card);
+    mountedCard = card;
+  }
+
+  // 用 MutationObserver 感知宿主的节点替换，回调里只做 rAF 节流（流式输出时 DOM 变动很频繁，同一帧只检查一次）
+  var checkRaf = 0;
+  function scheduleCheck() {
+    if (checkRaf) return;
+    checkRaf = window.requestAnimationFrame(function () {
+      checkRaf = 0;
+      try { check(); } catch (e) { console.warn("[agp-skills] 输入卡片挂载检查异常：", e); }
+    });
+  }
+
+  var domObs = null;
+  function startWatch() {
+    // 注入时 body 可能尚未就绪，退回观察 documentElement（子树同样覆盖 body）
+    var root = document.body || document.documentElement;
+    if (window.MutationObserver && root) {
+      domObs = new MutationObserver(scheduleCheck);
+      domObs.observe(root, { childList: true, subtree: true });
+    }
+    scheduleCheck();
+  }
+
+  /** 断开节点观察并取消待执行的检查（重复注入前清理） */
+  function stopWatch() {
+    if (domObs) { domObs.disconnect(); domObs = null; }
+    if (checkRaf) { window.cancelAnimationFrame(checkRaf); checkRaf = 0; }
+  }
+
+  /** 移除按钮、浮层菜单、样式与全局监听（重复注入前清理） */
+  function teardownUI() {
+    uiCleanups.forEach(function (fn) { try { fn(); } catch (e) { /* 忽略 */ } });
+    uiCleanups = [];
+    toggleBtn = null;
+    paintUI = null;
+    mountedCard = null;
+  }
+
+  startWatch();
 
 
+  // 记住本次注入的宿主 API，destroy 时只清理自己这一份
+  var skinsApi = window.AgpSkins;
   window.__AGP_INPUT_SKINS__ = {
-    AgpSkins: window.AgpSkins,
+    AgpSkins: skinsApi,
     destroy: function () {
-      try { window.AgpSkins.setEnabled(false); } catch (e) { /* 忽略 */ }
-      var el = document.getElementById("agp-skin-card");
-      if (el) {
-        var layer = el.querySelector(".agp-skin-layer");
-        if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
-      }
+      // 先断开节点观察，避免清理过程中又触发自愈重挂
+      try { stopWatch(); } catch (e) { /* 忽略 */ }
+      // 宿主层：停 rAF、销毁皮肤实例、断开 Resize/Intersection 观察器、解绑全部监听、移除画布层
+      // （用闭包内的 AgpSkins：此时 window.AgpSkins 可能已被新注入的脚本覆盖）
+      try { skinsApi.teardown(); } catch (e) { /* 忽略 */ }
+      // 按钮菜单挂在 document / window 上的全局监听一并解绑
+      try { teardownUI(); } catch (e) { /* 忽略 */ }
       // 浮层与按钮挂在卡片/body 上，重注入时一并清掉，避免叠加
       ["agp-skin-toggle", "agp-skin-style"].forEach(function (id) {
         var n = document.getElementById(id);
