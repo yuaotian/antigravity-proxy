@@ -222,3 +222,37 @@ test("P1 IDE MonitorPanel 单例复用与首帧 CSP/data-lang 注入", () => {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test("桌面请求事件工具：按天合并聊天元数据与语义优化摘要，单条详情按 id 读取", async () => {
+  const stateDir = makeTmpDir("agp-desktop-rq-");
+  const calls = [];
+  const usageClient = {
+    getConfig: () => ({ lang: "zh-cn" }),
+    requestsForDay: (date) => { calls.push(["day", date]); return { truncated: false, unknownTs: 0, rows: [{ sid: "s1", gen: 1, model: "M", startMs: 1, endMs: 2, ttftMs: 1, decodeMs: 1, input: 1, cache: 0, output: 1, error: false }] }; },
+    requestLogList: (date, opts) => { calls.push(["list", date, opts]); return [{ id: "o1", ok: true }]; },
+    requestLogDays: () => [{ date: "20261205", count: 1 }],
+    requestLogItem: (date, id) => { calls.push(["item", date, id]); return { id, model: "M" }; },
+  };
+  const server = DesktopServer.createDesktopMcpServer({ stateDir, usageClient });
+  try {
+    const call = async (name, args) => (await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result.structuredContent;
+    const day = await call("monitor_get_requests_day", { date: "2026-12-05", q: "xx", kind: "", ok: "err" });
+    assert.equal(day.requestsDay.date, "20261205", "日期统一成 YYYYMMDD");
+    assert.equal(day.requestsDay.chat.rows.length, 1);
+    assert.equal(day.requestsDay.opt.length, 1);
+    assert.deepEqual(calls[0], ["day", "20261205"]);
+    assert.deepEqual(calls[1][2], { q: "xx", ok: false, limit: 200 });
+    // 只取语义优化时不再读聊天元数据
+    calls.length = 0;
+    const onlyOpt = await call("monitor_get_requests_day", { date: "20261205", kind: "optimizer" });
+    assert.equal(onlyOpt.requestsDay.chat, null);
+    assert.equal(calls[0][0], "list");
+    const item = await call("monitor_get_request_item", { date: "2026-12-05", id: "o1" });
+    assert.deepEqual(item.requestItem, { date: "20261205", id: "o1", item: { id: "o1", model: "M" } });
+    // 超长 id 截断到 16 字符，避免把任意字符串透传给读取层
+    await call("monitor_get_request_item", { date: "20261205", id: "x".repeat(40) });
+    assert.equal(calls.at(-1)[2].length, 16);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
