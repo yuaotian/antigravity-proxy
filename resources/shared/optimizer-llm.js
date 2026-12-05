@@ -673,23 +673,26 @@ function estimateUsage(prompt, reply) {
 }
 
 /**
- * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, est: boolean }} ModelPart
- * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, estimated: boolean, byModel: Record<string, ModelPart>, add: (u: Usage | null, est: boolean, model?: string) => void }} Meter
+ * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, est: boolean, pv?: "builtin" | "custom" }} ModelPart
+ * @typedef {{ calls: number, input: number, output: number, thinking: number, cache: number, estimated: boolean, byModel: Record<string, ModelPart>, add: (u: Usage | null, est: boolean, model?: string, pv?: "builtin" | "custom") => void }} Meter
  */
 /**
  * 计量器：累计一次运行的全部模型调用；只要有一次是估算的，整体就标记为估算。
- * byModel 按模型分开累计（降级回退时一次运行会用到多个模型，「模型消耗占比」按实际模型记账）。
+ * byModel 按模型分开累计（降级回退时一次运行会用到多个模型，「模型消耗占比」按实际模型记账）；
+ * pv 记该模型来自内置（builtin）还是第三方（custom）：回退链可能内置与第三方混用，用量与费用要分开算。
  * @returns {Meter}
  */
 function createMeter() {
   return {
     calls: 0, input: 0, output: 0, thinking: 0, cache: 0, estimated: false,
     byModel: {},
-    add(u, est, model) {
+    add(u, est, model, pv) {
       this.calls += 1;
       const k = String(model || "").slice(0, 120);
       const b = k ? (this.byModel[k] = this.byModel[k] || { calls: 0, input: 0, output: 0, thinking: 0, cache: 0, est: false }) : null;
       if (b) b.calls += 1;
+      // 来源只记第一次见到的（同一模型名不会同时出现在内置与第三方两条链上）
+      if (b && !b.pv && (pv === "builtin" || pv === "custom")) b.pv = pv;
       if (!u) return;
       this.input += u.input; this.output += u.output; this.thinking += u.thinking; this.cache += u.cache;
       if (b) { b.input += u.input; b.output += u.output; b.thinking += u.thinking; b.cache += u.cache; }
@@ -849,7 +852,7 @@ function createProvider(cfg, ctx) {
           thinking = cached.thinking === true;
         } else {
           const p = await probeCustom(c, deps, { signal });
-          for (const r of p.results) if (r.ok) meter.add(r.usage, r.est, c.model);
+          for (const r of p.results) if (r.ok) meter.add(r.usage, r.est, c.model, "custom");
           if (!p.best) {
             const first = p.results.find((r) => r.code === "auth") || p.results.find((r) => r.code === "notFound") || p.results[0];
             throw optError(first ? first.code : "network", first ? first.detail : "");
@@ -889,7 +892,7 @@ function createProvider(cfg, ctx) {
           { timeoutMs: timeoutMs(), signal, onDelta: plain ? undefined : o.onDelta, strict: true });
         if (r.degraded) plain = true;
         // 接口没给 usage 时按字数估算
-        meter.add(r.usage || estimateUsage(`${system}\n\n${messages.map((m) => m.content).join("\n\n")}`, r.text), !r.usage, c.model);
+        meter.add(r.usage || estimateUsage(`${system}\n\n${messages.map((m) => m.content).join("\n\n")}`, r.text), !r.usage, c.model, "custom");
         return r.text;
       },
       generate(system, prompt, o) { return pv.chat(system, [{ role: "user", content: prompt }], o); },
@@ -932,7 +935,7 @@ function createProvider(cfg, ctx) {
       const text = j && typeof j.response === "string" ? j.response : "";
       // 语言服务器给了真实用量就用真实值（界面不再标 ≈），否则按字数估算
       const real = lsUsage(j && j.usage);
-      meter.add(real || estimateUsage(full, text), !real, builtinLabel());
+      meter.add(real || estimateUsage(full, text), !real, builtinLabel(), "builtin");
       if (!text.trim()) throw optError("emptyResult");
       return text;
     },

@@ -756,6 +756,7 @@ test("resolveProjectRoot：新对话没有会话元数据时用页面选中的�
 // ============================================================
 
 const Usage = require("../../shared/optimizer-usage.js");
+const Catalog = require("../../shared/model-catalog.js");
 
 test("用量解析：三种协议的 usage（输入不含缓存命中、思考计入输出）；没有 usage 为 null；字数估算", () => {
   assert.deepEqual(Llm.ADAPTERS.chat.usage({ usage: { prompt_tokens: 1269, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1024 }, completion_tokens_details: { reasoning_tokens: 3 } } }),
@@ -866,12 +867,105 @@ test("用量账本：记录与聚合（来源分布 / 今日 / 估算 / 费用�
   assert.equal(book.summary({ sessionId: "sess-bbbbbb" }).session.runs, 1);
   assert.equal(book.summary({ sessionId: "sess-zzzzzz" }).session, null);
   assert.equal(book.summary({}).session, null);
-  // 超过 1 MB：只保留最近 2000 行
-  fs.appendFileSync(book.file, `${"x".repeat(500)}\n`.repeat(2500));
+  // 超过 8 MB：先按时间丢掉 150 天前的记录（以及解析不了的行），近期记录全部保留
+  const pad = "x".repeat(500);
+  const oldAt = clock - 200 * 86400000;
+  fs.appendFileSync(book.file, `${JSON.stringify({ t: "run", id: "00000000000000aa", at: oldAt, pad })}\n`.repeat(17000) + "not-json\n");
   book.record({ id: book.newRunId(), sessionId: "sess-dddddd", source: "client", mode: "normal", provider: "custom", model: "m", meter: { calls: 1, input: 1, output: 1, thinking: 0, cache: 0, estimated: false }, ms: 1, result: "ok" });
-  const lines = fs.readFileSync(book.file, "utf8").split("\n").filter(Boolean);
-  assert.equal(lines.length, 2000);
+  let lines = fs.readFileSync(book.file, "utf8").split("\n").filter(Boolean);
+  assert.equal(lines.length, 5); // 原有 3 条运行 + 1 条归属 + 新记录
   assert.equal(book.summary({ sessionId: "sess-dddddd" }).session.runs, 1);
+  assert.equal(book.summary({ sessionId: "sess-aaaaaa" }).session.runs, 2);
+  // 近期记录本身就超限：从最新往回只保留约 6 MB，之后的追加不再触发整文件重写
+  fs.appendFileSync(book.file, `${JSON.stringify({ t: "run", id: "00000000000000bb", at: clock, pad })}\n`.repeat(17000));
+  book.record({ id: book.newRunId(), sessionId: "sess-eeeeee", source: "ide", mode: "normal", provider: "builtin", model: "m", meter: { calls: 1, input: 1, output: 1, thinking: 0, cache: 0, estimated: false }, ms: 1, result: "ok" });
+  const size = fs.statSync(book.file).size;
+  assert.ok(size <= Usage.MAX_BYTES * 0.75 && size > Usage.MAX_BYTES * 0.7, `size=${size}`);
+  lines = fs.readFileSync(book.file, "utf8").split("\n").filter(Boolean);
+  assert.equal(JSON.parse(lines.at(-1)).sid, "sess-eeeeee");
+});
+
+test("用量账本：按来源拆分（内置计入、第三方单列）、第三方按 models.dev 官方价、回退后以实际来源记账、按天分桶", () => {
+  const home = tmpDir("agp-opt-usage-pv-");
+  let clock = new Date(2026, 11, 5, 10, 0, 0).getTime();
+  const book = Usage.createUsageBook({ home, now: () => clock });
+  const meter = (calls, input, output, cache, byModel) => ({ calls, input, output, thinking: 0, cache, estimated: false, byModel });
+  // 1) 内置单模型
+  book.record({ id: book.newRunId(), sessionId: "sess-pv0001", source: "ide", mode: "deep", provider: "builtin", model: "Gemini 4 Neon (High)",
+    meter: meter(2, 1000, 100, 0, { "Gemini 4 Neon (High)": { calls: 2, input: 1000, output: 100, cache: 0, est: false, pv: "builtin" } }), ms: 4000, result: "ok" });
+  // 2) 主模型是第三方，但实际全由内置回退完成：按实际来源记为内置
+  book.record({ id: book.newRunId(), sessionId: "sess-pv0001", source: "client", mode: "normal", provider: "custom", model: "gpt-x-luna",
+    meter: meter(1, 500, 50, 0, { "Gemini 4 Neon (High)": { calls: 1, input: 500, output: 50, cache: 0, est: false, pv: "builtin" } }), ms: 1000, result: "ok" });
+  // 3) 混用：第三方 + 内置，各自记账
+  book.record({ id: book.newRunId(), sessionId: "sess-pv0001", source: "client", mode: "deep", provider: "custom", model: "gpt-x-luna",
+    meter: meter(3, 3000, 300, 1000, {
+      "gpt-x-luna": { calls: 2, input: 2000, output: 200, cache: 1000, est: false, pv: "custom" },
+      "Gemini 4 Neon (High)": { calls: 1, input: 1000, output: 100, cache: 0, est: false, pv: "builtin" },
+    }), ms: 6000, result: "ok" });
+  const lines = fs.readFileSync(book.file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  assert.equal(lines[1].provider, "builtin");
+  assert.deepEqual(lines[2].parts.map((p) => p.pv), ["custom", "builtin"]);
+  const prices = { "gemini-4-neon": { input: 3, cacheRead: 0.3, output: 15 } };
+  const catalogPrice = (m) => (m === "gpt-x-luna" ? { input: 2, output: 8, cacheRead: 0.5, approx: true } : null);
+  const s = book.summary({ sessionId: "sess-pv0001", prices, catalogPrice, days: 7 });
+  const bp = s.session.byProvider;
+  assert.equal(bp.builtin.runs, 2);
+  assert.equal(bp.custom.runs, 1);
+  assert.equal(bp.builtin.total, 1100 + 550 + 1100);
+  assert.equal(bp.custom.total, 3200);
+  assert.equal(bp.builtin.cost, Math.round(((2500 * 3 + 250 * 15) / 1e6) * 10000) / 10000);
+  assert.equal(bp.custom.cost, Math.round(((2000 * 2 + 1000 * 0.5 + 200 * 8) / 1e6) * 10000) / 10000);
+  assert.equal(bp.custom.costCatalog, true);
+  assert.equal(bp.custom.costApprox, true);
+  assert.equal(bp.builtin.costCatalog, false);
+  assert.equal(s.session.cost, Math.round((bp.builtin.cost + bp.custom.cost) * 10000) / 10000);
+  assert.equal(s.session.costPartial, false);
+  // 按模型分组带来源与价目来源
+  const luna = s.session.byModel.find((r) => r.model === "gpt-x-luna");
+  assert.equal(luna.pv, "custom");
+  assert.equal(luna.costSrc, "catalog");
+  // 没有目录价、也不在价目表的第三方模型：费用为 null（不猜），合计标部分计价
+  const s2 = book.summary({ sessionId: "sess-pv0001", prices });
+  assert.equal(s2.session.byProvider.custom.cost, null);
+  assert.equal(s2.session.costPartial, true);
+  // 按天分桶：今天一桶；两天后再记一条，出现两桶
+  assert.equal(s.daily.length, 1);
+  assert.equal(s.daily[0].date, Usage.dayKey(clock));
+  clock += 2 * 86400000;
+  book.record({ id: book.newRunId(), sessionId: "", source: "ide", mode: "normal", provider: "custom", model: "gpt-x-luna",
+    meter: meter(1, 10, 10, 0, { "gpt-x-luna": { calls: 1, input: 10, output: 10, cache: 0, est: false, pv: "custom" } }), ms: 10, result: "error" });
+  const d = book.summary({ prices, catalogPrice, days: 7 }).daily;
+  assert.deepEqual(d.map((x) => x.date), [Usage.dayKey(clock - 2 * 86400000), Usage.dayKey(clock)]);
+  assert.equal(d[1].byProvider.custom.failed, 1);
+  assert.equal(d[1].byProvider.builtin.runs, 0);
+  // 不请求按天分桶时不返回（会话概览轮询的负载不变）
+  assert.equal(book.summary({}).daily, undefined);
+  // 旧记录：parts 没有 pv 时按整次运行的来源归属
+  assert.deepEqual(Usage.partsOf({ provider: "custom", parts: [{ model: "a", calls: 1 }] }).map((p) => p.pv), ["custom"]);
+});
+
+test("模型目录：只取官方条目的价目；v1 旧缓存照常可用但标记到期以补价目", () => {
+  const cat = Catalog.extractCatalog({
+    openai: { models: { "gpt-x": { cost: { input: 1.25, output: 10, cache_read: 0.125 } } } },
+    // 转售条目：指向的官方条目存在时用官方价；指向的官方条目不在目录里时不采用转售价（null）
+    ofox: { models: { "gpt-x": { canonical_model_id: "openai/gpt-x", cost: { input: 9, output: 9 } }, "reseller-only": { canonical_model_id: "nowhere/reseller-only", cost: { input: 5, output: 5 } } } },
+    acme: { models: { "no-out": { cost: { input: 1 } } } },
+  });
+  assert.deepEqual(cat.models["gpt-x"].cost, { input: 1.25, output: 10, cacheRead: 0.125 });
+  assert.equal(cat.models["reseller-only"].cost, null);
+  assert.equal(cat.models["no-out"].cost, null);
+  const dir = tmpDir("agp-cat-v1-");
+  const file = path.join(dir, "model-catalog.json");
+  fs.writeFileSync(file, JSON.stringify({ v: 1, fetchedAt: Date.now(), triedAt: 0, models: { "gpt-x": { id: "openai/gpt-x", reasoning: true, effort: ["low"], toggle: false, budget: null, context: 1, output: 1, official: true } } }));
+  const c = Catalog.readCache(file);
+  assert.equal(c.fetchedAt, 0); // 到期
+  assert.equal(c.models["gpt-x"].effort[0], "low"); // 能力照常可用
+  const svc = Catalog.createCatalog({ file, now: () => Date.now() });
+  assert.equal(svc.price("gpt-x"), null); // 旧缓存没有价目
+  Catalog.writeCache(file, { fetchedAt: 1, triedAt: 1, models: cat.models });
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).v, Catalog.CACHE_VERSION);
+  const svc2 = Catalog.createCatalog({ file, now: () => 2 });
+  assert.deepEqual(svc2.price("gpt-x-2025-08-07"), { input: 1.25, output: 10, cacheRead: 0.125, approx: false });
 });
 
 test("服务记账：来源由宿主决定、done 带运行 ID；连接即失败不记；新对话归属要求会话创建时间晚于运行开始", async () => {

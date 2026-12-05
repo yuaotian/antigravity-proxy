@@ -1189,8 +1189,12 @@ function createOptimizerService(deps = {}) {
       flushHist(runId);
       return { recorded: true };
     },
-    /** 用量汇总（会话概览 / 额度与用量）：本会话 + 今天 + 近 3 / 7 / 30 天区间，每段带按模型分组 @param {{ sessionId?: string, prices?: any }} q */
-    usageSummary: (q) => book.summary(q),
+    /**
+     * 用量汇总（会话概览 / 额度与用量 / 监控概览）：本会话 + 今天 + 近 3 / 7 / 30 天区间，每段带按模型分组与按来源（内置 / 第三方）小计；
+     * days > 0 时另给按天分桶。第三方模型按 models.dev 的官方公开价折算（只读本机缓存，到期时后台刷新），内置模型沿用价目表。
+     * @param {{ sessionId?: string, prices?: any, days?: number }} q
+     */
+    usageSummary: (q) => book.summary({ ...q, catalogPrice: (/** @type {string} */ model) => { try { return catalog.price(model); } catch { return null; } } }),
     /**
      * 新对话发送后把之前的运行归到该会话。页面只能看到“出现了一个会话 ID”，可能是新建的，也可能是用户切到了旧会话，
      * 所以向语言服务器核对会话创建时间：必须在这次运行开始之后、结束后 30 分钟以内创建，核对不了就不归属。

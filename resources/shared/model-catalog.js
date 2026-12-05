@@ -28,8 +28,13 @@ const EFFORT_RE = /^[a-z][a-z0-9_-]{0,15}$/;
 const KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,119}$/;
 
 /**
- * @typedef {{ id: string, reasoning: boolean, effort: string[], toggle: boolean, budget: { min: number, max: number } | null, context: number, output: number, official: boolean }} ModelCaps
+ * 价目（美元 / 百万 Token）：只取官方条目的公开价，转售条目报价参差不齐，一律不采用（为 null）。
+ * @typedef {{ input: number, output: number, cacheRead: number }} ModelCost
+ * @typedef {{ id: string, reasoning: boolean, effort: string[], toggle: boolean, budget: { min: number, max: number } | null, context: number, output: number, official: boolean, cost?: ModelCost | null }} ModelCaps
  */
+
+/** 缓存格式版本：2 起每个模型多存官方价目 cost（语义优化第三方模型的折算费用用） */
+const CACHE_VERSION = 2;
 
 /** 去掉厂商前缀并转小写：deepseek-ai/DeepSeek-V4-Flash → deepseek-v4-flash @param {string} model */
 function bareModel(model) {
@@ -68,6 +73,19 @@ function lookupKeys(model) {
 
 /** @param {any} v */
 const posInt = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+/** 非负有限数（价目可以是 0，例如免费模型）；其它一律 null @param {any} v */
+const price = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+
+/**
+ * 从目录条目取价目：缺输入价或输出价时不采用（不猜）；没有缓存读取价按 0 记，与 price-sync.js 口径一致。
+ * @param {any} m @returns {ModelCost | null}
+ */
+function costOfEntry(m) {
+  const c = m && m.cost;
+  const input = price(c && c.input), output = price(c && c.output);
+  if (input === null || output === null) return null;
+  return { input, output, cacheRead: price(c.cache_read) ?? 0 };
+}
 
 /** 把目录里的一条模型精简成能力描述 @param {string} id 供应商/模型 @param {any} m @param {boolean} official @returns {ModelCaps} */
 function capsOf(id, m, official) {
@@ -83,7 +101,8 @@ function capsOf(id, m, official) {
     else if (o.type === "budget_tokens") budget = { min: posInt(o.min), max: posInt(o.max) };
   }
   const limit = (m && m.limit) || {};
-  return { id, reasoning: m && m.reasoning === true, effort, toggle, budget, context: posInt(limit.context), output: posInt(limit.output), official };
+  // 价目只认官方条目（公开官方价）；转售条目即使标了价也不用，界面按「无匹配价目」处理
+  return { id, reasoning: m && m.reasoning === true, effort, toggle, budget, context: posInt(limit.context), output: posInt(limit.output), official, cost: official ? costOfEntry(m) : null };
 }
 
 /**
@@ -123,8 +142,10 @@ function readCache(file) {
   try {
     if (fs.statSync(file).size > MAX_CACHE_BYTES) return null;
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!j || j.v !== 1 || !Number.isFinite(j.fetchedAt) || !j.models || typeof j.models !== "object") return null;
-    return { fetchedAt: j.fetchedAt, triedAt: Number.isFinite(j.triedAt) ? j.triedAt : 0, models: /** @type {Record<string, ModelCaps>} */ (j.models) };
+    if (!j || (j.v !== 1 && j.v !== CACHE_VERSION) || !Number.isFinite(j.fetchedAt) || !j.models || typeof j.models !== "object") return null;
+    // 旧格式（v1，没有价目）：能力字段照常可用，只把同步时间记为 0 让它到期，后台刷新一次补上价目；刷新失败也保留旧能力
+    const fetchedAt = j.v === CACHE_VERSION ? j.fetchedAt : 0;
+    return { fetchedAt, triedAt: Number.isFinite(j.triedAt) ? j.triedAt : 0, models: /** @type {Record<string, ModelCaps>} */ (j.models) };
   } catch { return null; }
 }
 
@@ -133,7 +154,7 @@ function writeCache(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, ...data }), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ v: CACHE_VERSION, ...data }), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, file);
     return true;
   } catch {
@@ -216,6 +237,16 @@ function createCatalog(opts) {
       if (isDue(c, now())) void refresh(false);
       return c ? lookup(c.models, model) : null;
     },
+    /**
+     * 官方公开价（美元 / 百万 Token）：语义优化里第三方模型的折算费用用；目录未收录、只有转售条目或缺价时返回 null。
+     * approx=true 表示按去掉小版本号等规则近似匹配到的（界面数值前标 ≈）。
+     * @param {string} model @returns {(ModelCost & { approx: boolean }) | null}
+     */
+    price(model) {
+      const hit = this.lookup(model);
+      const c = hit && hit.caps && hit.caps.cost;
+      return c ? { input: c.input, output: c.output, cacheRead: c.cacheRead, approx: hit.approx } : null;
+    },
     /** 缓存状态（页面显示“目录更新于”） */
     status() {
       const c = load();
@@ -224,4 +255,4 @@ function createCatalog(opts) {
   };
 }
 
-module.exports = { CATALOG_URL, REFRESH_MS, RETRY_MS, MIN_MODELS, bareModel, lookupKeys, extractCatalog, capsOf, readCache, writeCache, isDue, lookup, createCatalog };
+module.exports = { CATALOG_URL, REFRESH_MS, RETRY_MS, MIN_MODELS, CACHE_VERSION, costOfEntry, bareModel, lookupKeys, extractCatalog, capsOf, readCache, writeCache, isDue, lookup, createCatalog };
