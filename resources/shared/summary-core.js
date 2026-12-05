@@ -74,7 +74,8 @@
   const TEXT = {
     zh: {
       // 会话概览「语义优化」区块（提示词优化的消耗）
-      optTitle: "语义优化", optTag: "语义优化", optShareNote: "带「语义优化」标签的是提示词优化的消耗，不计入上方合计。", optTitleToday: "今日语义优化", optNotCounted: "提示词优化的消耗，不计入会话 Token", optRuns: "优化次数", optModes: "普通 {n} · 深层 {d}", optFails: "失败或取消 {n}", optTokens: "优化 Token", optCalls: "模型调用 {n} 次", optTime: "优化耗时", optBySource: "来源分布", optClient: "客户端", optSrcVal: "{n} 次 · {t}", optRecent: "最近记录", optDeep: "深层", optNormal: "普通", optCancelled: "已取消", optEstNote: "≈ 表示估算：旧版 Antigravity 语言服务器不返回内置模型的用量，按字数估算（中日韩约 1 字 1 Token，其他约 4 字符 1 Token）；新版语言服务器与自定义接口用其返回的真实用量。",
+      optTitle: "语义优化", optTag: "语义优化", optShareNote: "带「语义优化」标签的已计入上方合计；带「第三方·不计入」标签的是第三方模型的消耗，单独计算。", optTitleToday: "今日语义优化", optNotCounted: "提示词优化的消耗，不计入会话 Token", optRuns: "优化次数", optModes: "普通 {n} · 深层 {d}", optFails: "失败或取消 {n}", optTokens: "优化 Token", optCalls: "模型调用 {n} 次", optTime: "优化耗时", optBySource: "来源分布", optClient: "客户端", optSrcVal: "{n} 次 · {t}", optRecent: "最近记录", optDeep: "深层", optNormal: "普通", optCancelled: "已取消", optEstNote: "≈ 表示估算：旧版 Antigravity 语言服务器不返回内置模型的用量，按字数估算（中日韩约 1 字 1 Token，其他约 4 字符 1 Token）；新版语言服务器与自定义接口用其返回的真实用量。",
+      optBuiltin: "内置模型", optCustom: "第三方模型", optBuiltinShort: "内置", optCustomShort: "第三方", optCounted: "计入会话", optSeparate: "单独计", optTagCustom: "第三方·不计入", optRunsShort: "次数", optSumLine: "{n} 次 · {t} · {c}", optNone: "未使用", optInTotal: "含语义优化 {v}", optSrcLine: "来源 IDE {i} · 客户端 {c}", optCountedNote: "内置模型（Antigravity 自带，消耗同一份额度）的优化已计入上方合计；第三方模型单独计算，不计入。", optCatalogNote: "第三方模型按 models.dev 公开的官方价折算；中转或供应商的实际价格可能不同，仅供参考。", optCatalogHint: "按 models.dev 官方价，仅供参考", todayAvg: "今日会话均值", openMonitorHint: "在客户端内打开 Agy-Proxy · 会话监控", speedOpen: "查看本会话每轮的吐字速度与耗时", speedTitle: "吐字速度明细", speedAvg: "均值", speedMedian: "中位数", speedMax: "最快", speedMin: "最慢", speedTtftAvg: "平均首字", speedGenTotal: "生成总耗时", speedCol: "速度", speedDur: "耗时", speedOut: "输出", speedBack: "返回概览", speedEmpty: "本会话还没有可计算速度的轮次", speedNote: "耗时 = 首字等待 + 生成；速度 = 输出 Token ÷ 生成时长。只统计主会话本身，不含子智能体与语义优化。",
       switchLanguage: "切换语言", langName: "中文", navProxy: "代理设置", navMonitor: "会话监控", navToggle: "展开或收起 Agy-Proxy 菜单",
       // 联网自检浮窗
       netTitle: "联网自检", netSubFail: "代理链路异常，Agent 可能无法联网", netSubOk: "代理链路正常", netSubFixing: "正在修复…", netSubDone: "修复完成，重启后生效", netSubNoFix: "没有可自动执行的修复方案", netSubRestarting: "正在重启…", netSubChecking: "正在检测…",
@@ -128,7 +129,8 @@
     },
     en: {
       // Session overview: prompt optimizer usage
-      optTitle: "Prompt optimization", optTag: "Optimizer", optShareNote: "Rows tagged Optimizer are prompt-optimizer usage and are not included in the totals above.", optTitleToday: "Prompt optimization today", optNotCounted: "Optimizer usage, not counted in session tokens", optRuns: "Runs", optModes: "quick {n} · deep {d}", optFails: "{n} failed or cancelled", optTokens: "Optimizer tokens", optCalls: "{n} model calls", optTime: "Time spent", optBySource: "By source", optClient: "Client", optSrcVal: "runs {n} · {t}", optRecent: "Recent runs", optDeep: "deep", optNormal: "quick", optCancelled: "Cancelled", optEstNote: "≈ means estimated: older Antigravity language servers do not report built-in model usage, so tokens are estimated from text length (about 1 token per CJK character, otherwise 4 characters per token); newer language servers and custom APIs use the usage they return.",
+      optTitle: "Prompt optimization", optTag: "Optimizer", optShareNote: "Rows tagged Optimizer are included in the totals above; rows tagged Third-party · excluded are third-party model usage, counted separately.", optTitleToday: "Prompt optimization today", optNotCounted: "Optimizer usage, not counted in session tokens", optRuns: "Runs", optModes: "quick {n} · deep {d}", optFails: "{n} failed or cancelled", optTokens: "Optimizer tokens", optCalls: "{n} model calls", optTime: "Time spent", optBySource: "By source", optClient: "Client", optSrcVal: "runs {n} · {t}", optRecent: "Recent runs", optDeep: "deep", optNormal: "quick", optCancelled: "Cancelled", optEstNote: "≈ means estimated: older Antigravity language servers do not report built-in model usage, so tokens are estimated from text length (about 1 token per CJK character, otherwise 4 characters per token); newer language servers and custom APIs use the usage they return.",
+      optBuiltin: "Built-in models", optCustom: "Third-party models", optBuiltinShort: "built-in", optCustomShort: "3rd-party", optCounted: "in session", optSeparate: "separate", optTagCustom: "Third-party · excluded", optRunsShort: "Runs", optSumLine: "{n} runs · {t} · {c}", optNone: "Not used", optInTotal: "incl. optimizer {v}", optSrcLine: "IDE {i} · Client {c}", optCountedNote: "Optimizer runs on built-in models (Antigravity's own, same quota) are included in the totals above; third-party models are counted separately and excluded.", optCatalogNote: "Third-party models are priced at the official public rates on models.dev; relays and resellers may charge differently. Reference only.", optCatalogHint: "Official models.dev price, reference only", todayAvg: "Today's average", openMonitorHint: "Open Agy-Proxy · Session monitor inside the client", speedOpen: "Per-turn speed and duration for this conversation", speedTitle: "Output speed details", speedAvg: "Average", speedMedian: "Median", speedMax: "Fastest", speedMin: "Slowest", speedTtftAvg: "Avg first token", speedGenTotal: "Total generation", speedCol: "Speed", speedDur: "Time", speedOut: "Output", speedBack: "Back to overview", speedEmpty: "No turns with measurable speed yet", speedNote: "Time = first-token wait + generation; speed = output tokens ÷ generation time. Main conversation only, excluding subagents and the optimizer.",
       switchLanguage: "Switch language", langName: "English", navProxy: "Proxy settings", navMonitor: "Session monitor", navToggle: "Expand or collapse the Agy-Proxy menu",
       // Network self-check float
       netTitle: "Network self-check", netSubFail: "Proxy chain is broken; the Agent may be offline", netSubOk: "Proxy chain is healthy", netSubFixing: "Repairing…", netSubDone: "Repaired; takes effect after a restart", netSubNoFix: "No automatic fix available", netSubRestarting: "Restarting…", netSubChecking: "Checking…",
@@ -182,7 +184,8 @@
     },
     ru: {
       // Обзор сессии: расход оптимизатора запросов
-      optTitle: "Оптимизация запросов", optTag: "Оптимизатор", optShareNote: "Строки с меткой «Оптимизатор» — расход оптимизатора запросов, в итоги выше не входят.", optTitleToday: "Оптимизация запросов сегодня", optNotCounted: "Расход оптимизатора, не входит в токены сессии", optRuns: "Запуски", optModes: "быстрых {n} · глубоких {d}", optFails: "ошибок или отмен: {n}", optTokens: "Токены оптимизатора", optCalls: "вызовов модели: {n}", optTime: "Затрачено времени", optBySource: "По источникам", optClient: "Клиент", optSrcVal: "запусков: {n} · {t}", optRecent: "Последние запуски", optDeep: "глубокий", optNormal: "быстрый", optCancelled: "Отменено", optEstNote: "≈ — оценка: старые языковые серверы Antigravity не сообщают расход встроенных моделей, поэтому токены оцениваются по длине текста (около 1 токена на иероглиф, иначе 4 символа на токен); новые языковые серверы и свои API передают фактический расход.",
+      optTitle: "Оптимизация запросов", optTag: "Оптимизатор", optShareNote: "Строки с меткой «Оптимизатор» входят в итоги выше; строки «Сторонняя · не входит» — расход сторонних моделей, считается отдельно.", optTitleToday: "Оптимизация запросов сегодня", optNotCounted: "Расход оптимизатора, не входит в токены сессии", optRuns: "Запуски", optModes: "быстрых {n} · глубоких {d}", optFails: "ошибок или отмен: {n}", optTokens: "Токены оптимизатора", optCalls: "вызовов модели: {n}", optTime: "Затрачено времени", optBySource: "По источникам", optClient: "Клиент", optSrcVal: "запусков: {n} · {t}", optRecent: "Последние запуски", optDeep: "глубокий", optNormal: "быстрый", optCancelled: "Отменено", optEstNote: "≈ — оценка: старые языковые серверы Antigravity не сообщают расход встроенных моделей, поэтому токены оцениваются по длине текста (около 1 токена на иероглиф, иначе 4 символа на токен); новые языковые серверы и свои API передают фактический расход.",
+      optBuiltin: "Встроенные модели", optCustom: "Сторонние модели", optBuiltinShort: "встроенная", optCustomShort: "сторонняя", optCounted: "в сессии", optSeparate: "отдельно", optTagCustom: "Сторонняя · не входит", optRunsShort: "Запуски", optSumLine: "{n} зап. · {t} · {c}", optNone: "Не использовались", optInTotal: "вкл. оптимизатор {v}", optSrcLine: "IDE {i} · Клиент {c}", optCountedNote: "Запуски оптимизатора на встроенных моделях (свои модели Antigravity, та же квота) входят в итоги выше; сторонние модели считаются отдельно и не входят.", optCatalogNote: "Сторонние модели оценены по официальным публичным ценам models.dev; посредники и перепродавцы могут брать иначе. Только для справки.", optCatalogHint: "Официальная цена models.dev, для справки", todayAvg: "Среднее за сегодня", openMonitorHint: "Открыть Agy-Proxy · Монитор сессий в клиенте", speedOpen: "Скорость и длительность каждого хода этой сессии", speedTitle: "Скорость вывода по ходам", speedAvg: "Среднее", speedMedian: "Медиана", speedMax: "Быстрее всего", speedMin: "Медленнее всего", speedTtftAvg: "Средн. первый токен", speedGenTotal: "Всего генерации", speedCol: "Скорость", speedDur: "Время", speedOut: "Вывод", speedBack: "К обзору", speedEmpty: "Пока нет ходов с измеримой скоростью", speedNote: "Время = ожидание первого токена + генерация; скорость = токены вывода ÷ время генерации. Только основная сессия, без субагентов и оптимизатора.",
       switchLanguage: "Сменить язык", langName: "Русский", navProxy: "Настройки прокси", navMonitor: "Монитор сессий", navToggle: "Развернуть или свернуть меню Agy-Proxy",
       // Плавающее окно самопроверки сети
       netTitle: "Самопроверка сети", netSubFail: "Цепочка прокси не работает; Agent может быть без сети", netSubOk: "Цепочка прокси работает", netSubFixing: "Исправление…", netSubDone: "Исправлено; вступит в силу после перезапуска", netSubNoFix: "Автоматическое исправление недоступно", netSubRestarting: "Перезапуск…", netSubChecking: "Проверка…",
@@ -777,6 +780,26 @@
   }
 
   /** 侧栏菜单插入锚点的最大上移层数（#199） */
+  /**
+   * 口径 A：把内置模型的语义优化消耗并入会话 / 今日 / 区间合计（第三方模型不并入，界面另行单列）。
+   * 依据：内置模型经语言服务器 GetModelResponse 调用，消耗与聊天同一份额度，但不产生会话记录，并入不会重复计算。
+   * data 为会话摘要 / 今日 / 区间数据（含 totals、cost、costPartial）；sub 为用量账本 byProvider.builtin。
+   * 返回新对象（不改入参），附 optBuiltin 小计供界面注明「含语义优化」；sub 为空或没有 Token 时原样返回；请求数（reqs）不变，仍是聊天轮次。纯函数。
+   */
+  function mergeOptBuiltin(data, sub) {
+    if (!data || !sub || !(Number(sub.total) > 0)) return data;
+    const t = data.totals || {};
+    const plus = (a, b) => (typeof a === "number" ? a : 0) + (Number(b) || 0);
+    const totals = { ...t, input: plus(t.input, sub.input), cache: plus(t.cache, sub.cache), output: plus(t.output, sub.output) };
+    totals.total = totals.input + totals.cache + totals.output;
+    const hasBase = typeof data.cost === "number" && Number.isFinite(data.cost);
+    const hasOpt = typeof sub.cost === "number" && Number.isFinite(sub.cost);
+    const cost = hasBase || hasOpt ? Math.round(((hasBase ? data.cost : 0) + (hasOpt ? sub.cost : 0)) * 10000) / 10000 : null;
+    // 任一部分缺价（或一方有价一方无价）都标部分计价
+    const costPartial = Boolean(data.costPartial || sub.costPartial || (cost !== null && (!hasBase || !hasOpt)));
+    return { ...data, totals, cost, costPartial, optBuiltin: { runs: sub.runs || 0, calls: sub.calls || 0, total: Number(sub.total) || 0, cost: hasOpt ? sub.cost : null } };
+  }
+
   const NAV_ANCHOR_MAX_UP = 3;
 
   /**
@@ -793,6 +816,7 @@
   }
 
   return Object.freeze({
+    mergeOptBuiltin,
     navAnchorLevels,
     navPlacementDecision,
     STYLES,

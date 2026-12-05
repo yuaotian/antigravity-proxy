@@ -558,6 +558,12 @@ class SummaryData {
       input: add(s.input, r.input), cache: add(s.cache, r.cache), output: add(s.output, r.output), reqs: s.reqs + r.reqs,
     }), { input: null, cache: null, output: null, reqs: 0 });
     const cost = costOf(rows, prices);
+    // 今日吐字速度与首字均值（新对话的今日概览用）：算法与 buildSessionSummary 的会话均值一致——速度按输出 Token 总数 ÷ 生成总时长加权
+    let decodeOut = 0, decodeMs = 0, ttftSum = 0, ttftN = 0;
+    for (const t of all) {
+      if (t.output !== null && t.decodeMs !== null && t.decodeMs > 0) { decodeOut += t.output; decodeMs += t.decodeMs; }
+      if (t.ttftMs !== null) { ttftSum += t.ttftMs; ttftN += 1; }
+    }
     const value = {
       since,
       sampledAt: now,
@@ -567,6 +573,10 @@ class SummaryData {
       byModel: rows,
       cost: cost ? cost.usd : null,
       costPartial: cost ? cost.partial : false,
+      avg: {
+        tps: decodeMs > 0 ? Math.round((decodeOut / decodeMs) * 10000) / 10 : null,
+        ttftMs: ttftN > 0 ? Math.round(ttftSum / ttftN) : null,
+      },
       unknownTs,
     };
     this.todayCache = { key, value };

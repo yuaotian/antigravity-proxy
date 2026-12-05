@@ -139,6 +139,12 @@
     periodsAt: 0,
     /** 区间接口请求失败（旧版插件没有该接口等）：此时“加载中”不再一直显示 */
     periodsFailed: false,
+    /**
+     * 语义优化用量（/v1/optimizer/usage）按会话缓存：键为会话 ID，新对话为 "-"；值的 usage 含本会话 / 今天 / 区间，各段带内置 / 第三方小计。
+     * 摘要位与弹层共用，保证「内置计入合计、第三方单列」的口径在两处一致。
+     * @type {Map<string, { at: number, usage: any }>}
+     */
+    optUsage: new Map(),
     quota: /** @type {any[]} */ ([]),
     quotaAt: 0,
     quotaError: false,
@@ -395,6 +401,18 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-mrow-t .agp-vl{flex:0 0 auto;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
 .agp-mrow-t .agp-vl b{font-weight:600;color:var(--agp-fg)}
 .agp-mrow-t .agp-opt-tag{flex:0 0 auto;font-size:9.5px;line-height:15px}
+.agp-badge.agp-opt-sep{background:color-mix(in srgb,var(--agp-src-client) 22%,transparent)}
+.agp-opt-sum{margin-top:-5px;overflow-wrap:anywhere}
+.agp-opt-g{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-radius:10px;background:var(--agp-tile)}
+.agp-opt-g.agp-opt-empty{flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
+.agp-opt-gh{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px;font-weight:600;color:var(--agp-fg2)}
+.agp-opt-gh .agp-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-opt-gh .agp-badge{flex:0 0 auto;font-weight:500}
+.agp-opt-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+@container (max-width:250px){.agp-opt-stats{grid-template-columns:1fr 1fr}}
+.agp-opt-st{display:flex;flex-direction:column;min-width:0}
+.agp-opt-st b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:600;line-height:1.3;color:var(--agp-fg);font-variant-numeric:tabular-nums}
+.agp-opt-st span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;color:var(--agp-fg3)}
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
@@ -976,10 +994,30 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   /** 摘要取值所需的上下文 */
   function valueCtx(pane) {
-    const cached = pane.id ? state.sessions.get(pane.id) : null;
-    const session = cached ? cached.data : null;
     const groupId = Core.groupIdForModel(paneModelLabel(pane), state.quota);
-    return { lang: state.lang, unit: state.config.unit, session, today: state.today, quota: state.quota, groupId, isNew: paneIsNew(pane) };
+    // 口径 A：会话与今日的合计并入内置模型的语义优化消耗（第三方不并入），摘要位与弹层取同一份
+    return { lang: state.lang, unit: state.config.unit, session: sessionData(pane), today: todayData(), quota: state.quota, groupId, isNew: paneIsNew(pane) };
+  }
+
+  /** 本会话数据（已并入内置语义优化）；没有会话记录时原样返回（新对话走今日视图） @param {any} pane */
+  function sessionData(pane) {
+    const cached = pane && pane.id ? state.sessions.get(pane.id) : null;
+    const s = cached ? cached.data : null;
+    const u = optOf(pane);
+    return s && s.totals ? Core.mergeOptBuiltin(s, builtinOf(u && u.session)) : s;
+  }
+  /** 今日数据（已并入内置语义优化） */
+  function todayData() {
+    return state.today ? Core.mergeOptBuiltin(state.today, builtinOf(optToday())) : state.today;
+  }
+  /** 区间数据（已并入内置语义优化）：会话 / 今天 / 近 3 / 7 / 30 天 @param {any} pane @param {string} period */
+  function periodData(pane, period) {
+    if (period === "session") return sessionData(pane);
+    const base = rangeData(period);
+    if (!base) return base;
+    const u = optOf(pane) || (period === "today" ? { today: optToday() } : null);
+    const a = u ? (period === "today" ? u.today : (u.ranges || {})[period]) : null;
+    return Core.mergeOptBuiltin(base, builtinOf(a));
   }
 
   /** 生成摘要按钮内容；返回 { nodes, aria, key }，key 用于跳过无变化的重绘 */
@@ -1365,8 +1403,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   async function loadActivity() {
     // 每次刷新活动数据时顺带刷新 Token 统计（内部自带去抖，只在桌面端会话概览打开时才请求）
     void loadBreakdown();
-    // 语义优化的消耗（本机用量账本，内部去抖）
-    void loadOptUsage();
+    // 语义优化的消耗（本机用量账本，按会话缓存，内部去抖）
+    refreshOpenOpt();
     const o = state.open;
     if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
     const id = o.pane.id;
@@ -1491,80 +1529,133 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   /**
-   * 语义优化（提示词优化）的消耗：/v1/optimizer/usage 读本机用量账本（IDE 与客户端共用，只有数值与元数据）。
-   * 会话概览打开时取「本会话 + 今天」；新对话没有会话 ID，只取今天。旧版数据桥没有该接口（404）时保持 null，区块不显示。
+   * 语义优化（提示词优化）的消耗：/v1/optimizer/usage 读本机用量账本（IDE 与客户端共用，只有数值与元数据），按会话缓存到 state.optUsage。
+   * 新对话没有会话 ID，键为 "-"（只用其中的今天 / 区间）。同一键 8 秒内只请求一次；旧版数据桥没有该接口（404）时记 null，区块不显示、合计不并入。
+   * @param {string} id 会话 ID（新对话传空） @param {boolean} [force] 跳过去抖
+   * @returns {Promise<boolean>} 是否拿到了新结果（调用方据此决定是否重绘）
    */
-  let optSeq = 0;
-  async function loadOptUsage() {
-    const o = state.open;
-    // 会话概览（语义优化区块）与额度与用量（模型消耗占比并入语义优化）都要用
-    if (!o || !(o.kind === "title" || o.kind === "usage" || mergedOf(o)) || o.editing || document.visibilityState !== "visible") return;
-    const id = paneIsNew(o.pane) ? "" : (o.pane.id || "");
-    // 去抖：同一会话 8 秒内只请求一次
-    if (o.optKey === (id || "-") && Date.now() - o.optAt < 8000) return;
-    o.optKey = id || "-"; o.optAt = Date.now();
-    const seq = ++optSeq;
-    const json = await bridgeFetch("/v1/optimizer/usage?id=" + encodeURIComponent(id), undefined, true);
-    if (seq !== optSeq || state.open !== o || (paneIsNew(o.pane) ? "" : (o.pane.id || "")) !== id || state.destroyed) return;
-    o.optUsage = json && json.ok && json.usage ? json.usage : null;
-    renderPop();
+  const optSeqs = new Map();
+  async function loadOptUsage(id, force) {
+    const key = id || "-";
+    const c = state.optUsage.get(key);
+    if (state.destroyed || state.bridges.length === 0 || (!force && c && Date.now() - c.at < 8000)) return false;
+    const seq = (optSeqs.get(key) || 0) + 1;
+    optSeqs.set(key, seq);
+    // 先记下请求时间，避免并发轮询重复请求
+    state.optUsage.set(key, { at: Date.now(), usage: c ? c.usage : null });
+    const json = await bridgeFetch("/v1/optimizer/usage?id=" + encodeURIComponent(id || ""), undefined, true);
+    if (optSeqs.get(key) !== seq || state.destroyed) return false;
+    // 网络失败（json 为 null）保留上一份，避免数字闪烁；接口明确返回失败或旧版数据桥没有该接口时记 null
+    state.optUsage.set(key, { at: Date.now(), usage: json ? (json.ok && json.usage ? json.usage : null) : (c ? c.usage : null) });
+    return true;
   }
-  /** 面板指纹里的语义优化部分：次数、Token、费用与最近一条的时间 @param {any} o */
+  /** 某个输入框对应的语义优化用量（新对话取 "-" 键） @param {any} pane */
+  function optOf(pane) {
+    if (!pane) return null;
+    const c = state.optUsage.get(paneIsNew(pane) ? "-" : (pane.id || "-"));
+    return c ? c.usage : null;
+  }
+  /** 今天的语义优化用量：今天是全局的，取最近一次拿到的任一份 */
+  function optToday() {
+    let best = null;
+    for (const c of state.optUsage.values()) if (c.usage && c.usage.today !== undefined && (!best || c.at > best.at)) best = c;
+    return best ? best.usage.today : null;
+  }
+  /** 某段用量里的内置小计（旧版数据桥没有 byProvider 时为 null：不并入，避免把第三方误算进来） @param {any} a */
+  const builtinOf = (a) => (a && a.byProvider && a.byProvider.builtin && a.byProvider.builtin.total > 0 ? a.byProvider.builtin : null);
+  /** 打开中的面板顺带刷新它的语义优化用量（内部去抖）；拿到新结果才重绘 */
+  function refreshOpenOpt() {
+    const o = state.open;
+    if (!o || o.editing || document.visibilityState !== "visible") return;
+    void loadOptUsage(paneIsNew(o.pane) ? "" : (o.pane.id || "")).then((changed) => { if (changed) renderAll(); });
+  }
+  /** 面板指纹里的语义优化部分：次数、Token、费用、最近一条的时间与折叠状态 @param {any} o */
   function optFingerprint(o) {
-    const u = o && o.optUsage;
+    const u = o && optOf(o.pane);
     if (!u) return null;
-    const pick = (/** @type {any} */ a) => (a ? [a.runs, a.total, a.cost, a.recent && a.recent[0] ? a.recent[0].at : 0] : null);
+    const pick = (/** @type {any} */ a) => (a ? [a.runs, a.total, a.cost, a.recent && a.recent[0] ? a.recent[0].at : 0, a.byProvider ? [a.byProvider.builtin.total, a.byProvider.custom.total, a.byProvider.custom.cost] : null] : null);
     const r = u.ranges || {};
-    return [pick(u.session), pick(u.today), pick(r.d3), pick(r.d7), pick(r.d30)];
+    return [pick(u.session), pick(u.today), pick(r.d3), pick(r.d7), pick(r.d30), Boolean(o.pane.optOpen_session), o.pane.optOpen_today !== false];
   }
 
   /**
-   * 额度与用量：当前区间的语义优化按模型分组（旧版数据桥没有 ranges / byModel 时为空数组）。
-   * 行上标 opt（显示「语义优化」标签）与 est（内置模型按字数估算，带 ≈）。
-   * @param {any} o @param {string} period
+   * 额度与用量 / 今日概览：当前区间的语义优化按模型分组（旧版数据桥没有 ranges / byModel 时为空数组）。
+   * 行上标 opt（显示标签）、pv（builtin 已并入合计；custom 第三方不并入）与 est（按字数估算，带 ≈）。
+   * @param {any} u 语义优化用量 @param {string} period
    */
-  function optModelRows(o, period) {
-    const u = o && o.optUsage;
+  function optModelRows(u, period) {
     if (!u) return [];
     const a = period === "session" ? u.session : period === "today" ? u.today : (u.ranges || {})[period];
-    return a && Array.isArray(a.byModel) ? a.byModel.filter((r) => r && r.total > 0).map((r) => ({ ...r, opt: true })) : [];
+    return a && Array.isArray(a.byModel) ? a.byModel.filter((r) => r && r.total > 0).map((r) => ({ ...r, opt: true, pv: r.pv === "custom" ? "custom" : "builtin" })) : [];
   }
+
+  /** 一行摘要：「2 次 · 144K · $0.12」（费用缺价时为「无匹配价目」） @param {any} g @param {boolean} est */
+  function optSumText(g, est) {
+    const ap = est ? "≈" : "";
+    const cost = isNum(g.cost) ? ap + Core.formatUsd(g.cost) : L("noPrice");
+    return L("optSumLine", { n: g.runs, t: ap + tok(g.total), c: cost });
+  }
+
   /**
-   * 「语义优化」区块：本会话（scope = session）或今天（新对话的今日视图）有记录时才显示。
-   * 自定义接口与较新的语言服务器取接口返回的真实用量；旧版语言服务器不返回内置模型用量时按字数估算，带 ≈；不计入会话 Token。
+   * 一个来源（内置 / 第三方）的小计：标题行（名称 + 是否计入的徽标）+ 四格紧凑数值（次数、Token、折算费用、耗时）+ 细构成条。
+   * @param {"builtin" | "custom"} pv @param {any} g byProvider 里的小计
+   */
+  function optGroupView(pv, g) {
+    const head = h("div", { class: "agp-opt-gh" },
+      h("i", { class: "agp-dot", style: { background: `var(${pv === "custom" ? "--agp-src-client" : "--agp-src-ide"})` } }),
+      h("span", { class: "agp-nm", text: L(pv === "custom" ? "optCustom" : "optBuiltin") }),
+      h("span", { class: `agp-badge${pv === "custom" ? " agp-opt-sep" : ""}`, text: L(pv === "custom" ? "optSeparate" : "optCounted") }));
+    if (!g || !(g.runs > 0 || g.total > 0)) return h("div", { class: "agp-opt-g agp-opt-empty" }, head, h("span", { class: "agp-note", text: L("optNone") }));
+    const ap = g.estimated ? "≈" : "";
+    // 第三方用 models.dev 官方价（近似匹配时 ≈）；内置用价目表
+    const cap = g.costApprox ? "≈" : ap;
+    const stat = (label, value, title) => h("div", { class: "agp-opt-st", title: title || null }, h("b", { text: value }), h("span", { text: label }));
+    const fails = g.failed || 0;
+    const parts = `${L("input")} ${tok(g.input)} · ${L("cacheRead")} ${tok(g.cache)} · ${L("output")} ${tok(g.output)}`;
+    return h("div", { class: "agp-opt-g" }, head,
+      h("div", { class: "agp-opt-stats" },
+        stat(L("optRunsShort"), String(g.runs), fails ? L("optFails", { n: fails }) : ""),
+        stat("Token", ap + tok(g.total), `${parts} · ${L("optCalls", { n: g.calls })}`),
+        stat(L("cost"), isNum(g.cost) ? cap + Core.formatUsd(g.cost) : "—", isNum(g.cost) ? L(g.costCatalog ? "optCatalogHint" : g.costPartial ? "costPartial" : "costHint") : L("noPrice")),
+        stat(L("optTime"), `${Core.formatSeconds(g.ms)}s`, g.runs ? L("avg", { v: `${Core.formatSeconds(g.ms / g.runs)} s` }) : "")),
+      h("div", { class: "agp-stack agp-thin", role: "img", "aria-label": parts, title: parts },
+        ...[[g.input, "--agp-s-in"], [g.cache, "--agp-s-cache"], [g.output, "--agp-s-out"]].filter(([v]) => v > 0).map(([v, c]) => h("i", { style: { flex: `${v} 1 0`, background: `var(${c})` } }))));
+  }
+
+  /**
+   * 「语义优化」区块（口径 A：内置模型的消耗已并入上方合计，第三方单独计算、不并入）。
+   * scope = session：本会话视图，放在面板最底部、默认折叠（用户第一眼先看会话本身的消耗）；scope = today：新对话的今日视图，同样在最底部、默认展开。
+   * 折叠时标题下给一行摘要；展开后按来源分两组，再附来源 / 模式、最近记录与价目说明。
    * @param {any} o @param {"session" | "today"} scope
    */
   function optUsageView(o, scope) {
-    const u = o && o.optUsage;
+    const u = o && optOf(o.pane);
     const a = u && (scope === "today" ? u.today : u.session);
     if (!a || !a.runs) return null;
-    const ap = a.estimated ? "≈" : "";
-    const src = (/** @type {string} */ k) => (a.bySource && a.bySource[k]) || { runs: 0, total: 0 };
-    const ide = src("ide");
-    const cli = src("client");
-    const fails = (a.failed || 0) + (a.cancelled || 0);
-    const tiles = h("div", { class: "agp-tiles" },
-      tile({ ic: "spark", label: L("optRuns"), value: String(a.runs), sub: L("optModes", { n: a.normal, d: a.deep }) + (fails ? ` · ${L("optFails", { n: fails })}` : "") }),
-      tile({ ic: "data", label: L("optTokens"), value: ap + tok(a.total), sub: L("optCalls", { n: a.calls }) + (a.thinking > 0 ? ` · ${L("thinkingOf", { v: tok(a.thinking) })}` : "") }),
-      tile({ ic: "cost", cls: "agp-k-mut", label: L("cost"), value: isNum(a.cost) ? ap + Core.formatUsd(a.cost) : "—", sub: isNum(a.cost) ? L(a.costPartial ? "costPartial" : "costHint") : L("noPrice"), sm: true }),
-      tile({ ic: "timer", cls: "agp-k-mut", label: L("optTime"), value: Core.formatSeconds(a.ms), unit: "s", sub: L("avg", { v: `${Core.formatSeconds(a.ms / a.runs)} s` }), sm: true }));
-    // 来源分布：IDE / 客户端各自的次数与 Token
-    const bySource = [
-      flexStack([{ v: ide.total, c: "--agp-src-ide" }, { v: cli.total, c: "--agp-src-client" }], L("optBySource")),
-      h("div", { class: "agp-legend" },
-        lg("--agp-src-ide", "IDE", L("optSrcVal", { n: ide.runs, t: ap + tok(ide.total) })),
-        lg("--agp-src-client", L("optClient"), L("optSrcVal", { n: cli.runs, t: ap + tok(cli.total) }))),
-    ];
+    // 旧版数据桥没有 byProvider：整笔按内置显示（与旧版口径一致），不再拆分
+    const bp = a.byProvider || { builtin: { ...a, ok: a.ok, failed: (a.failed || 0) + (a.cancelled || 0) }, custom: null };
+    const open = scope === "today" ? o.pane.optOpen_today !== false : Boolean(o.pane.optOpen_session);
+    const sum = [bp.builtin && bp.builtin.runs ? `${L("optBuiltin")} ${optSumText(bp.builtin, bp.builtin.estimated)}` : "", bp.custom && bp.custom.runs ? `${L("optCustom")} ${optSumText(bp.custom, bp.custom.estimated || bp.custom.costApprox)}` : ""].filter(Boolean).join(" ｜ ");
+    const fold = h("button", { type: "button", class: "agp-fold-btn", "data-act": "optFold", "data-id": scope, "data-fkey": `opt:${scope}`, "aria-expanded": String(open) },
+      icon("spark", 14), L(scope === "today" ? "optTitleToday" : "optTitle"), h("span", { class: "agp-grow" }), icon(open ? "chevUp" : "chevDown", 14));
+    const sumLine = h("p", { class: "agp-note agp-opt-sum", text: sum });
+    if (!open) return h("section", { class: "agp-sec agp-opt" }, fold, sumLine);
     const recent = Array.isArray(a.recent) && a.recent.length
       ? h("ul", { class: "agp-event-list" }, a.recent.map((r) => h("li", { text: [
-        Core.formatClock(r.at), L(r.mode === "deep" ? "optDeep" : "optNormal"), r.src === "client" ? L("optClient") : "IDE", r.model || "—",
+        Core.formatClock(r.at), L(r.mode === "deep" ? "optDeep" : "optNormal"), r.src === "client" ? L("optClient") : "IDE",
+        `${L(r.provider === "custom" ? "optCustomShort" : "optBuiltinShort")} ${r.model || "—"}`,
         (r.est ? "≈" : "") + tok(r.total), `${Core.formatSeconds(r.ms)} s`, L(r.result === "ok" ? "eventOk" : r.result === "cancelled" ? "optCancelled" : "eventFailed"),
       ].join(" · ") })))
       : null;
-    return h("div", { class: "agp-sec" }, secH("spark", L(scope === "today" ? "optTitleToday" : "optTitle"), L("optNotCounted")),
-      tiles, composition(a, L("optTitle")), h("div", { class: "agp-mcp-t", text: L("optBySource") }), bySource,
+    const src = (/** @type {string} */ k) => (a.bySource && a.bySource[k]) || { runs: 0, total: 0 };
+    const fails = (a.failed || 0) + (a.cancelled || 0);
+    const meta = [L("optSrcLine", { i: src("ide").runs, c: src("client").runs }), L("optModes", { n: a.normal, d: a.deep }), fails ? L("optFails", { n: fails }) : ""].filter(Boolean).join(" · ");
+    const notes = [L("optCountedNote"), bp.custom && bp.custom.costCatalog ? L("optCatalogNote") : "", a.estimated ? L("optEstNote") : ""].filter(Boolean);
+    return h("section", { class: "agp-sec agp-opt" }, fold,
+      optGroupView("builtin", bp.builtin), optGroupView("custom", bp.custom),
+      h("p", { class: "agp-note", text: meta }),
       recent ? h("div", { class: "agp-mcp-t", text: L("optRecent") }) : null, recent,
-      a.estimated ? h("p", { class: "agp-note", text: L("optEstNote") }) : null);
+      ...notes.map((t) => h("p", { class: "agp-note", text: t })));
   }
 
   /** 步骤内 MCP 调用详情：仅桌面端显示；开关关闭时只给一行提示（不发请求），展开某条才显示参数与返回值。全部用 textContent 构造，不拼 HTML */
@@ -1595,7 +1686,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
    */
   function modelShare(rows, empty) {
     const total = rows.reduce((a, r) => a + (r.total || 0), 0);
-    // 有语义优化的行时在区块下方说明：这些行不计入上方的合计（与会话概览「不计入会话 Token」口径一致）
+    // 有语义优化的行时在区块下方说明口径：内置的已计入上方合计，第三方的单独计算、不计入
     const hasOpt = rows.some((r) => r.opt);
     const items = rows.map((r) => {
       const share = total > 0 ? ((r.total || 0) / total) * 100 : 0;
@@ -1603,7 +1694,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       const ap = r.est ? "≈" : "";
       return h("div", { class: "agp-mrow" },
         h("div", { class: "agp-mrow-t" }, h("span", { class: "agp-nm", text: r.model, title: r.opt ? `${r.model} · ${L("optTitle")}` : r.model }),
-          r.opt ? h("span", { class: "agp-badge agp-opt-tag", text: L("optTag") }) : null,
+          // 内置：「语义优化」标签（已计入合计）；第三方：「第三方·不计入」标签（单独计算）
+          r.opt ? h("span", { class: `agp-badge agp-opt-tag${r.pv === "custom" ? " agp-opt-sep" : ""}`, text: L(r.pv === "custom" ? "optTagCustom" : "optTag") }) : null,
           h("span", { class: "agp-vl" }, h("b", { text: `${Math.round(share)}%` }), ` · ${ap}${tok(r.total)}${isNum(r.costUsd) ? ` · ${ap}${Core.formatUsd(r.costUsd)}` : ""}`)),
         h("div", { class: "agp-mbar", role: "img", "aria-label": `${r.model} ${Math.round(share)}%` }, h("i", { style: { width: `${share.toFixed(1)}%` } })),
         h("div", { class: "agp-mrow-s", text: `${L("input")} ${tok(r.input)} · ${L("cacheRead")} ${tok(r.cache)} · ${L("output")} ${tok(r.output)} · ${L("requests", { n: r.reqs })}` }));
@@ -1619,28 +1711,37 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
    * 没有单会话数据的指标（上下文、速度、逐轮、活动）不显示，不用 0 充数。
    */
   function todayBody() {
-    const td = state.today;
+    // 口径 A：今日合计已并入内置模型的语义优化消耗
+    const td = todayData();
     const tt = td && td.totals;
     const emptyText = state.bridgeDown ? bridgeDownText() : (td ? L("noData") : L("loading"));
     const costOk = td && isNum(td.cost);
+    const optIn = td && td.optBuiltin ? ` · ${L("optInTotal", { v: tok(td.optBuiltin.total) })}` : "";
+    const avg = td && td.avg;
     const hero = h("div", { class: "agp-tiles" },
-      tile({ ic: "data", label: L("tokenTotal"), value: tt ? tok(tt.total) : "—", sub: tt ? `${L("requests", { n: td.reqs })} · ${L("todayConvs", { n: td.conversations })}` : emptyText }),
-      tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(td.cost) : "—", sub: costOk ? L(td.costPartial ? "costPartial" : "costHint") : L("noPrice") }));
+      tile({ ic: "data", label: L("tokenTotal"), value: tt ? tok(tt.total) : "—", sub: tt ? `${L("requests", { n: td.reqs })} · ${L("todayConvs", { n: td.conversations })}${optIn}` : emptyText }),
+      tile({ ic: "cost", label: L("cost"), value: costOk ? Core.formatUsd(td.cost) : "—", sub: costOk ? L(td.costPartial ? "costPartial" : "costHint") : L("noPrice") }),
+      // 新对话也显示吐字速度：今日全部会话的均值（与「Token 合计」同为今日口径）；旧版数据桥没有 avg 时显示「—」
+      tile({ ic: "bolt", cls: "agp-k-mut", label: L("speed"), value: Core.formatSpeed(avg && avg.tps), unit: "tok/s", sub: L("todayAvg"), sm: true }),
+      tile({ ic: "timer", cls: "agp-k-mut", label: L("ttft"), value: Core.formatSeconds(avg && avg.ttftMs), unit: "s", sub: L("todayAvg"), sm: true }));
     const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(tt || null, L("composition")));
-    const rows = td && Array.isArray(td.byModel) ? td.byModel : [];
-    const models = modelShare(rows, !tt || rows.length === 0);
+    // 模型消耗占比并入今天的语义优化：内置的计入合计，第三方的带标签单列
+    const baseRows = td && Array.isArray(td.byModel) ? td.byModel : [];
+    const optRows = optModelRows(optOf(state.open && state.open.pane), "today");
+    const rows = optRows.length ? [...baseRows, ...optRows].sort((a, b) => ((b.total || 0) - (a.total || 0)) || ((b.reqs || 0) - (a.reqs || 0))) : baseRows;
+    const models = modelShare(rows, (!tt || baseRows.length === 0) && !optRows.length);
     const foot = h("footer", { class: "agp-pop-f" },
       h("span", { text: state.note || L("updatedAt", { t: td && td.sampledAt ? Core.formatClock(td.sampledAt) : "—" }) }),
       state.client ? h("span", { class: "agp-manual", text: L("localMonitorHint") }) : h("button", { type: "button", class: "agp-btn", "data-act": "monitor", "data-fkey": "monitor" }, icon("open", 14), L("openMonitor")));
-    // 新对话：今天全部的语义优化合计（有记录才显示）
+    // 新对话：今天全部的语义优化合计（有记录才显示），放在最下面、默认展开，不压在今日合计之上
     return { body: h("div", { class: "agp-pop-b" }, hero, h("p", { class: "agp-note", text: L("todayHint") }), comp, models, optUsageView(state.open, "today")), foot };
   }
 
   function topBody(pane) {
     // 新对话（或本会话尚无记录）：改显示「今日」全部会话的合计，开始对话 / 选择旧对话后会按新 pane.id 自动切回本会话
     if (paneIsNew(pane)) return todayBody();
-    const cached = pane.id ? state.sessions.get(pane.id) : null;
-    const s = cached ? cached.data : null;
+    // 口径 A：本会话合计（Token、构成、折算费用）已并入内置模型的语义优化消耗；逐轮、上下文、速度仍只算聊天本身
+    const s = sessionData(pane);
     const t = s && s.totals;
     const last = s && s.last;
     const avg = s && s.avg;
@@ -1652,7 +1753,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const kidTile = kidTotals.length ? tile({ ic: "stacks", label: L("subTokens"), value: tok(kidSum), sub: L("subTokensSub", { n: kidTotals.length, p: nd || !t.total ? "—" : `${((kidSum / t.total) * 100).toFixed(1)}%` }) }) : null;
 
     const hero = h("div", { class: "agp-tiles" },
-      tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) }),
+      tile({ ic: "data", label: L("sessionTokens"), value: nd ? "—" : tok(t.total), sub: nd ? emptyText : L("turnsCount", { n: s.reqs }) + (s.optBuiltin ? ` · ${L("optInTotal", { v: tok(s.optBuiltin.total) })}` : "") }),
       tile({ ic: "bolt", label: L("speed"), value: Core.formatSpeed(last && last.tps), unit: "tok/s", sub: `${L("lastAvg")} ${Core.formatSpeed(avg && avg.tps)}` }), kidTile);
 
     const comp = h("div", { class: "agp-sec" }, secH("chart", L("composition"), L("cacheNotInInput")), composition(t, L("composition")),
@@ -1702,8 +1803,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 桌面端：Token 统计放在概览卡片之后（IDE 端返回 null，不渲染）
     const tkStats = tokenStatsView(state.open);
     // 桌面端：子智能体记录（最近在前，可展开看各自的步骤与用量）放在概览卡片之后
-    // 语义优化（本会话有记录时才显示）放在概览卡片之后
-    return { body: h("div", { class: "agp-pop-b" }, hero, optUsageView(state.open, "session"), subRecordsView(pane), tkStats, activity, comp, turns, ctx, live), foot };
+    // 语义优化（本会话有记录时才显示）放在最底部、默认折叠：用户第一眼先看会话本身的消耗
+    return { body: h("div", { class: "agp-pop-b" }, hero, subRecordsView(pane), tkStats, activity, comp, turns, ctx, live, optUsageView(state.open, "session")), foot };
   }
 
   // ============================================================
@@ -1725,7 +1826,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const isNew = ctx.isNew;
     const period = effectivePeriod(state.open, isNew);
     const sess = ctx.session;
-    const data = period === "session" ? sess : rangeData(period);
+    // 口径 A：区间合计并入内置模型的语义优化消耗（第三方只在模型占比里带标签单列）
+    const data = periodData(pane, period);
     const totals = data && data.totals;
     const rows = data && Array.isArray(data.byModel) ? data.byModel : [];
     const empty = !totals || rows.length === 0;
@@ -1744,7 +1846,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       composition(empty ? null : totals, L(periodTitleKey)));
 
     // 模型消耗占比并入语义优化（调用内置 AGY / 第三方模型）的消耗：会话数据与语义优化账本合并后按 Token 降序
-    const optRows = optModelRows(state.open, period);
+    const optRows = optModelRows(optOf(pane), period);
     const shareRows = optRows.length ? [...rows, ...optRows].sort((a, b) => ((b.total || 0) - (a.total || 0)) || ((b.reqs || 0) - (a.reqs || 0))) : rows;
     const models = modelShare(shareRows, empty && !optRows.length);
 
@@ -1837,7 +1939,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       loadToday().then(renderAll);
       loadPeriods().then(renderAll);
       // 「模型消耗占比」并入语义优化（内置 / 第三方模型）的消耗：额度与用量打开时也取一次本机用量账本
-      if (kind === "usage") void loadOptUsage();
+      if (kind === "usage") refreshOpenOpt();
     }
     if (pane.id) loadSession(pane.id).then(renderAll);
   }
@@ -2038,6 +2140,11 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         cycleLang();
         break;
       }
+      case "optFold":
+        // 语义优化区块折叠 / 展开（按输入框只存内存）：本会话视图默认折叠，新对话的今日视图默认展开
+        if (id === "today") o.pane.optOpen_today = o.pane.optOpen_today === false;
+        else o.pane.optOpen_session = !o.pane.optOpen_session;
+        break;
       case "activity":
         o.pane.activityExpanded = !o.pane.activityExpanded;
         // 仍是同一会话时可复用新鲜采样；归属改变由 scan/setBridges 清除。
@@ -3390,6 +3497,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (sec % (CONFIG_POLL_MS / 1000) === 0) loadConfig().then(renderAll);
     if (sec % (TODAY_POLL_MS / 1000) === 0) {
       loadToday().then(renderAll);
+      // 语义优化用量：摘要位的今日 / 本会话合计按口径 A 并入内置模型的消耗，与今日用量同频刷新；不再显示的会话缓存顺手清掉
+      const keys = new Set(["-", ...Array.from(state.panes.values()).map((p) => (paneIsNew(p) ? "-" : p.id || "-"))]);
+      for (const k of Array.from(state.optUsage.keys())) if (!keys.has(k)) state.optUsage.delete(k);
+      for (const k of keys) void loadOptUsage(k === "-" ? "" : k).then((changed) => { if (changed) renderAll(); });
       // 区间用量只在面板打开时刷新，避免没人看时反复扫会话库
       if (state.open) loadPeriods().then(renderAll);
     }

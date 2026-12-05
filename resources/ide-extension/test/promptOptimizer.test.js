@@ -1042,8 +1042,35 @@ test("页面与配置一致：动画风格清单与配置枚举相同；会话�
   for (const k of ["optTitle", "optTitleToday", "optNotCounted", "optRuns", "optModes", "optFails", "optTokens", "optCalls", "optTime", "optBySource", "optClient", "optSrcVal", "optRecent", "optDeep", "optNormal", "optCancelled", "optEstNote"]) {
     for (const lang of ["zh", "en", "ru"]) assert.notEqual(SummaryCore.t(lang, k), k, `${lang}.${k}`);
   }
+  // 口径 A（内置计入、第三方单列）、吐字速度明细与客户端页脚按钮的新词条：三语齐全
+  for (const k of ["optBuiltin", "optCustom", "optBuiltinShort", "optCustomShort", "optCounted", "optSeparate", "optTagCustom", "optRunsShort", "optSumLine", "optNone", "optInTotal", "optSrcLine", "optCountedNote", "optCatalogNote", "optCatalogHint", "todayAvg", "openMonitorHint",
+    "speedOpen", "speedTitle", "speedAvg", "speedMedian", "speedMax", "speedMin", "speedTtftAvg", "speedGenTotal", "speedCol", "speedDur", "speedOut", "speedBack", "speedEmpty", "speedNote"]) {
+    for (const lang of ["zh", "en", "ru"]) assert.notEqual(SummaryCore.t(lang, k), k, `${lang}.${k}`);
+  }
   const summary = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
   assert.ok(summary.includes('"/v1/optimizer/usage?id="'));
+});
+
+test("口径 A：mergeOptBuiltin 只并入内置语义优化（Token、构成、费用），请求数不变；缺价标部分计价；无内置用量原样返回", () => {
+  const SummaryCore = require("../../shared/summary-core.js");
+  const base = { reqs: 3, totals: { input: 100, cache: 200, output: 50, thinking: 5, total: 350 }, cost: 1.25, costPartial: false, byModel: [] };
+  const sub = { runs: 2, calls: 4, input: 10, cache: 0, output: 5, total: 15, cost: 0.05, costPartial: false };
+  const m = SummaryCore.mergeOptBuiltin(base, sub);
+  assert.deepEqual(m.totals, { input: 110, cache: 200, output: 55, thinking: 5, total: 365 });
+  assert.equal(m.cost, 1.3);
+  assert.equal(m.reqs, 3);
+  assert.deepEqual(m.optBuiltin, { runs: 2, calls: 4, total: 15, cost: 0.05 });
+  assert.equal(base.totals.total, 350); // 不改入参
+  // 内置部分没有价目：合计费用只含聊天部分，并标部分计价
+  const noPrice = SummaryCore.mergeOptBuiltin(base, { ...sub, cost: null });
+  assert.equal(noPrice.cost, 1.25);
+  assert.equal(noPrice.costPartial, true);
+  // 聊天部分无价目、内置有价：费用取内置部分并标部分计价
+  assert.deepEqual([SummaryCore.mergeOptBuiltin({ ...base, cost: null }, sub).cost, SummaryCore.mergeOptBuiltin({ ...base, cost: null }, sub).costPartial], [0.05, true]);
+  // 没有内置用量 / 旧版数据桥没有小计：原样返回同一对象
+  assert.equal(SummaryCore.mergeOptBuiltin(base, null), base);
+  assert.equal(SummaryCore.mergeOptBuiltin(base, { total: 0 }), base);
+  assert.equal(SummaryCore.mergeOptBuiltin(null, sub), null);
 });
 
 // ============================================================

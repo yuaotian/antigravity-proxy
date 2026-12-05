@@ -261,6 +261,8 @@ test("会话摘要与今日用量：只读数值列，正文列内容绝不出�
   const t = data.today(prices);
   assert.equal(t.reqs, 1);
   assert.equal(t.totals.input, 300);
+  // 今日吐字速度 / 首字均值（新对话概览用）：只算今天那一轮，600 / 6s = 100 tok/s
+  assert.deepEqual(t.avg, { tps: 100, ttftMs: 1000 });
   assert.equal(JSON.stringify([s, t]).includes(secret), false);
   // 不存在的会话：found=false，数值为空
   const none = data.session("ffffffff-0000-0000-0000-000000000000", prices);
