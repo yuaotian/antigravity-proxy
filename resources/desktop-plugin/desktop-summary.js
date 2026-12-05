@@ -236,6 +236,11 @@ function createDesktopSummary(opts = {}) {
   let bridgeState = "pending";
   let closed = false;
   return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => bridge ? bridge.readHostMeta("desktop", id) : { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
+    // 「请求事件」按天取数：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天），供监控页消息通道使用
+    requestsForDay: (date) => { try { return data.requestsForDay(date); } catch { return null; } },
+    requestLogDays: () => { try { return optimizer.requestLogDays ? optimizer.requestLogDays() : null; } catch { return null; } },
+    requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, opts) : null; } catch { return null; } },
+    requestLogItem: (date, id) => { try { return optimizer.requestLogItem ? optimizer.requestLogItem(date, id) : null; } catch { return null; } },
     start() {
       if (closed) return Promise.reject(new Error("closed"));
       if (!start) start = Promise.resolve().then(inspectOwner).then(async (desktopOwnerPid) => {

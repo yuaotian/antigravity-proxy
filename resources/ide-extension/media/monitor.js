@@ -1317,6 +1317,14 @@
         state.usage = msg.usage || null;
         scheduleBackgroundRender();
         break;
+      case "requestsDayUpdate":
+        // 「全部请求·按天」回包：页面自行丢弃迟到或已切走的日期
+        if (Pages && Pages.applyRequestsDay) Pages.applyRequestsDay(msg);
+        break;
+      case "requestItemUpdate":
+        // 单条语义优化请求详情（已脱敏、限长）
+        if (Pages && Pages.applyRequestItem) Pages.applyRequestItem(msg);
+        break;
       case "toast":
         showToast(msg.kind, msg.text);
         break;

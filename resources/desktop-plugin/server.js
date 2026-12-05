@@ -499,6 +499,29 @@ function createDesktopMcpServer(opts = {}) {
       _meta: { ui: { visibility: ["app"] } },
     },
     {
+      name: "monitor_get_requests_day",
+      title: "Read One Day of Request Events",
+      description: "App-only read of chat request metadata and optimizer request summaries for one local day. No conversation bodies except optimizer requests you sent.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          date: { type: "string", maxLength: 10 },
+          q: { type: "string", maxLength: 200 },
+          kind: { enum: ["", "chat", "optimizer"] },
+          ok: { enum: ["", "ok", "err"] },
+        },
+        additionalProperties: false,
+      },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_get_request_item",
+      title: "Read One Optimizer Request",
+      description: "App-only read of a single optimizer request and its response (already redacted and capped).",
+      inputSchema: { type: "object", properties: { date: { type: "string", maxLength: 10 }, id: { type: "string", maxLength: 16 } }, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
       name: "monitor_save_config",
       title: "Save Summary Settings and Prices",
       description: "App-only tool saving desktop summary settings and user prices in this plugin's own data directory.",
@@ -846,6 +869,29 @@ function createDesktopMcpServer(opts = {}) {
             structuredContent: { usage, uiLang: panelUiLang() },
           },
         };
+      }
+
+      if (name === "monitor_get_requests_day") {
+        // 「请求事件」按天取数：聊天请求只给元数据（不读正文列），语义优化请求来自本机 7 天请求日志（已脱敏、限长）。
+        const date = String(args.date || "").replace(/-/g, "").slice(0, 8);
+        const q = String(args.q || "").slice(0, 200);
+        const kind = args.kind === "chat" || args.kind === "optimizer" ? args.kind : "";
+        const ok = args.ok === "ok" ? true : args.ok === "err" ? false : undefined;
+        const chat = kind === "optimizer" ? null : usageClient.requestsForDay ? usageClient.requestsForDay(date) : null;
+        const opt = kind === "chat" ? null : usageClient.requestLogList ? usageClient.requestLogList(date, { q, ok, limit: 200 }) : null;
+        const days = usageClient.requestLogDays ? usageClient.requestLogDays() : null;
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { content: [], structuredContent: { requestsDay: { date, q, kind, ok: args.ok || "", chat, opt, days } } },
+        };
+      }
+
+      if (name === "monitor_get_request_item") {
+        const date = String(args.date || "").replace(/-/g, "").slice(0, 8);
+        const rid = String(args.id || "").slice(0, 16);
+        const item = usageClient.requestLogItem ? usageClient.requestLogItem(date, rid) : null;
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { requestItem: { date, id: rid, item } } } };
       }
 
       if (name === "monitor_save_config") {

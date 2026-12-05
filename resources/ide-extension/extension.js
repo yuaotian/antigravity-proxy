@@ -402,6 +402,11 @@ function activate(context) {
     getUserPrices: summaryUserPrices,
     // 语义优化用量（本机账本，IDE 与客户端共用）：概览的「语义优化」卡与热力图日详情；optimizer 在下方创建，调用时才取值
     getOptimizerUsage: (/** @type {any} */ prices) => optimizer.usageSummary({ prices, days: 140 }),
+    // 「请求事件」全部会话模式：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天）
+    getRequestsDay: (/** @type {string} */ date) => summaryData.requestsForDay(date),
+    requestLogDays: () => optimizer.requestLogDays(),
+    requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, opts),
+    requestLogItem: (/** @type {string} */ date, /** @type {string} */ id) => optimizer.requestLogItem(date, id),
     // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
     getHostMeta: () => summaryBridge.readHostMeta("ide"),
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),

@@ -567,6 +567,18 @@
 
     // ---- 页面 02 请求事件 ----
     const uiRq = { q: "", mm: "", rs: "", lim: 8, why: null, copied: "", key: "", expanded: new Set() };
+    /**
+     * 全部请求（按天）模式：默认今天，范围 7 天（与请求日志保留期一致）。
+     * chat 为聊天请求元数据，opt 为语义优化请求摘要（均来自宿主，页面不直接读库）。
+     */
+    const uiRqAll = { on: false, date: "", q: "", kind: "", ok: "", days: null, chat: null, opt: null, loading: false, item: null, itemId: "", itemKey: "", tab: "sum", copied: "" };
+    const pad2 = (n) => String(n).padStart(2, "0");
+    /** 本地自然日键 YYYYMMDD（与宿主请求日志一致） */
+    const todayKey = () => { const d = new Date(); return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`; };
+    /** 时刻 HH:MM:SS，缺失显示「—」 @param {number|null|undefined} ms */
+    const clock = (ms) => { if (!Number.isFinite(ms)) return "—"; const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+    /** 日期键显示成 MM-DD @param {string} k */
+    const dayLabel = (k) => (/^\d{8}$/.test(k) ? `${k.slice(4, 6)}-${k.slice(6, 8)}` : k);
 
     // 合并错误页时保留单条失败请求的数值与复制操作；不要读取错误正文。
     function errorResult(r, badge) {
@@ -587,9 +599,59 @@
         ic("copy"), uiRq.copied === r.id ? t("mon.g.erCopied") : uiRq.copied === "!" + r.id ? t("mon.g.erCopyFail") : t("mon.g.erCopy")));
     }
 
+    /** 请求页顶部的模式切换（当前会话 / 全部请求·按天）；切换时立即向宿主取数 */
+    function rqModeBar() {
+      return h("div", { class: "g-bar" },
+        seg(t("mon.g.rqMode"), [["session", t("mon.g.rqModeSession")], ["all", t("mon.g.rqModeAll")]], uiRqAll.on ? "all" : "session", (id) => openRqMode(id === "all"), "rq:mode"));
+    }
+
+    /** 切到「全部请求」时立即取当天数据；切回会话模式不额外请求 */
+    function openRqMode(all) {
+      uiRqAll.on = all;
+      if (all) {
+        if (!uiRqAll.date) uiRqAll.date = todayKey();
+        uiRqAll.loading = true;
+        post({ type: "getRequestsDay", date: uiRqAll.date, q: uiRqAll.q, kind: uiRqAll.kind, ok: uiRqAll.ok });
+      }
+      rerender();
+    }
+
+    /** 按当前日期、关键字与筛选重新取数（宿主统一做聊天检索与日志检索） */
+    function reloadRqAll() {
+      uiRqAll.loading = true;
+      // 换日期或筛选后，原详情可能已不在列表里，直接收起抽屉避免展示过期数据
+      uiRqAll.item = null;
+      uiRqAll.itemId = "";
+      post({ type: "getRequestsDay", date: uiRqAll.date, q: uiRqAll.q, kind: uiRqAll.kind, ok: uiRqAll.ok });
+      rerender();
+    }
+
+    /** 宿主回包：某天的请求（聊天元数据 + 语义优化摘要）；迟到或已切走的日期直接丢弃 */
+    function applyRequestsDay(msg) {
+      const date = String(msg.date || uiRqAll.date || "");
+      if (!uiRqAll.on || (uiRqAll.date && date !== uiRqAll.date)) return;
+      uiRqAll.date = date;
+      uiRqAll.chat = msg.chat || null;
+      uiRqAll.opt = Array.isArray(msg.opt) ? msg.opt : null;
+      uiRqAll.days = Array.isArray(msg.days) ? msg.days : null;
+      uiRqAll.loading = false;
+      rerender();
+    }
+
+    /** 宿主回包：单条语义优化请求的完整请求与响应（已脱敏、限长） */
+    function applyRequestItem(msg) {
+      const id = String(msg.id || "");
+      if (!id || id !== uiRqAll.itemId) return;
+      uiRqAll.item = msg.item || null;
+      uiRqAll.itemKey = id;
+      rerender();
+    }
+
     function buildRequests() {
+      // 「全部请求」不依赖会话绑定：默认当天，可回看 7 天；聊天请求只有元数据（正文在 TLS 隧道内，取不到）
+      if (uiRqAll.on) return buildRequestsAll();
       const gate = sessionGate();
-      if (gate) return h("div", { class: "g-view" }, gate);
+      if (gate) return h("div", { class: "g-view" }, rqModeBar(), gate);
       const snap = state.monitor.snapshot;
       const reqs = Array.isArray(snap.requests) ? snap.requests : [];
       const drops = Core.annotateCacheDrops(reqs, snap.cacheIncludedInInput);
@@ -645,6 +707,7 @@
       const noTime = reqs.length > 0 && reqs.every((r) => !r.tsMs);
 
       return h("div", { class: "g-view" },
+        rqModeBar(),
         h("div", { class: "g-bar" }, search,
           sel("mm", t("mon.g.thModel"), [["", t("mon.g.rqModelAll")]].concat(models.map((m) => [m, m]))),
           sel("rs", t("mon.g.rqResultAria"), [["", t("mon.g.rqResAll")], ["ok", t("mon.g.rqOk")], ["err", t("mon.g.rqErr")], ["drop", t("mon.g.rqResDrop")]]),
@@ -656,6 +719,192 @@
           noTime ? h("div", { class: "g-s", text: t("mon.g.rqNoTime") }) : null));
     }
 
+
+    /** 打开某条请求的详情抽屉：聊天只有元数据，语义优化再向宿主取完整请求与响应 */
+    function openRqItem(kind, row) {
+      uiRqAll.item = kind === "chat" ? { kind: "chat", row } : null;
+      uiRqAll.itemId = kind === "opt" ? String(row.id || "") : "";
+      uiRqAll.itemKey = "";
+      uiRqAll.tab = "sum";
+      uiRqAll.copied = "";
+      rerender();
+      if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
+    }
+
+    function closeRqItem() {
+      uiRqAll.item = null;
+      uiRqAll.itemId = "";
+      uiRqAll.itemKey = "";
+      rerender();
+    }
+
+    /** 复制给 AI 排错的精简 Markdown（只含已脱敏的请求与响应摘要） */
+    function rqCopyText(item) {
+      if (!item) return "";
+      const lines = [
+        `# ${t("mon.g.rqDetail")}`,
+        `- ${t("mon.g.thModel")}: ${item.model || "—"} (${item.provider || "—"})`,
+        `- ${t("mon.g.rqThStart")}: ${clock(item.at)} · ${t("mon.g.rqThEnd")}: ${clock(item.endAt)} · ${t("mon.g.rqThLat")}: ${Core.formatMs(item.ms)}`,
+        `- ${t("mon.g.rqStatus")}: HTTP ${item.status || "—"}${item.err ? " · " + item.err : ""}`,
+        `- ${t("mon.g.rqHost")}: ${item.host || "—"} · ${item.protocol || "—"}`,
+        `- ${t("mon.g.rqSid")}: ${item.sid || "—"} · conv ${item.conv || "—"} · #${item.turn || 0}`,
+        `- usage: in ${Core.formatCount(item.usage && item.usage.input)} / cache ${Core.formatCount(item.usage && item.usage.cache)} / out ${Core.formatCount(item.usage && item.usage.output)}`,
+      ];
+      if (item.req) lines.push("", "## request", "```", String(item.req.system || "").slice(0, 4000), "```");
+      if (item.res && item.res.text) lines.push("", "## response", "```", String(item.res.text).slice(0, 4000), "```");
+      return lines.join("\n");
+    }
+
+    function rqCopy(item) {
+      const text = rqCopyText(item);
+      if (ctx.host === "ide") { post({ type: "copy", text }); return; }
+      Promise.resolve(navigator.clipboard.writeText(text)).then(() => { uiRqAll.copied = "ok"; rerender(); }).catch(() => { uiRqAll.copied = "fail"; rerender(); });
+    }
+
+    /** 详情抽屉：概要 / 对话 / 原始 / 事件流 四个页签；聊天请求明确说明正文不可得 */
+    function rqDrawer() {
+      const cur = uiRqAll.item && uiRqAll.item.kind === "chat" ? uiRqAll.item.row : null;
+      const item = uiRqAll.itemId && uiRqAll.itemKey === uiRqAll.itemId ? uiRqAll.item : null;
+      if (!cur && !uiRqAll.itemId) return null;
+      const close = h("button", { type: "button", class: "g-btn", "data-f": "rq:close", on: { click: closeRqItem }, "aria-label": t("common.close") }, ic("x"));
+      if (cur) {
+        const kv = (label, val) => h("div", { class: "g-rq-kv" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
+        return h("aside", { class: "g-rq-drawer", role: "dialog", "aria-modal": "false", "aria-label": t("mon.g.rqDetail") },
+          h("div", { class: "g-rq-dh" }, h("b", { text: t("mon.g.rqDetail") }), h("span", { class: "g-sp" }), close),
+          h("div", { class: "g-rq-db" },
+            kv(t("mon.g.rqSid"), cur.sid || "—"),
+            kv(t("mon.g.thModel"), cur.model || "—"),
+            kv(t("mon.g.rqThStart"), clock(cur.startMs)),
+            kv(t("mon.g.rqThEnd"), clock(cur.endMs)),
+            kv(t("mon.g.rqThLat"), Core.formatMs(cur.ttftMs + cur.decodeMs)),
+            kv(t("mon.g.rqThIn"), Core.formatCount(cur.input)),
+            kv(t("mon.cacheRead"), Core.formatCount(cur.cache)),
+            kv(t("mon.g.rqThOut"), Core.formatCount(cur.output)),
+            kv(t("mon.g.rqStatus"), cur.error ? t("mon.g.rqErr") : t("mon.g.rqOk")),
+            h("p", { class: "g-s", text: t("mon.g.rqChatNoBody") })));
+      }
+      // 语义优化：拿不到（加载中 / 读不到）与有数据分开显示
+      const rec = item;
+      const tab = uiRqAll.tab;
+      const tabBtn = (id, text, disabled) => h("button", { type: "button", class: "g-rq-tab", "aria-pressed": String(tab === id), disabled: Boolean(disabled), "data-f": "rq:tab:" + id,
+        on: { click: () => { if (disabled) return; uiRqAll.tab = id; rerender(); } } }, text);
+      const kv = (label, val) => h("div", { class: "g-rq-kv" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
+      let body;
+      if (!rec) body = h("div", { class: "g-s", text: t("mon.loading") });
+      else if (tab === "dialog") {
+        const msgs = rec.req && Array.isArray(rec.req.messages) ? rec.req.messages : [];
+        body = h("div", { class: "g-rq-chat" },
+          rec.req && rec.req.system ? h("details", { class: "g-rq-sys" }, h("summary", { text: t("mon.g.rqSystem", { n: rec.req.system.length }) }), h("pre", { text: rec.req.system })) : null,
+          msgs.length ? msgs.map((m) => h("div", { class: `g-rq-msg ${m.role === "assistant" ? "as" : "us"}` }, h("span", { class: "g-rq-role", text: m.role || "user" }), h("pre", { text: m.content })))
+            : h("p", { class: "g-s", text: t("mon.g.rqNoMessages") }),
+          rec.res && rec.res.text ? h("div", { class: "g-rq-msg as" }, h("span", { class: "g-rq-role", text: t("mon.g.rqResponse") }), h("pre", { text: rec.res.text }), rec.res.truncated ? h("p", { class: "g-s", text: t("mon.g.rqTruncated") }) : null) : null);
+      } else if (tab === "raw") {
+        body = h("pre", { class: "g-rq-raw", text: JSON.stringify({ req: rec.req, res: rec.res }, null, 2) });
+      } else if (tab === "events") {
+        const sse = rec.res && rec.res.sse;
+        body = sse ? h("div", {},
+          kv(t("mon.g.rqSseCount"), String(sse.events || 0)),
+          kv(t("mon.g.rqSseFirst"), clock(sse.firstAt)),
+          kv(t("mon.g.rqSseLast"), clock(sse.lastAt)),
+          kv(t("mon.g.rqSseDone"), sse.done ? t("mon.g.rqOk") : t("mon.g.rqNo")))
+          : h("p", { class: "g-s", text: t("mon.g.rqNoSse") });
+      } else {
+        body = h("div", {},
+          kv(t("mon.g.thModel"), `${rec.model || "—"} (${rec.provider || "—"})`),
+          kv(t("mon.g.rqThStart"), clock(rec.at)),
+          kv(t("mon.g.rqThEnd"), clock(rec.endAt)),
+          kv(t("mon.g.rqThLat"), Core.formatMs(rec.ms)),
+          kv(t("mon.g.rqStatus"), `HTTP ${rec.status || "—"}${rec.err ? " · " + rec.err : ""}`),
+          kv(t("mon.g.rqHost"), `${rec.host || "—"} · ${rec.protocol || "—"}`),
+          kv(t("mon.g.rqSid"), rec.sid || "—"),
+          kv("conv", `${rec.conv || "—"} · #${rec.turn || 0}`),
+          kv(t("mon.g.rqThIn"), Core.formatCount(rec.usage && rec.usage.input)),
+          kv(t("mon.cacheRead"), Core.formatCount(rec.usage && rec.usage.cache)),
+          kv(t("mon.g.rqThOut"), Core.formatCount(rec.usage && rec.usage.output)),
+          h("p", { class: "g-s", text: t("mon.g.rqLogNote") }));
+      }
+      return h("aside", { class: "g-rq-drawer", role: "dialog", "aria-modal": "false", "aria-label": t("mon.g.rqDetail") },
+        h("div", { class: "g-rq-dh" }, h("b", { text: t("mon.g.rqDetail") }), h("span", { class: "g-sp" }),
+          h("button", { type: "button", class: "g-btn", "data-f": "rq:copyitem", disabled: !rec, on: { click: () => rqCopy(rec) } }, ic("copy"),
+            uiRqAll.copied === "ok" ? t("mon.g.erCopied") : uiRqAll.copied === "fail" ? t("mon.g.erCopyFail") : t("mon.g.rqCopyAi")), close),
+        h("div", { class: "g-rq-tabs", role: "group", "aria-label": t("mon.g.rqDetail") },
+          tabBtn("sum", t("mon.g.rqTabSum"), !rec), tabBtn("dialog", t("mon.g.rqTabDialog"), !rec && !uiRqAll.itemId),
+          tabBtn("raw", t("mon.g.rqTabRaw"), !rec), tabBtn("events", t("mon.g.rqTabEvents"), !rec)),
+        h("div", { class: "g-rq-db" }, body));
+    }
+
+    /** 「全部请求·按天」视图：工具条 + 合并列表（聊天元数据与语义优化摘要）+ 详情抽屉 */
+    function buildRequestsAll() {
+      const s = uiRqAll;
+      if (!s.date) s.date = todayKey();
+      // 日期选项：宿主给的有记录日期优先，不足 7 个时补上前 6 天，保证始终能选满一周
+      const optDays = Array.isArray(s.days) ? s.days : [];
+      const dates = [];
+      const base = new Date();
+      for (let i = 0; i < 7; i += 1) {
+        const d = new Date(base.getTime() - i * 86400000);
+        dates.push(`${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`);
+      }
+      for (const d of optDays) if (d && d.date && !dates.includes(d.date)) dates.unshift(d.date);
+      const countOf = (k) => { const x = optDays.find((d) => d && d.date === k); return x && x.count ? ` · ${x.count}` : ""; };
+      const chat = s.chat && Array.isArray(s.chat.rows) ? s.chat.rows : [];
+      const opt = Array.isArray(s.opt) ? s.opt : [];
+      const needle = s.q.trim().toLowerCase();
+      const hitChat = (r) => !needle || `${r.model || ""} ${r.sid || ""}`.toLowerCase().includes(needle);
+      const hitOpt = (r) => !needle || `${r.model || ""} ${r.sid || ""} ${r.host || ""} ${r.err || ""}`.toLowerCase().includes(needle);
+      const rows = [];
+      if (s.kind !== "optimizer" && (!s.ok || s.ok === "err")) for (const r of chat) if (hitChat(r) && (!s.ok || (s.ok === "err") === Boolean(r.error))) rows.push({ t: "chat", r, at: r.startMs });
+      if (s.kind !== "chat") for (const r of opt) if (hitOpt(r) && (!s.ok || (s.ok === "ok") === Boolean(r.ok))) rows.push({ t: "opt", r, at: r.at });
+      rows.sort((a, b) => (b.at || 0) - (a.at || 0));
+
+      const applyQ = (e) => { if (e.isComposing) return; s.q = e.target.value; rerender(); caretEnd("rqall:q"); };
+      const search = h("input", { class: "g-in", type: "search", value: s.q, placeholder: t("mon.g.rqSearchAll"), "aria-label": t("mon.g.rqSearchAll"), "data-f": "rqall:q",
+        on: { input: applyQ, compositionend: applyQ, keydown: (e) => { if (e.key === "Enter") reloadRqAll(); } } });
+      const sel = (key, label, opts) => h("select", { class: "g-sel", "aria-label": label, "data-f": `rqall:${key}`, on: { change: (e) => { s[key] = e.target.value; reloadRqAll(); rerender(); } } },
+        opts.map(([v, text]) => h("option", { value: v, selected: s[key] === v }, text)));
+
+      const tag = (kind) => h("span", { class: `g-chip ${kind === "opt" ? "opt" : ""}`, text: t(kind === "opt" ? "mon.g.rqKindOpt" : "mon.g.rqKindChat") });
+      // 聊天请求只有首字与出字时长，两者都缺失时耗时显示「—」
+      const chatLat = (r) => (Number.isFinite(r.ttftMs) || Number.isFinite(r.decodeMs) ? (r.ttftMs || 0) + (r.decodeMs || 0) : null);
+      const body = rows.length ? rows.map(({ t: kind, r }) => {
+        const isOpt = kind === "opt";
+        const id = isOpt ? r.id : `${r.sid}:${r.gen}`;
+        const active = isOpt ? uiRqAll.itemId === r.id : Boolean(uiRqAll.item && uiRqAll.item.kind === "chat" && uiRqAll.item.row === r);
+        const ok = isOpt ? r.ok : !r.error;
+        return h("tr", { class: active ? "sel" : null, "data-f": `rq:row:${id}`, on: { click: () => openRqItem(kind, r) } },
+          h("td", { class: "l g-mono", text: clock(isOpt ? r.at : r.startMs) }),
+          h("td", { class: "l g-mono", text: isOpt ? clock(r.endAt) : clock(r.endMs) }),
+          h("td", { text: Core.formatMs(isOpt ? r.ms : chatLat(r)) }),
+          h("td", { class: "l" }, tag(kind)),
+          h("td", { class: "l g-mono", text: r.model || "—" }),
+          h("td", { class: "l" }, tone(ok ? "ok" : "crit", ok ? "check" : "x", ok ? t("mon.g.rqOk") : t("mon.g.rqErr"))),
+          h("td", { text: Core.formatCount(isOpt ? r.usage.input : r.input) }),
+          h("td", { text: Core.formatCount(isOpt ? r.usage.cache : r.cache) }),
+          h("td", { text: Core.formatCount(isOpt ? r.usage.output : r.output) }));
+      }) : [h("tr", {}, h("td", { class: "l g-empty", colspan: 9, text: t("mon.g.rqEmptyAll") }))];
+      const th = (text) => h("th", { text });
+      const head = h("thead", {}, h("tr", {}, th(t("mon.g.rqThStart")), th(t("mon.g.rqThEnd")), th(t("mon.g.rqThLat")), th(t("mon.g.rqKind")), th(t("mon.g.thModel")), th(t("mon.g.rqStatus")), th(t("mon.g.rqThIn")), th(t("mon.cacheRead")), th(t("mon.g.rqThOut"))));
+      const notes = [];
+      if (s.chat && s.chat.truncated) notes.push(t("mon.g.rqDayTruncated"));
+      if (s.chat && s.chat.unknownTs) notes.push(t("mon.g.unknownTs", { n: s.chat.unknownTs }));
+      if (!s.loading && !s.chat && !s.opt) notes.push(t("mon.g.rqNoSource"));
+
+      return h("div", { class: "g-view" },
+        rqModeBar(),
+        h("div", { class: "g-bar" }, search,
+          sel("date", t("mon.g.rqDay"), dates.map((d) => [d, dayLabel(d) + countOf(d)])),
+          sel("kind", t("mon.g.rqKind"), [["", t("mon.g.rqKindAll")], ["chat", t("mon.g.rqKindChat")], ["optimizer", t("mon.g.rqKindOpt")]]),
+          sel("ok", t("mon.g.rqStatus"), [["", t("mon.g.rqResAll")], ["ok", t("mon.g.rqOk")], ["err", t("mon.g.rqErr")]]),
+          h("button", { type: "button", class: "g-btn", "data-f": "rq:reload", on: { click: reloadRqAll } }, ic("refresh"), t("mon.refresh"))),
+        h("div", { class: "g-rq-wrap" },
+          card("", "", "", "",
+            s.loading ? h("div", { class: "g-s", text: t("mon.loading") }) : null,
+            h("div", { class: "g-tw" }, h("table", { class: "g-t" }, head, h("tbody", {}, body))),
+            h("div", { class: "g-s g-more", "aria-live": "polite" }, t("mon.g.rqAllCount", { n: rows.length })),
+            notes.map((x) => h("div", { class: "g-s", text: x })),
+            h("div", { class: "g-s", text: t("mon.g.rqNoBodyNote") })),
+          rqDrawer()));
+    }
 
     // ---- 页面 05 价格 ----
     // 价目只写用户自定义项；内置默认价目不落盘，只能「覆盖」，或「恢复默认」（清空全部自定义项）
@@ -1323,8 +1572,8 @@
     /** 页面 id → 渲染函数；尚未实现的页面由 monitor.js 回落到旧板块 */
     const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
-    // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标
-    return { builders, ic };
+    // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求与单条详情
+    return { builders, ic, applyRequestsDay, applyRequestItem };
   }
 
   win.AGPMonitorPages = { create };

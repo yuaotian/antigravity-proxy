@@ -294,6 +294,24 @@
     if (hostMetaWanted === selection) emitToApp({ type: "hostMetaUpdate", ...selection, hostMeta });
   }
 
+  /** 「请求事件」按天取数：聊天请求元数据 + 语义优化请求摘要；失败只回空，不虚构数据。 */
+  async function fetchRequestsDay(msg) {
+    const date = String(msg.date || ""), q = String(msg.q || "").slice(0, 200);
+    const kind = msg.kind === "chat" || msg.kind === "optimizer" ? msg.kind : "";
+    const ok = msg.ok === "ok" || msg.ok === "err" ? msg.ok : "";
+    let r = null;
+    try { r = (await callServerTool("monitor_get_requests_day", { date, q, kind, ok }))?.requestsDay || null; } catch { /* 旧版服务端没有该工具 */ }
+    emitToApp(r ? { type: "requestsDayUpdate", ...r } : { type: "requestsDayUpdate", date, q, kind, ok, chat: null, opt: null, days: null });
+  }
+
+  /** 单条语义优化请求的完整请求与响应（宿主已脱敏并限长）。 */
+  async function fetchRequestItem(msg) {
+    const date = String(msg.date || ""), rid = String(msg.id || "");
+    let item = null;
+    try { item = (await callServerTool("monitor_get_request_item", { date, id: rid }))?.requestItem?.item || null; } catch { /* 读不到按未知处理 */ }
+    emitToApp({ type: "requestItemUpdate", date, id: rid, item });
+  }
+
   /** 写入本端设置；结果以 saveResult 告知页面。 */
   async function saveConfigViaHost(patch) {
     try {
@@ -404,6 +422,8 @@
         case "refreshCheck": void inspectCheck("status"); break;
         case "startCheckChat": void startCheckChat(); break;
         case "getSessionActivity": void fetchActivity(msg.hostSource, msg.sessionId); break;
+        case "getRequestsDay": void fetchRequestsDay(msg); break;
+        case "getRequestLogItem": void fetchRequestItem(msg); break;
         case "getProxyInfo":
           void callServerTool("monitor_get_proxy_info", {}).then((sc) => sc && dispatchStructuredResult(sc, false));
           break;

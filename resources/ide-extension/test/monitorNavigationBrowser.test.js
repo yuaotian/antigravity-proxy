@@ -54,7 +54,33 @@ function smoke() {
     const expected = ["ID: r1", t("mon.model") + ": TestModel", t("mon.inputTokens") + ": 42", t("mon.outputTokens") + ": 19",
       t("mon.cacheRead") + ": 3", t("mon.g.rqThLat") + ": " + window.AGPMonitorCore.formatMs(200)].join("\n");
     check(copy.type === "copy" && copy.text === expected && !q(".g-view").textContent.includes(marker), "仅应复制 ID、模型和数值字段");
-    verdict.textContent = "导航、错误筛选及复制白名单已验证";
+    // 「全部请求·按天」不需要会话绑定：聊天元数据与语义优化摘要合并，详情按需向宿主取
+    q('[data-f="rq:mode:all"]').click();
+    const d = new Date();
+    const day = "" + d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
+    const t0 = Date.now();
+    window.receive({ type: "requestsDayUpdate", date: day,
+      chat: { rows: [{ sid: "s1", gen: 1, model: "ChatModel", startMs: t0, endMs: t0 + 900, ttftMs: 200, decodeMs: 700, input: 11, cache: 2, output: 6, error: false }] },
+      opt: [{ id: "o1", at: t0 + 5, endAt: t0 + 605, ms: 600, sid: "", kind: "optimize", provider: "openai", model: "OptModel", protocol: "openai",
+        host: "api.example", status: 200, ok: true, err: "", req: { systemChars: 9, messages: 1, bodyChars: 80 },
+        res: { chars: 12, truncated: false, text: "OPT-RESPONSE", sse: { events: 3, firstAt: t0 + 50, lastAt: t0 + 600, done: true } },
+        usage: { input: 10, cache: 0, output: 5 }, conv: "", turn: 0 }],
+      days: [{ date: day, count: 2 }] });
+    check(document.querySelectorAll(".g-rq-wrap tbody tr").length === 2, "按天模式应合并聊天与语义优化各一条");
+    q('[data-f="rq:row:o1"]').click();
+    check(window.sent.at(-1).type === "getRequestLogItem", "点开语义优化行应取单条详情");
+    window.receive({ type: "requestItemUpdate", date: day, id: "o1", item: {
+      id: "o1", at: t0 + 5, endAt: t0 + 605, ms: 600, model: "OptModel", provider: "openai", protocol: "openai", host: "api.example", status: 200, ok: true, err: "",
+      sid: "", conv: "", turn: 0, req: { system: "SYS", messages: [{ role: "user", content: "hello" }] },
+      res: { text: "OPT-RESPONSE", truncated: false, sse: { events: 3, firstAt: t0 + 50, lastAt: t0 + 600, done: true } },
+      usage: { input: 10, cache: 0, output: 5 } } });
+    check(q(".g-rq-drawer").textContent.includes("OptModel"), "详情抽屉应显示模型");
+    q('[data-f="rq:tab:dialog"]').click();
+    check(q(".g-rq-drawer").textContent.includes("OPT-RESPONSE") && q(".g-rq-drawer").textContent.includes("hello"), "对话页签应显示请求消息与响应");
+    q('[data-f="rq:close"]').click();
+    q('[data-f="rq:row:s1:1"]').click();
+    check(q(".g-rq-drawer").textContent.includes("ChatModel") && q(".g-rq-drawer").textContent.includes(t("mon.g.rqChatNoBody")), "聊天行只说明元数据原因");
+    verdict.textContent = "导航、错误筛选、复制白名单与按天请求视图已验证";
     verdict.dataset.result = "pass";
   } catch (err) { verdict.textContent = err.message; verdict.dataset.result = "fail"; }
 }

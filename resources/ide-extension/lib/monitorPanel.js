@@ -39,6 +39,10 @@ class MonitorPanel {
    * @property {(patch: Record<string, any>) => Promise<void>} [updateSummaryConfig]
    * @property {() => any} [getUserPrices]
    * @property {(prices: any) => any} [getOptimizerUsage] 语义优化用量（本机账本）：概览「语义优化」卡与热力图日详情
+   * @property {(date: string) => any} [getRequestsDay] 「请求事件」按天的聊天请求元数据（不读正文列）
+   * @property {() => any} [requestLogDays] 语义优化请求日志：有记录的日期
+   * @property {(date: string, opts: any) => any} [requestLogList] 语义优化请求日志：某天的摘要列表
+   * @property {(date: string, id: string) => any} [requestLogItem] 语义优化请求日志：单条完整请求与响应
    * @property {string} version
    */
 
@@ -311,6 +315,26 @@ class MonitorPanel {
         const { hostSource, sessionId } = msg;
         const matches = bindState === "bound" && hostSource === "ide" && bound?.hostSource === hostSource && bound.sessionId === sessionId && snapshot?.hostSource === hostSource && snapshot.sessionId === sessionId;
         this.post({ type: "activityUpdate", hostSource, sessionId, activity: matches ? this.deps.getActivity?.(sessionId) || null : null });
+        break;
+      }
+      case "getRequestsDay": {
+        // 「请求事件」全部会话模式：聊天请求元数据与语义优化请求日志按天取数；取不到只回空，不虚构。
+        const date = String(msg.date || "").replace(/-/g, "").slice(0, 8);
+        const q = String(msg.q || "").slice(0, 200);
+        const kind = msg.kind === "chat" || msg.kind === "optimizer" ? msg.kind : "";
+        const ok = msg.ok === "ok" || msg.ok === "err" ? msg.ok : "";
+        const chat = kind === "optimizer" ? null : this.deps.getRequestsDay?.(date) || null;
+        const opt = kind === "chat" ? null : this.deps.requestLogList?.(date, { q, ok: ok === "ok" ? true : ok === "err" ? false : undefined, limit: 200 }) || null;
+        const days = this.deps.requestLogDays?.() || null;
+        this.post({ type: "requestsDayUpdate", date, q, kind, ok, chat, opt, days });
+        break;
+      }
+      case "getRequestLogItem": {
+        const date = String(msg.date || "").replace(/-/g, "").slice(0, 8);
+        const id = String(msg.id || "").slice(0, 16);
+        let item = null;
+        try { item = this.deps.requestLogItem?.(date, id) || null; } catch { item = null; }
+        this.post({ type: "requestItemUpdate", date, id, item });
         break;
       }
       case "savePrices":
