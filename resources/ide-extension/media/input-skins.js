@@ -22,7 +22,9 @@
  * 皮肤接口（注册时提供）：
  *   { id, name, hint, swatch, palettes: { light, dark }, init(api) -> instance }
  * 实例接口（全部可选）：
- *   { resize(size), tick(dt, time), onInput(length), onHover(x, y), onLeave(), destroy(), count() }
+ *   { resize(size), tick(dt, time), onInput(length, delta), onCaret(x, y),
+ *     onFocus(), onBlur(), onSubmit(), onHover(x, y), onLeave(), destroy(), count() }
+ *   onCaret 给出画布坐标里「正在输入的位置」（文本行底部）；onSubmit 在回车或点发送按钮时触发。
  *
  * api 里给皮肤的东西：
  *   { g, size, palette, theme, intensity }
@@ -64,6 +66,15 @@
   var frameCost = 0;
   var frameDirty = true;
   var typingTimer = 0;
+
+  // ---- 光标锚点 / 焦点 / 发送：让皮肤能贴着「正在输入的位置」做反馈 ----
+  var caretPos = { x: 0, y: 0 };   // 画布坐标里的光标位置（文本行底部）
+  var caretOn = false;             // 是否测得有效光标
+  var caretRaf = 0;
+  var caretAt = 0;
+  var lastLen = 0;
+  var lastSubmitAt = 0;
+  var mirror = null;               // textarea 光标测量用的镜像节点（离屏、不可见）
 
   // ---------------- 注册 ----------------
 
@@ -137,6 +148,7 @@
     };
 
     if (instance && typeof instance.resize === "function") instance.resize(size);
+    scheduleCaret();
     requestDraw();
   }
 
@@ -213,7 +225,7 @@
     };
     var inst = d.init(api) || {};
     // 统一兜底，皮肤只实现自己关心的钩子
-    ["resize", "tick", "onInput", "onHover", "onLeave", "destroy", "count"].forEach(function (k) {
+    ["resize", "tick", "onInput", "onCaret", "onFocus", "onBlur", "onSubmit", "onHover", "onLeave", "onTheme", "onIntensity", "destroy", "count"].forEach(function (k) {
       if (typeof inst[k] !== "function") inst[k] = function () {};
     });
     return inst;
@@ -243,6 +255,130 @@
     syncPanel();
   }
 
+  // ---------------- 光标测量 ----------------
+  // 皮肤要在「正在输入的字」旁边做反馈，就需要知道光标在画布里的位置。
+  // textarea 用离屏镜像测量（复制字体/内边距），contenteditable 直接读 Selection 的矩形。
+
+  function isTextarea(el) {
+    return !!el && String(el.tagName || "").toLowerCase() === "textarea";
+  }
+
+  /** 视口坐标：textarea 光标位置（基于镜像节点，适合折行输入） */
+  function caretRectFromTextarea() {
+    if (!input) return null;
+    var cs = window.getComputedStyle(input);
+    if (!mirror) {
+      mirror = document.createElement("div");
+      mirror.setAttribute("aria-hidden", "true");
+      document.body.appendChild(mirror);
+    }
+    mirror.style.position = "absolute";
+    mirror.style.top = "0";
+    mirror.style.left = "-9999px";
+    mirror.style.visibility = "hidden";
+    mirror.style.pointerEvents = "none";
+    mirror.style.height = "auto";
+    mirror.style.boxSizing = cs.boxSizing;
+    mirror.style.width = input.clientWidth + "px";
+    mirror.style.paddingTop = cs.paddingTop;
+    mirror.style.paddingRight = cs.paddingRight;
+    mirror.style.paddingBottom = cs.paddingBottom;
+    mirror.style.paddingLeft = cs.paddingLeft;
+    mirror.style.borderStyle = "solid";
+    mirror.style.borderColor = "transparent";
+    mirror.style.borderTopWidth = cs.borderTopWidth;
+    mirror.style.borderRightWidth = cs.borderRightWidth;
+    mirror.style.borderBottomWidth = cs.borderBottomWidth;
+    mirror.style.borderLeftWidth = cs.borderLeftWidth;
+    mirror.style.fontFamily = cs.fontFamily;
+    mirror.style.fontSize = cs.fontSize;
+    mirror.style.fontStyle = cs.fontStyle;
+    mirror.style.fontWeight = cs.fontWeight;
+    mirror.style.lineHeight = cs.lineHeight;
+    mirror.style.letterSpacing = cs.letterSpacing;
+    mirror.style.textAlign = cs.textAlign;
+    mirror.style.textIndent = cs.textIndent;
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.overflowWrap = cs.overflowWrap || "break-word";
+    mirror.style.wordBreak = cs.wordBreak;
+    mirror.textContent = "";
+
+    var start = typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+    mirror.textContent = input.value.slice(0, start);
+    var marker = document.createElement("span");
+    // 空行/末尾也要有个可测量的占位字符
+    marker.textContent = input.value.slice(start, start + 1) || "​";
+    mirror.appendChild(marker);
+
+    var mr = mirror.getBoundingClientRect();
+    var sr = marker.getBoundingClientRect();
+    var ir = input.getBoundingClientRect();
+    var h = sr.height || parseFloat(cs.lineHeight) || 18;
+    return {
+      left: ir.left + (sr.left - mr.left),
+      top: ir.top + (sr.top - mr.top),
+      bottom: ir.top + (sr.top - mr.top) + h,
+      height: h
+    };
+  }
+
+  /** 视口坐标：contenteditable 选区末端位置 */
+  function caretRectFromSelection() {
+    var sel = window.getSelection && window.getSelection();
+    if (!sel || !sel.rangeCount || !input) return null;
+    var range = sel.getRangeAt(0);
+    if (!input.contains(range.startContainer) && !input.contains(range.endContainer)) return null;
+    var rects = range.getClientRects();
+    var r = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    if (!r || (!r.width && !r.height)) {
+      // 空内容时选区矩形为 0：退回输入框左上角，皮肤据此贴着文字起点动
+      var ir0 = input.getBoundingClientRect();
+      return { left: ir0.left + 12, top: ir0.top + 4, bottom: ir0.top + 24, height: 20 };
+    }
+    return { left: r.left, top: r.top, bottom: r.bottom, height: r.height || r.bottom - r.top };
+  }
+
+  function toCanvasPoint(r) {
+    if (!r || !canvas || !size) return null;
+    var cr = canvas.getBoundingClientRect();
+    var x = r.left - cr.left + 1;
+    var y = r.bottom - cr.top;
+    // 夹在卡片范围内：皮肤即使拿到异常坐标也不会画到画布外
+    x = Math.max(size.ox + 2, Math.min(size.ox + size.cardW - 2, x));
+    y = Math.max(size.oy + 2, Math.min(size.oy + size.cardH - 2, y));
+    return { x: x, y: y };
+  }
+
+  /** 测一次并把结果交给皮肤（只有真实位移才回调，避免 selectionchange 高频刷屏） */
+  function pushCaret() {
+    if (!instance || !input || typeof instance.onCaret !== "function") return;
+    var r = isTextarea(input) ? caretRectFromTextarea() : caretRectFromSelection();
+    var p = toCanvasPoint(r);
+    if (!p) return;
+    var moved = !caretOn || Math.abs(p.x - caretPos.x) > 1.5 || Math.abs(p.y - caretPos.y) > 1.5;
+    var now = performance.now();
+    if (!moved && now - caretAt < 120) return;
+    caretAt = now;
+    caretOn = true;
+    caretPos = p;
+    try { instance.onCaret(p.x, p.y); } catch (e) { /* 单个皮肤的光标反馈异常不影响输入 */ }
+    if (state.reduceMotion) requestDraw();
+  }
+
+  /** 光标测量合到下一帧：输入/点击/选区变化都走这里 */
+  function scheduleCaret() {
+    if (caretRaf) return;
+    caretRaf = window.requestAnimationFrame(function () {
+      caretRaf = 0;
+      try { pushCaret(); } catch (e) { /* 忽略 */ }
+    });
+  }
+
+  function resetCaret() {
+    caretOn = false;
+    if (caretRaf) { window.cancelAnimationFrame(caretRaf); caretRaf = 0; }
+  }
+
   // ---------------- 事件 ----------------
   // 监听函数统一提成具名引用：换卡片（attach）时要能从旧输入框解绑，
   // 重复注入前的 teardown 也要能整体解绑，避免监听成倍累积。
@@ -259,11 +395,59 @@
     return (input.textContent || "").length;
   }
 
-  // 输入反馈：把当前文本长度交给皮肤（皮肤自己判断是不是 0 -> n）
+  // 输入反馈：把当前文本长度与本次增量交给皮肤（负值 = 删除，皮肤可做回卷/四散）
   function onInputEvent() {
     markTyping();
     if (!instance) return;
-    instance.onInput(inputLength());
+    var len = inputLength();
+    var delta = len - lastLen;
+    lastLen = len;
+    try { instance.onInput(len, delta); } catch (e) { console.warn("[agp-skills] 输入反馈异常：", e); }
+    scheduleCaret();
+    if (state.reduceMotion) requestDraw();
+  }
+
+  /** 发送：回车（不含 Shift / 输入法组字）或点到发送按钮时，给皮肤一次收束动作的机会 */
+  function notifySubmit() {
+    if (!instance) return;
+    var now = performance.now();
+    if (now - lastSubmitAt < 350) return;   // 回车与按钮双触发时只算一次
+    lastSubmitAt = now;
+    try { instance.onSubmit(); } catch (e) { console.warn("[agp-skills] 发送反馈异常：", e); }
+    if (state.reduceMotion) requestDraw();
+  }
+
+  function onKeyDown(e) {
+    if (!e || e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) notifySubmit();
+    // 方向键 / Home / End 之后光标会移动，下一帧补测
+    scheduleCaret();
+  }
+
+  /** 发送按钮识别：优先 data-agp-send，其次 aria-label/title 里的 send / 发送 / submit */
+  function isSendControl(el) {
+    for (var n = el; n && n !== card; n = n.parentNode) {
+      if (!n || n.nodeType !== 1) continue;
+      if (n.hasAttribute && n.hasAttribute("data-agp-send")) return true;
+      var label = (n.getAttribute && (n.getAttribute("aria-label") || n.getAttribute("title"))) || "";
+      if (/send|submit|发送/i.test(label)) return true;
+    }
+    return false;
+  }
+
+  function onCardPointerDown(e) {
+    if (isSendControl(e.target)) notifySubmit();
+  }
+
+  function onFocus() {
+    scheduleCaret();
+    if (instance) { try { instance.onFocus(); } catch (e) { /* 忽略 */ } }
+    if (state.reduceMotion) requestDraw();
+  }
+
+  function onBlurInput() {
+    resetCaret();
+    if (instance) { try { instance.onBlur(); } catch (e) { /* 忽略 */ } }
     if (state.reduceMotion) requestDraw();
   }
 
@@ -281,8 +465,37 @@
     if (instance) instance.onLeave();
   }
 
+  // 输入框上的监听：输入内容、光标、焦点、回车发送
+  function bindInput(el) {
+    if (!el) return;
+    el.addEventListener("input", onInputEvent);
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener("keyup", scheduleCaret);
+    el.addEventListener("click", scheduleCaret);
+    el.addEventListener("select", scheduleCaret);
+    el.addEventListener("focus", onFocus);
+    el.addEventListener("blur", onBlurInput);
+  }
+
+  function unbindInput(el) {
+    if (!el) return;
+    el.removeEventListener("input", onInputEvent);
+    el.removeEventListener("keydown", onKeyDown);
+    el.removeEventListener("keyup", scheduleCaret);
+    el.removeEventListener("click", scheduleCaret);
+    el.removeEventListener("select", scheduleCaret);
+    el.removeEventListener("focus", onFocus);
+    el.removeEventListener("blur", onBlurInput);
+  }
+
+  function onSelectionChange() {
+    // 只关心输入框内的选区，页面别处选中文字不动画
+    scheduleCaret();
+  }
+
   function bind() {
     document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("selectionchange", onSelectionChange);
 
     // 卡片尺寸变化（展开/收起、换行）时重算画布
     if (window.ResizeObserver) {
@@ -308,7 +521,8 @@
       intersectObs.observe(card);
     }
 
-    if (input) input.addEventListener("input", onInputEvent);
+    bindInput(input);
+    if (card) card.addEventListener("pointerdown", onCardPointerDown);
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("blur", onBlur);
@@ -317,12 +531,15 @@
   /** bind 的逆操作：断开观察器、移除全部监听（重复注入前清理用） */
   function unbind() {
     document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("selectionchange", onSelectionChange);
     window.removeEventListener("resize", measure);
     window.removeEventListener("pointermove", onPointerMove, { passive: true });
     window.removeEventListener("blur", onBlur);
-    if (input) input.removeEventListener("input", onInputEvent);
+    if (card) card.removeEventListener("pointerdown", onCardPointerDown);
+    unbindInput(input);
     if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
     if (intersectObs) { intersectObs.disconnect(); intersectObs = null; }
+    resetCaret();
   }
 
   /** 去掉写在卡片上的状态属性，卡片换掉或整体卸载时调用 */
@@ -365,13 +582,15 @@
     if (layer.parentNode !== nextCard) nextCard.appendChild(layer);
 
     if (nextInput !== input) {
-      if (input) input.removeEventListener("input", onInputEvent);
+      unbindInput(input);
       input = nextInput;
-      if (input) input.addEventListener("input", onInputEvent);
+      lastLen = inputLength();
+      bindInput(input);
     }
 
     syncCardAttrs();
     if (moved) measure();
+    scheduleCaret();
     return true;
   }
 
@@ -389,9 +608,13 @@
     instance = null;
     unbind();
     if (typingTimer) { window.clearTimeout(typingTimer); typingTimer = 0; }
+    if (mirror && mirror.parentNode) mirror.parentNode.removeChild(mirror);
+    mirror = null;
     if (layer && layer.parentNode) layer.parentNode.removeChild(layer);
     clearCardAttrs(card);
     card = input = layer = canvas = g = size = null;
+    lastLen = 0;
+    resetCaret();
   }
 
   // ---------------- 对外控制 ----------------
@@ -475,6 +698,7 @@
     if (layer) { attach(c, inp); return; }
     card = c;
     input = inp;
+    lastLen = inputLength();
 
     layer = document.createElement("div");
     layer.className = "agp-skin-layer";
@@ -516,6 +740,8 @@
     setReduceMotion: setReduceMotion,
     onPanelSync: onPanelSync,
     getState: function () { return Object.assign({}, state); },
+    // 预览/测试用：读取最近一次测得的画布内光标位置
+    getCaret: function () { return { on: caretOn, x: caretPos.x, y: caretPos.y }; },
     // 给皮肤的刷新用：尺寸变化或外部状态变化后强制重绘
     invalidate: requestDraw
   };
@@ -621,6 +847,30 @@
 
       var sprite = null;
       var spriteKey = "";
+
+      // —— 光标交互：输入时在正在写的字上方落雪晶；回车发送时一阵风把雪脊吹散 ——
+      var MAX_CARET_FLAKES = 16;
+      var caret = { on: false, x: 0, y: 0 };
+      var caretFlakes = [];
+      var gust = 0;
+      var lastCaretEmitAt = 0;
+
+      function spawnCaretFlake() {
+        if (caretFlakes.length >= MAX_CARET_FLAKES) caretFlakes.shift();
+        caretFlakes.push({
+          x: caret.x + (rnd() - 0.5) * 14,
+          y: caret.y - 20 - rnd() * 10,
+          vx: (rnd() - 0.5) * 8,
+          vy: 14 + rnd() * 10,
+          sway: 0.6 + rnd() * 1.2,
+          ph: rnd() * 6.283,
+          r: 1.4 + rnd() * 1.3,
+          rot: rnd() * 3.14,
+          spin: (rnd() - 0.5) * 1.4,
+          life: 0,
+          max: 1.05 + rnd() * 0.5
+        });
+      }
 
       var lastLength = 0;
       var lastPuffAt = 0;
@@ -889,7 +1139,7 @@
           ridgeDirty = true;
         },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           var now = performance.now();
           windBoost = Math.min(1, windBoost + 0.45);
           if (len === 0 && lastLength >= 2) {
@@ -902,7 +1152,48 @@
             puff(4, 0.76, 46);           // 连续输入：细腻雪粉节流
             lastPuffAt = now;
           }
+          // 光标旁：新增的字上方飘下一小片雪晶；删除时扬起雪末
+          if (caret.on && typeof delta === "number") {
+            if (delta > 0 && now - lastCaretEmitAt > 70) {
+              lastCaretEmitAt = now;
+              spawnCaretFlake();
+              if (rnd() < 0.4) spawnCaretFlake();
+            } else if (delta < 0) {
+              for (var c = 0; c < 3; c++) {
+                emitPuff(
+                  caret.x + (rnd() - 0.5) * 10,
+                  caret.y - 8 - rnd() * 6,
+                  (rnd() - 0.5) * 30,
+                  -(20 + rnd() * 28),
+                  0.5 + rnd() * 0.4
+                );
+              }
+            }
+          }
           lastLength = len;
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onFocus: function () {
+          // 聚焦时雪面轻轻一颤，像被呼出的热气扫过
+          windBoost = Math.min(1, windBoost + 0.25);
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：一整条雪脊被风卷散，随后缓慢回填 */
+        onSubmit: function () {
+          puff(30, 0.06, 96);
+          windBoost = 1.2;
+          gust = 1;
+          for (var i = 0; i < caretFlakes.length; i++) caretFlakes[i].vx = 70 + rnd() * 90;
         },
 
         onHover: function (x, y) {
@@ -1053,17 +1344,51 @@
             }
           }
 
+          // 4.5) 光标旁落下的雪晶：贴着正在输入的文字，低透明度、落到行底即淡出
+          for (var ci = caretFlakes.length - 1; ci >= 0; ci--) {
+            var cf = caretFlakes[ci];
+            if (dt > 0) {
+              cf.life += dt;
+              if (cf.life > cf.max) { caretFlakes.splice(ci, 1); continue; }
+              cf.y += cf.vy * dt;
+              cf.x += (Math.sin(time * cf.sway + cf.ph) * 4 + cf.vx * 0.6) * dt;
+              cf.rot += cf.spin * dt;
+            }
+            drawCrystal(cf.x, cf.y, cf.r, cf.rot, clamp01(1 - cf.life / cf.max) * 0.34);
+          }
+
           g.globalAlpha = 1;
           drawRidge();
+
+          // 4.6) 发送后的阵风：雪脊上方掠过几道极淡的风线
+          if (dt > 0) gust = Math.max(0, gust - dt * 1.8);
+          if (gust > 0.01 && size.cardW > 40) {
+            g.save();
+            g.strokeStyle = "rgba(" + palette.puff + "," + (0.30 * gust).toFixed(3) + ")";
+            g.lineWidth = 1;
+            g.lineCap = "round";
+            var spanW = Math.max(60, size.cardW - 90);
+            for (var gi = 0; gi < 5; gi++) {
+              var gy = y0 - 4 - gi * 2.6 - Math.sin(time * 6 + gi) * 2;
+              var gxx = x0 + 30 + gi * 47 + ((time * (160 + gi * 20)) % spanW);
+              var gw = 26 + gust * 18;
+              g.beginPath();
+              g.moveTo(gxx, gy);
+              g.quadraticCurveTo(gxx + gw / 2, gy - 3.5 * gust, gxx + gw, gy - 1);
+              g.stroke();
+            }
+            g.restore();
+          }
         },
 
         count: function () {
-          return Math.max(12, Math.round(MAX_FLAKES * (0.36 + 0.64 * intensity))) + puffs.length;
+          return Math.max(12, Math.round(MAX_FLAKES * (0.36 + 0.64 * intensity))) + puffs.length + caretFlakes.length;
         },
 
         destroy: function () {
           flakes = [];
           puffs = [];
+          caretFlakes = [];
           heights = new Float32Array(0);
           drops = new Float32Array(0);
           ridgePath = null;
@@ -1144,6 +1469,11 @@
       var flies = [];
       var hover = null;
       var gather = 0;
+      // —— 光标交互：输入时流萤向正在写的字聚拢，并在字旁亮起新的光点；发送时全体上扬 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var sparks = [];
+      var pull = 0;
+      var submitBurst = 0;
 
       var sprites = null;
       var spriteKey = "";
@@ -1249,8 +1579,46 @@
 
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len > 0) gather = Math.min(1, gather + 0.48);
+          // 光标旁：每敲一个字亮起 1~2 点新萤光，同时让周围流萤向字聚拢片刻
+          if (caret.on && typeof delta === "number" && delta > 0) {
+            var n = 1 + (rnd() < 0.35 ? 1 : 0);
+            for (var i = 0; i < n; i++) {
+              sparks.push({
+                x: caret.x + (rnd() - 0.5) * 18,
+                y: caret.y - 4 - rnd() * 14,
+                vx: (rnd() - 0.5) * 22,
+                vy: -8 - rnd() * 16,
+                r: 2.2 + rnd() * 2.4,
+                life: 0,
+                max: 0.9 + rnd() * 0.7,
+                ph: rnd() * 6.283
+              });
+            }
+            if (sparks.length > 40) sparks.splice(0, sparks.length - 40);
+            pull = Math.min(1, pull + 0.35);
+          }
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：流萤像被一并放飞，成片上扬 */
+        onSubmit: function () {
+          submitBurst = 1;
+          pull = 0;
+          for (var i = 0; i < flies.length; i++) {
+            flies[i].vy = -(30 + rnd() * 45);
+            flies[i].startle = 1;
+          }
         },
 
         onHover: function (x, y) { hover = { x: x, y: y }; },
@@ -1258,7 +1626,11 @@
 
         tick: function (dt, time) {
           if (!size.cardW) return;
-          if (dt > 0) gather = Math.max(0, gather - dt * 0.85);
+          if (dt > 0) {
+            gather = Math.max(0, gather - dt * 0.85);
+            pull = Math.max(0, pull - dt * 2.2);
+            submitBurst = Math.max(0, submitBurst - dt * 0.9);
+          }
 
           var imgs = buildSprites();
           var cx = size.ox + size.cardW / 2;
@@ -1296,6 +1668,18 @@
                 if (dNow > 16) {
                   f.vx += (cx - f.x) * 0.032 * gather * dt;
                   f.vy += (cy - f.y) * 0.032 * gather * dt;
+                }
+              }
+
+              // 光标聚拢：最近写的字像一小团光，把附近的流萤轻轻吸过来
+              if (pull > 0.01 && caret.on) {
+                var cdx = caret.x - f.x;
+                var cdy = caret.y - 26 - f.y;
+                var cd2 = cdx * cdx + cdy * cdy;
+                if (cd2 < 190 * 190) {
+                  var cd = Math.sqrt(cd2) || 1;
+                  f.vx += (cdx / cd) * 11 * pull * dt;
+                  f.vy += (cdy / cd) * 11 * pull * dt;
                 }
               }
 
@@ -1362,15 +1746,33 @@
             g.drawImage(imgs[f.kind], f.x - px, f.y - px, px * 2, px * 2);
           }
 
+          // 光标旁新亮起的萤光：小而轻，贴着文字附近上浮
+          for (var si = sparks.length - 1; si >= 0; si--) {
+            var sp = sparks[si];
+            if (dt > 0) {
+              sp.life += dt;
+              if (sp.life > sp.max) { sparks.splice(si, 1); continue; }
+              sp.x += sp.vx * dt;
+              sp.y += sp.vy * dt;
+              sp.vx *= 0.97;
+              sp.vy -= 6 * dt;
+            }
+            var sa = clamp01(1 - sp.life / sp.max) * 0.55 * (0.6 + 0.4 * intensity);
+            var sr = sp.r * (1 + 0.3 * Math.sin(time * 5 + sp.ph));
+            g.globalAlpha = sa;
+            g.drawImage(imgs[0], sp.x - sr * 2.4, sp.y - sr * 2.4, sr * 4.8, sr * 4.8);
+          }
+
           g.globalAlpha = 1;
         },
 
         count: function () {
-          return Math.max(6, Math.round(MAX_COUNT * (0.45 + 0.55 * intensity)));
+          return Math.max(6, Math.round(MAX_COUNT * (0.45 + 0.55 * intensity))) + sparks.length;
         },
 
         destroy: function () {
           flies = [];
+          sparks = [];
           sprites = null;
         }
       };
@@ -1427,6 +1829,10 @@
       var phase = 0;
       var hover = null;
       var spot = { x: 0, y: 0, alpha: 0 };
+      // —— 光标交互：输入时在正在写的字上方升起一道短极光；发送时整道极光沉入卡片 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var caretPulse = 0;
+      var drop = 0;
 
       function roundRectPath(x, y, w, h, r) {
         var p = new Path2D();
@@ -1488,10 +1894,31 @@
         onTheme: function (p) { palette = p; },
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len > lastLen) lit = Math.min(1, lit + 0.42);
           else if (len === 0 && lastLen > 0) lit = Math.min(1, lit + 0.3);
+          // 新增字符：光标上方升起一道随输入起伏的短极光
+          if (caret.on && typeof delta === "number" && delta > 0) {
+            caretPulse = Math.min(1, caretPulse + 0.5);
+          }
           lastLen = len;
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：一道极光光帘自上而下沉入卡片，随后淡出 */
+        onSubmit: function () {
+          lit = 1;
+          drop = 1;
+          caretPulse = 1;
         },
 
         onHover: function (x, y) { hover = { x: x, y: y }; },
@@ -1503,6 +1930,8 @@
 
           if (dt > 0) {
             lit = Math.max(0, lit - dt * 1.05);
+            caretPulse = Math.max(0, caretPulse - dt * 1.6);
+            drop = Math.max(0, drop - dt * 1.1);
             phase += dt * (0.24 + lit * 0.55);
           }
 
@@ -1580,10 +2009,45 @@
             g.stroke(ringPath);
           }
 
+          // 光标上方的一小段极光：随输入节律起伏，紧贴文字但不遮字
+          if (caret.on && caretPulse > 0.02) {
+            var amp = 3.5 + caretPulse * 5.5;
+            var len = 44 + caretPulse * 72;
+            var yBase = caret.y - 20;
+            var sx0 = caret.x - len / 2;
+            var cg = g.createLinearGradient(sx0, yBase, sx0 + len, yBase);
+            cg.addColorStop(0, "rgba(" + palette.curtainA[0] + ",0)");
+            cg.addColorStop(0.5, "rgba(" + palette.curtainB[1] + "," + (0.40 * caretPulse).toFixed(3) + ")");
+            cg.addColorStop(1, "rgba(" + palette.curtainA[3] + ",0)");
+            g.save();
+            g.strokeStyle = cg;
+            g.lineWidth = 1.6;
+            g.lineCap = "round";
+            g.beginPath();
+            for (var sx = 0; sx <= len; sx += 2) {
+              var yy = yBase - Math.sin(sx * 0.11 - time * 3.2) * amp * (0.5 + 0.5 * Math.sin(sx * 0.05 + time));
+              if (sx === 0) g.moveTo(sx0 + sx, yy);
+              else g.lineTo(sx0 + sx, yy);
+            }
+            g.stroke();
+            g.restore();
+          }
+
+          // 发送下沉光帘：一道极淡的极光辉光从上往下扫过输入框
+          if (drop > 0.01) {
+            var dy = size.baseY + size.cardH * (1 - drop);
+            var dg = g.createLinearGradient(0, dy - 26, 0, dy + 26);
+            dg.addColorStop(0, "rgba(" + palette.curtainA[0] + ",0)");
+            dg.addColorStop(0.5, "rgba(" + palette.curtainB[0] + "," + (0.14 * drop).toFixed(3) + ")");
+            dg.addColorStop(1, "rgba(" + palette.curtainA[0] + ",0)");
+            g.fillStyle = dg;
+            g.fillRect(size.ox + 10, dy - 26, Math.max(1, size.cardW - 20), 52);
+          }
+
           g.globalAlpha = 1;
         },
 
-        count: function () { return 0; },
+        count: function () { return caretPulse > 0.05 || drop > 0.05 ? 1 : 0; },
 
         destroy: function () {
           ringPath = null;
@@ -1697,6 +2161,10 @@
       var hover = null;
       var windBoost = 0;
       var lastHoverRipple = 0;
+      // —— 光标交互：字旁落雨、触行成涟漪；发送时在输入框底沿激起积水波纹 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var caretDrops = [];
+      var lastCaretDropAt = 0;
 
       var mistSprite = null;
       var mistKey = "";
@@ -1925,7 +2393,7 @@
 
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len <= 0) return;
           windBoost = Math.min(1, windBoost + 0.46);
           // 骤雨打檐：瞬间在卡片顶沿激起 2 处真实飞溅水花与涟漪
@@ -1933,6 +2401,40 @@
             var xl = 28 + rnd() * Math.max(10, size.cardW - 56);
             impact(size.ox + xl, size.baseY + cornerDrop(xl, size.cardW), true, false);
           }
+          // 光标落雨：字旁落下一滴，落到文字行即激起一圈小涟漪
+          if (caret.on && typeof delta === "number" && delta > 0) {
+            var now = performance.now();
+            if (now - lastCaretDropAt > 55) {
+              lastCaretDropAt = now;
+              caretDrops.push({
+                x: caret.x + (rnd() - 0.5) * 20,
+                y: caret.y - 34 - rnd() * 10,
+                vy: 150 + rnd() * 60,
+                target: caret.y,
+                len: 8 + rnd() * 6,
+                life: 0
+              });
+              if (caretDrops.length > 24) caretDrops.shift();
+            }
+          }
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：输入框底沿的「积水」被踩出一圈大涟漪 */
+        onSubmit: function () {
+          windBoost = 1;
+          var by = size.baseY + size.cardH - 4;
+          impact(size.ox + size.cardW * 0.5, by, true, false);
+          impact(size.ox + size.cardW * 0.5 + (rnd() - 0.5) * 70, by, false, false);
         },
 
         onHover: function (x, y) {
@@ -2046,8 +2548,7 @@
           }
 
           // 5) 落地瞬散微水雾
-          for (var pi = puffs.length - 1; pi >= 0; pi--) {
-            var pf = puffs[pi];
+          for (var pi = puffs.length - 1; pi >= 0; pi--) {            var pf = puffs[pi];
             if (dt > 0) {
               pf.life += dt;
               if (pf.life >= pf.max) { puffs.splice(pi, 1); continue; }
@@ -2095,6 +2596,27 @@
             }
           }
 
+          // 6.5) 光标旁落下的雨丝：落到正在写的那一行，激起一圈小涟漪
+          for (var cdi = caretDrops.length - 1; cdi >= 0; cdi--) {
+            var cd = caretDrops[cdi];
+            if (dt > 0) {
+              cd.life += dt;
+              cd.y += cd.vy * dt;
+              if (cd.y >= cd.target) {
+                impact(cd.x, cd.target, false, false);
+                caretDrops.splice(cdi, 1);
+                continue;
+              }
+              if (cd.life > 0.9) { caretDrops.splice(cdi, 1); continue; }
+            }
+            g.strokeStyle = "rgba(" + palette.drop + "," + (0.42 * baseVis).toFixed(3) + ")";
+            g.lineWidth = 1;
+            g.beginPath();
+            g.moveTo(cd.x + 1.6, cd.y - cd.len);
+            g.lineTo(cd.x, cd.y);
+            g.stroke();
+          }
+
           // 7) 真实散落飞溅水珠（带重力抛物线与落地二次微弹！）
           for (var si = splashes.length - 1; si >= 0; si--) {
             var sp = splashes[si];
@@ -2131,7 +2653,7 @@
         },
 
         count: function () {
-          return Math.max(18, Math.round(MAX_DROPS * (0.38 + 0.62 * intensity))) + ripples.length + splashes.length;
+          return Math.max(18, Math.round(MAX_DROPS * (0.38 + 0.62 * intensity))) + ripples.length + splashes.length + caretDrops.length;
         },
 
         destroy: function () {
@@ -2140,6 +2662,7 @@
           splashes = [];
           puffs = [];
           mists = [];
+          caretDrops = [];
           mistSprite = null;
         }
       };
@@ -2246,6 +2769,13 @@
       var skulls = [];
       var zombie = { x: 0, y: 0, phase: 0 };
       var spiders = [];
+
+      // —— 光标交互：小骷髅从正在写的字旁升起；每写 4 个字点亮一只南瓜灯；发送时蝙蝠群扑出 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var caretSkulls = [];
+      var lights = 0;
+      var charCount = 0;
+      var batBurst = 0;
 
       var sprites = null;
       var spriteKey = "";
@@ -2724,13 +3254,50 @@
 
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len <= 0) return;
           excite = Math.min(1, excite + 0.45);
           // 轻微惊起边缘蝙蝠加速掠过
           if (bats.length) {
             var b = bats[Math.floor(rnd() * bats.length)];
             b.vx = b.dir * (48 + rnd() * 24);
+          }
+          // 光标旁：骷髅从字里冒出来；每 4 个字点亮一只小南瓜灯
+          if (caret.on && typeof delta === "number") {
+            charCount = Math.max(0, charCount + delta);
+            lights = Math.min(5, Math.floor(charCount / 4));
+            if (delta > 0 && caretSkulls.length < 3 && rnd() < 0.55) {
+              caretSkulls.push({
+                x: caret.x + (rnd() - 0.5) * 16,
+                y: caret.y - 8,
+                s: 0.62 + rnd() * 0.28,
+                ph: rnd() * 6.283,
+                rot: (rnd() - 0.5) * 0.4,
+                life: 0,
+                max: 1.05 + rnd() * 0.35
+              });
+            }
+          }
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：一整个蝙蝠群从两侧扑出，南瓜灯熄灯 */
+        onSubmit: function () {
+          batBurst = 1;
+          charCount = 0;
+          lights = 0;
+          for (var i = 0; i < bats.length; i++) {
+            bats[i].vx = bats[i].dir * (105 + rnd() * 65);
+            bats[i].y = size.baseY - (10 + rnd() * 70);
           }
         },
 
@@ -2739,7 +3306,10 @@
 
         tick: function (dt, time) {
           if (!size.cardW) return;
-          if (dt > 0) excite = Math.max(0, excite - dt * 0.9);
+          if (dt > 0) {
+            excite = Math.max(0, excite - dt * 0.9);
+            batBurst = Math.max(0, batBurst - dt * 1.4);
+          }
 
           var baseVis = (0.55 + 0.45 * intensity) * palette.alpha;
           var imgs = buildSprites();
@@ -2803,7 +3373,7 @@
               }
             }
             var bFade = clamp01(Math.min(b.x - 6, size.w - 6 - b.x) / 22);
-            drawBat(b, time, bFade * 0.62 * baseVis);
+            drawBat(b, time, bFade * (0.62 + batBurst * 0.55) * baseVis);
           }
 
           // 4) 迷你害羞小幽灵
@@ -2846,6 +3416,33 @@
             drawSkull(skulls[sk], time, baseVis * 0.9);
           }
 
+          // 6.5) 光标旁升起的小骷髅：从正在写的字里冒出来，飘一小段即散
+          for (var csi = caretSkulls.length - 1; csi >= 0; csi--) {
+            var csk = caretSkulls[csi];
+            if (dt > 0) {
+              csk.life += dt;
+              if (csk.life > csk.max) { caretSkulls.splice(csi, 1); continue; }
+            }
+            var cskFade = clamp01(1 - csk.life / csk.max);
+            drawSkull(
+              { x: csk.x, y: csk.y - csk.life * 28, s: csk.s, ph: csk.ph, rot: csk.rot },
+              time,
+              cskFade * 0.85 * baseVis
+            );
+          }
+
+          // 6.6) 光标旁的一排小南瓜灯：每写 4 个字点亮一只，删除会逐一熄灭
+          if (caret.on) {
+            for (var li = 0; li < 5; li++) {
+              var lit = li < lights;
+              drawPumpkin(
+                { x: caret.x - 20 + li * 10, y: caret.y - 24, s: 0.34, ph: li * 1.3 },
+                time,
+                (lit ? 0.72 : 0.14) * baseVis
+              );
+            }
+          }
+
           // 7) 丧尸：从卡片底边一探一探冒头
           drawZombie(zombie, time, baseVis);
 
@@ -2859,12 +3456,14 @@
         count: function () {
           return Math.max(6, Math.round(MAX_WISPS * (0.45 + 0.55 * intensity)))
             + Math.max(3, Math.round(MAX_BATS * (0.45 + 0.55 * intensity))) + 1
-            + pumpkins.length + skulls.length + 1 + spiders.length;
+            + pumpkins.length + skulls.length + 1 + spiders.length
+            + caretSkulls.length + (caret.on ? 5 : 0);
         },
 
         destroy: function () {
           wisps = [];
           bats = [];
+          caretSkulls = [];
           sprites = null;
         }
       };
@@ -2957,6 +3556,12 @@
       var sparks = [];
       var hover = null;
       var pulse = 0;
+      // —— 光标交互：正在写的字上方坠落解码字符；发送时整列塌缩成一条扫描线 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var caretGlyphs = [];
+      var collapse = 0;
+      var collapseY = 0;
+      var lastGlyphAt = 0;
 
       function randomChar() {
         return GLYPHS.charAt(Math.floor(rnd() * GLYPHS.length));
@@ -3011,7 +3616,7 @@
         onTheme: function (p) { palette = p; },
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len <= 0) return;
           pulse = Math.min(1, pulse + 0.52);
           // 触发 2 列字符即时解码闪烁并溅出微像素
@@ -3023,6 +3628,39 @@
               emitDecodeSparks(st.x, size.baseY + cornerDrop(xl, size.cardW));
             }
           }
+          // 光标上方：随输入坠落一小串解码字符（半透明，停在文字行上方）
+          if (caret.on && typeof delta === "number" && delta > 0) {
+            var now = performance.now();
+            if (now - lastGlyphAt > 60) {
+              lastGlyphAt = now;
+              caretGlyphs.push({
+                ch: randomChar(),
+                x: caret.x + (rnd() - 0.5) * 22,
+                y: caret.y - 26 - rnd() * 8,
+                vy: 26 + rnd() * 18,
+                life: 0,
+                max: 0.5 + rnd() * 0.3
+              });
+              if (caretGlyphs.length > 16) caretGlyphs.shift();
+            }
+          }
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：光标所在的这一列字符「塌缩」成一条扫描线 */
+        onSubmit: function () {
+          collapse = 1;
+          collapseY = caret.on ? caret.y - 6 : size.baseY + size.cardH * 0.5;
+          pulse = 1;
         },
 
         onHover: function (x, y) { hover = { x: x, y: y }; },
@@ -3125,13 +3763,53 @@
             g.fillStyle = "rgba(" + palette.spark + "," + sa.toFixed(3) + ")";
             g.fillRect(sp.x - sp.s / 2, sp.y - sp.s / 2, sp.s, sp.s);
           }
+
+          // 4) 光标上方的解码字符：贴着正在写的字坠落，极低透明度不遮正文
+          if (caretGlyphs.length) {
+            g.save();
+            g.font = '600 9.5px "Cascadia Code", Consolas, "Courier New", monospace';
+            g.textAlign = "center";
+            g.textBaseline = "middle";
+            for (var gi = caretGlyphs.length - 1; gi >= 0; gi--) {
+              var gl = caretGlyphs[gi];
+              if (dt > 0) {
+                gl.life += dt;
+                if (gl.life >= gl.max) { caretGlyphs.splice(gi, 1); continue; }
+                gl.y += gl.vy * dt;
+              }
+              var ga = clamp01(1 - gl.life / gl.max) * 0.34 * baseVis;
+              g.fillStyle = "rgba(" + (gl.life < 0.08 ? palette.head : palette.tail) + "," + ga.toFixed(3) + ")";
+              g.fillText(gl.ch, gl.x, Math.min(gl.y, caret.y - 2));
+            }
+            g.restore();
+          }
+
+          // 5) 发送塌缩：一条自光标横扫而出的解码扫描线
+          if (dt > 0) collapse = Math.max(0, collapse - dt * 1.6);
+          if (collapse > 0.01) {
+            var cw = Math.min(size.cardW - 20, 120 + (1 - collapse) * size.cardW);
+            var cxc = caret.on ? caret.x : size.ox + size.cardW / 2;
+            var cx0 = Math.max(size.ox + 12, cxc - cw / 2);
+            var cx1 = Math.min(size.ox + size.cardW - 12, cxc + cw / 2);
+            var cgrad = g.createLinearGradient(cx0, collapseY, cx1, collapseY);
+            cgrad.addColorStop(0, "rgba(" + palette.scan + ",0)");
+            cgrad.addColorStop(0.5, "rgba(" + palette.scan + "," + (0.5 * collapse).toFixed(3) + ")");
+            cgrad.addColorStop(1, "rgba(" + palette.scan + ",0)");
+            g.strokeStyle = cgrad;
+            g.lineWidth = 1.6;
+            g.beginPath();
+            g.moveTo(cx0, collapseY);
+            g.lineTo(cx1, collapseY);
+            g.stroke();
+          }
         },
 
-        count: function () { return streams.length + sparks.length; },
+        count: function () { return streams.length + sparks.length + caretGlyphs.length + (collapse > 0.05 ? 1 : 0); },
 
         destroy: function () {
           streams = [];
           sparks = [];
+          caretGlyphs = [];
         }
       };
 
@@ -3192,6 +3870,10 @@
       var phase = 0;
       var hover = null;
       var reticle = { x: 0, y: 0, alpha: 0 };
+      // —— 光标交互：字旁出现极细充能刻度；发送时超频，一圈黄光扫过边框 ——
+      var caret = { on: false, x: 0, y: 0 };
+      var overdrive = 0;
+      var caretTicks = [];
 
       var trackPath = null;
       var trackKey = "";
@@ -3390,10 +4072,37 @@
         onTheme: function (p) { palette = p; },
         onIntensity: function (v) { intensity = v; },
 
-        onInput: function (len) {
+        onInput: function (len, delta) {
           if (len <= 0) return;
           charge = Math.min(1, charge + 0.5);
           glitch = 0.14; // 极短暂 140ms 边角色差微颤
+          // 光标旁：每次新增字符冒出一枚极小的数据刻度
+          if (caret.on && typeof delta === "number" && delta > 0 && caretTicks.length < 10) {
+            caretTicks.push({
+              x: caret.x + (rnd() - 0.5) * 16,
+              y: caret.y - 18 - rnd() * 6,
+              len: 3 + rnd() * 4,
+              life: 0,
+              max: 0.28 + rnd() * 0.2
+            });
+          }
+        },
+
+        onCaret: function (x, y) {
+          caret.on = true;
+          caret.x = x;
+          caret.y = y;
+        },
+
+        onBlur: function () {
+          caret.on = false;
+        },
+
+        /** 回车发送：超频放电，黄色光弧沿边框扫过一圈 */
+        onSubmit: function () {
+          charge = 1;
+          overdrive = 1;
+          glitch = 0.18;
         },
 
         onHover: function (x, y) { hover = { x: x, y: y }; },
@@ -3404,6 +4113,7 @@
           if (dt > 0) {
             charge = Math.max(0, charge - dt * 1.15);
             glitch = Math.max(0, glitch - dt);
+            overdrive = Math.max(0, overdrive - dt * 0.9);
             phase += dt * (0.095 + 0.075 * intensity + charge * 0.24);
           }
 
@@ -3427,6 +4137,41 @@
           // 充能高时追加一道 2077 赛博黄超频短脉冲
           if (charge > 0.22) {
             drawPulsePacket(-u1 * 1.35 + 0.3, 0.09, palette.yellow, charge * baseVis, 2.0);
+          }
+
+          // 2.5) 发送超频：一道赛博黄光弧沿卡片边框整体扫过
+          if (overdrive > 0.01) {
+            drawPulsePacket(1 - overdrive, 0.22, palette.yellow, overdrive * baseVis, 3.2);
+          }
+
+          // 2.6) 光标旁的充能刻度：四小格 + 一条极细进度线，随输入充能
+          for (var ti2 = caretTicks.length - 1; ti2 >= 0; ti2--) {
+            var ck = caretTicks[ti2];
+            if (dt > 0) {
+              ck.life += dt;
+              if (ck.life >= ck.max) { caretTicks.splice(ti2, 1); continue; }
+            }
+            var cka = clamp01(1 - ck.life / ck.max) * 0.7 * baseVis;
+            g.fillStyle = "rgba(" + palette.yellow + "," + cka.toFixed(3) + ")";
+            g.fillRect(ck.x, ck.y, 1, ck.len);
+          }
+          if (caret.on) {
+            var tickY = caret.y - 20;
+            var tickX0 = caret.x - 12;
+            var lit = Math.max(0, Math.min(1, charge));
+            g.save();
+            for (var bi = 0; bi < 4; bi++) {
+              var onBar = lit > (bi + 0.5) / 4;
+              g.fillStyle = onBar
+                ? "rgba(" + (bi === 3 ? palette.magenta : palette.cyan) + "," + (0.55 * baseVis).toFixed(3) + ")"
+                : "rgba(" + palette.hud + "," + (0.18 * baseVis).toFixed(3) + ")";
+              g.fillRect(tickX0 + bi * 5, tickY, 3.2, 3);
+            }
+            g.fillStyle = "rgba(" + palette.hud + "," + (0.16 * baseVis).toFixed(3) + ")";
+            g.fillRect(tickX0, tickY + 5, 18.2, 1);
+            g.fillStyle = "rgba(" + palette.yellow + "," + (0.5 * baseVis).toFixed(3) + ")";
+            g.fillRect(tickX0, tickY + 5, 18.2 * lit, 1);
+            g.restore();
           }
 
           // 3) 四角精密 HUD 折角与刻度
@@ -3479,10 +4224,11 @@
           }
         },
 
-        count: function () { return charge > 0.22 ? 3 : 2; },
+        count: function () { return (charge > 0.22 ? 3 : 2) + caretTicks.length + (overdrive > 0.05 ? 1 : 0); },
 
         destroy: function () {
           trackPath = null;
+          caretTicks = [];
         }
       };
 
@@ -3498,12 +4244,71 @@
   var LS_SKIN = "agp-input-skin-id";
   var LS_THEME = "agp-input-skin-theme";
   var LS_INTENSITY = "agp-input-skin-intensity";
+  // 宿主主界面 origin 带随机端口（https://127.0.0.1:<每次启动不同>），localStorage 按 origin 隔离，
+  // 重启后读不到旧值。cookie 只按主机作用、不区分端口，Electron 的 Cookies 库又会持久化，因此用它做主存储。
+  var CK_NAME = "agp-input-skin";
+  var themePref = "auto";   // 用户选择的主题偏好（auto = 跟随宿主），避免把解析后的 light/dark 写死
 
   function lsGet(k, d) {
     try { var v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; }
   }
   function lsSet(k, v) {
     try { localStorage.setItem(k, String(v)); } catch (e) { /* 隐私模式忽略 */ }
+  }
+
+  /** 读 cookie：enabled|skinId|intensity|theme */
+  function ckGet() {
+    try {
+      var all = String(document.cookie || "").split(";");
+      for (var i = 0; i < all.length; i++) {
+        var part = all[i].replace(/^\s+/, "");
+        if (part.indexOf(CK_NAME + "=") === 0) {
+          var f = decodeURIComponent(part.slice(CK_NAME.length + 1)).split("|");
+          if (f.length >= 2 && f[1]) return {
+            enabled: f[0] !== "0",
+            id: f[1],
+            intensity: Number(f[2]) || 0.7,
+            theme: f[3] === "dark" || f[3] === "light" ? f[3] : "auto"
+          };
+        }
+      }
+    } catch (e) { /* 读不到按无记录处理 */ }
+    return null;
+  }
+
+  function ckSet(st) {
+    try {
+      var v = (st.enabled ? "1" : "0") + "|" + st.id + "|" + st.intensity + "|" + (st.theme || "auto");
+      document.cookie = CK_NAME + "=" + encodeURIComponent(v) + "; path=/; max-age=31536000; SameSite=Lax";
+    } catch (e) { /* cookie 被禁用时退回 localStorage */ }
+  }
+
+  /** 保存皮肤设置：cookie 为主（跨端口、跨重启），localStorage 双写兼容旧版本 */
+  function persist() {
+    var st = AgpSkins.getState();
+    ckSet({ enabled: st.enabled, id: st.skinId, intensity: st.intensity, theme: themePref });
+    lsSet(LS_ENABLED, st.enabled ? "1" : "0");
+    lsSet(LS_SKIN, st.skinId);
+    lsSet(LS_THEME, themePref);
+    lsSet(LS_INTENSITY, st.intensity);
+  }
+
+  /** 设置图标：双星芒（主星更大，24px 下也能一眼看出「动效」；不再借用初雪的雪花） */
+  function sparkleSvg() {
+    return '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M6.5 2.3l1.05 3.15 3.15 1.05-3.15 1.05L6.5 10.7 5.45 7.55 2.3 6.5l3.15-1.05z"/>' +
+      '<path d="M12.1 8.7l.68 1.92 1.92.68-1.92.68-.68 1.92-.68-1.92-1.92-.68 1.92-.68z"/>' +
+      '</svg>';
+  }
+
+  /** 启用时在图标右下叠一个当前皮肤色的小圆点，一眼看出「现在用的是哪套」 */
+  function dotHtml(st) {
+    if (!st.enabled) return "";
+    var list = AgpSkins.list();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === st.skinId) return '<i class="agp-dot" style="background:' + list[i].swatch + '"></i>';
+    }
+    return "";
   }
 
   /** 跟随宿主主题：优先 data-theme，其次色彩方案 */
@@ -3593,7 +4398,11 @@
     ".agp-skin-menu .sw{width:13px;height:13px;border-radius:50%;flex:0 0 auto;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}",
     ".agp-skin-menu .check{margin-left:auto;font-size:11px;opacity:.75}",
     ".agp-skin-menu .sep{height:1px;margin:4px 6px;background:var(--agp-border,rgba(20,40,70,.10))}",
-    ".agp-skin-menu .row .ico{width:13px;text-align:center;font-size:12px;opacity:.85}"
+    ".agp-skin-menu .row .ico{width:13px;text-align:center;font-size:12px;opacity:.85}",
+    // 设置图标改为星芒 SVG，按钮内居中；启用时右下角叠当前皮肤色小点
+    "#agp-skin-toggle{display:flex;align-items:center;justify-content:center}",
+    "#agp-skin-toggle svg{display:block}",
+    "#agp-skin-toggle .agp-dot{position:absolute;right:3px;bottom:3px;width:4px;height:4px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.7)}"
   ].join("");
 
   // 按钮与刷新函数留引用：换卡片时直接搬按钮，挂载后同步一次开关状态
@@ -3625,7 +4434,7 @@
     btn.title = "输入框动画皮肤";
     btn.setAttribute("aria-haspopup", "menu");
     btn.setAttribute("aria-expanded", "false");
-    btn.textContent = "❄";
+    btn.innerHTML = sparkleSvg();
 
     // 浮层挂在 body 上，脱离卡片布局
     var menu = document.createElement("div");
@@ -3664,7 +4473,11 @@
     function paint() {
       var st = AgpSkins.getState();
       btn.classList.toggle("on", st.enabled);
-      btn.textContent = st.enabled ? "❄" : "✦";
+      btn.innerHTML = sparkleSvg() + dotHtml(st);
+      // 悬停提示带上当前皮肤名，回答「这个按钮现在是什么状态」
+      var nameNow = "";
+      AgpSkins.list().forEach(function (s) { if (s.id === st.skinId) nameNow = s.name; });
+      btn.title = "输入框动画" + (nameNow ? " · " + nameNow : "") + (st.enabled ? "" : "（已关闭）");
       menu.innerHTML = "";
 
       var head = document.createElement("div");
@@ -3692,8 +4505,7 @@
           e.stopPropagation();
           AgpSkins.setSkin(s.id);
           AgpSkins.setEnabled(true);
-          lsSet(LS_SKIN, s.id);
-          lsSet(LS_ENABLED, "1");
+          persist();
           paint();
           close();
         });
@@ -3712,7 +4524,7 @@
         e.stopPropagation();
         var on = !AgpSkins.getState().enabled;
         AgpSkins.setEnabled(on);
-        lsSet(LS_ENABLED, on ? "1" : "0");
+        persist();
         paint();
         close();
       });
@@ -3750,13 +4562,21 @@
     AgpSkins.boot({ card: card, input: findInput(card) });
     buildUI(card);
 
-    var enabled = lsGet(LS_ENABLED, "1") !== "0";
-    var skin = lsGet(LS_SKIN, "first-snow");
-    var theme = lsGet(LS_THEME, "auto");
-    AgpSkins.setIntensity(Number(lsGet(LS_INTENSITY, "0.7")) || 0.7);
+    // cookie 优先（跨端口、跨重启）；没有时读 localStorage 旧值，并立刻迁移进 cookie
+    var saved = ckGet();
+    var enabled = saved ? saved.enabled : lsGet(LS_ENABLED, "1") !== "0";
+    var skin = saved ? saved.id : lsGet(LS_SKIN, "first-snow");
+    var theme = saved ? saved.theme : lsGet(LS_THEME, "auto");
+    var intens = saved ? saved.intensity : (Number(lsGet(LS_INTENSITY, "0.7")) || 0.7);
+    themePref = theme;
+    AgpSkins.setIntensity(intens);
     AgpSkins.setTheme(theme === "auto" ? detectTheme() : theme);
     AgpSkins.setSkin(skin);
     AgpSkins.setEnabled(enabled);
+    // 把恢复结果写回：既迁移旧 localStorage，也保证 cookie 里始终是「用户偏好」而不是解析后的主题。
+    // id 用实际生效的皮肤（旧版本记录里可能已是删除的皮肤，applySkin 会回退到第一套）
+    var applied = AgpSkins.getState();
+    ckSet({ enabled: applied.enabled, id: applied.skinId, intensity: applied.intensity, theme: theme });
     // 与点击菜单后同一套刷新：保证刷新页面后按钮的开关态（.on / 图标）与已保存设置一致
     if (paintUI) paintUI();
     mountedCard = card;
