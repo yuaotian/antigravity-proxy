@@ -17,6 +17,8 @@ const { buildUsageView } = shared("usageView.js", "../ide-extension/lib");
 const { readSessionActivity } = shared("session-activity.js", "../shared");
 // 多账号档案：按脱敏邮箱归档观测到的账号与额度快照（IDE 与客户端共用同一份本地文件）
 const AccountArchive = shared("account-archive.js", "../shared");
+// 多账号切换保险库：保存 / 切换 / 恢复登录资料（仅 Windows 桌面客户端，资料用 DPAPI 加密）
+const AccountVault = shared("account-vault.js", "../shared");
 // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文）
 const AgentState = shared("agent-state.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
@@ -148,6 +150,44 @@ function createDesktopSummary(opts = {}) {
   const data = opts.data || new SummaryData({ homeDir: home });
   // 多账号档案文件与 IDE 共用（~/.gemini/antigravity-proxy/account-archive.json）
   const accountArchive = AccountArchive.createAccountArchive({ file: path.join(root(home), "account-archive.json") });
+  // 切换需要客户端主程序路径与两跳重启器（server.js 注入）；未注入时保险库报告 noClient，界面只显示原因
+  const accountVault = opts.accountVault || AccountVault.createAccountVault({ home, host: "desktop", getClientExe: opts.getClientExe, relaunch: opts.relaunch });
+  /** 本桥宿主当前登录账号的邮箱（页面同源 GetUserStatus 的观测）；多来源无法确定时为空 */
+  const currentEmail = () => {
+    try {
+      const m = bridge ? bridge.readHostMeta("desktop") : null;
+      return String(m?.account?.email || (Array.isArray(m?.accounts) && m.accounts.length === 1 ? m.accounts[0].email : "") || "");
+    } catch { return ""; }
+  };
+  /** 保险库状态：先用当前账号核验上一次切换（重启后首次读到账号时完成） */
+  const vaultStatus = async () => {
+    const email = currentEmail();
+    try { accountVault.verify(email); } catch { /* 核验失败下次再试 */ }
+    const st = await accountVault.status(email);
+    // 浮层要显示其他账号的名称 / 脱敏邮箱 / 套餐：按短 ID 与账号档案合并（档案本身只存白名单字段）
+    let archive = [];
+    try { archive = accountArchive.list(); } catch { /* 档案读不到时只给短 ID */ }
+    const byId = new Map(archive.map((a) => [a.id, a]));
+    return { ...st, accounts: st.saved.map((s) => { const a = byId.get(s.id); return { id: s.id, savedAt: s.savedAt, name: a?.name || "", email: a?.email || "", plan: a?.plan || null }; }) };
+  };
+  /**
+   * 保险库操作（摘要桥与 MCP 工具共用）：save 保存当前登录、switch 切换并重启、restore 恢复切换前登录、remove 移除账号
+   * @param {string} action @param {string} [id]
+   */
+  const vaultAction = async (action, id = "") => {
+    const email = currentEmail();
+    let result;
+    if (action === "save") result = await accountVault.saveCurrent(email);
+    else if (action === "switch") result = await accountVault.switchTo(id, email);
+    else if (action === "restore") result = await accountVault.restore();
+    else if (action === "remove") {
+      // 当前登录的账号不能移除（移除后无法切回，也会让账号页与实际登录不一致）
+      const current = email ? AccountArchive.accountId(email.trim().toLowerCase()) : "";
+      result = id && id === current ? { ok: false, reason: "isCurrent" } : accountVault.remove(id);
+      if (result.ok) { try { accountArchive.remove(id); } catch { /* 档案写失败不影响保险库 */ } }
+    } else result = { ok: false, reason: "action" };
+    return { result, vault: await vaultStatus() };
+  };
   function read() {
     // 仅 ENOENT 触发一次性迁移。现有文件损坏时保留现场，不覆盖用户设置。
     let text;
@@ -246,11 +286,16 @@ function createDesktopSummary(opts = {}) {
     const meta = bridge.readHostMeta("desktop", id);
     // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
     try { const accs = AccountArchive.accountsFromMeta(meta); if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+    // 切换重启后首次读到账号：核验是否切到了目标账号
+    try { accountVault.verify(currentEmail()); } catch { /* 下次再核验 */ }
     return meta;
   },
-    // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录
+    // 多账号档案：只读列表与清空（切换登录见下方保险库）
     getAccountArchive: () => { try { return accountArchive.list(); } catch { return []; } },
     clearAccountArchive: () => accountArchive.clear(),
+    // 多账号切换保险库：状态与操作（账号页经 MCP 工具调用）
+    getAccountVault: vaultStatus,
+    accountVaultAction: vaultAction,
     // 「请求事件」：30 天元数据与标题索引；语义优化正文仍只保留 7 天。
     requestsForDay: (date) => { try { return data.requestsForDay(date); } catch { return null; } },
     getRequestsIndex: () => { try { return data.requestIndex(optimizer.requestLogDays?.() || [], optimizer.requestLogCoverage?.()); } catch { return null; } },
@@ -283,6 +328,8 @@ function createDesktopSummary(opts = {}) {
           netDoctor: opts.netDoctor,
           // 提示词优化（/v1/optimizer/*）：与摘要开关无关
           optimizer,
+          // 多账号切换（/v1/account-vault）：左下角账号浮层用；写操作只接受页面 POST
+          accountVault: { status: vaultStatus, action: vaultAction },
           updateConfig: async (p) => { const r = await saveConfig(p); if (!r.ok) throw new Error(r.reason); } });
         const port = await bridge.start();
         if (closed) { bridge.dispose(); return 0; }

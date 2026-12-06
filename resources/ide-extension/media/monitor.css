@@ -1460,6 +1460,24 @@ html[data-agp-busy] .g-busybar { display: block; }
 .g-account-menu > summary { list-style: none; padding: 4px 10px; cursor: pointer; border: 1px solid var(--g-line); border-radius: 6px; user-select: none; }
 .g-account-menu > button { position: absolute; top: calc(100% + 4px); right: 0; z-index: 5; white-space: nowrap; border-radius: 6px; }
 @media (max-width: 680px) { .g-account-card { width: 100%; } }
+/* 账号切换：卡片底部操作区与内联确认，沿用卡内 1px 细分割线，不再套一层卡片 */
+.g-account-foot { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.g-account-card > .g-account-foot, .g-account-confirm { border-top: 1px solid var(--border-soft); padding-top: 8px; }
+.g-account-foot .g-sp { flex: 1; }
+.g-account-hint { flex: 1; min-width: 0; font-size: 11px; line-height: 1.45; }
+.g-account-hint + .g-sp { display: none; }
+.g-account-foot .g-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+.g-account-foot .g-btn .g-ic { width: 13px; height: 13px; }
+.g-account-foot .g-btn:disabled { opacity: .55; cursor: not-allowed; }
+.g-account-confirm { display: flex; flex-direction: column; gap: 6px; }
+.g-account-confirm p { margin: 0; line-height: 1.5; }
+.g-account-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.g-account-banner .g-ic { width: 14px; height: 14px; flex: none; }
+.g-account-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--primary); animation: g-spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .g-account-spin { animation: none; } }
+.g-account-banner[data-tone="ok"] { color: var(--g-ok); }
+.g-account-banner[data-tone="crit"] { color: var(--g-crit); }
+.g-account-banner .g-btn { padding: 2px 10px; font-size: 12px; }
 @media (max-width: 720px) { .g-layout[data-page="ac"] .g-shell { padding-bottom: 90px; } }
 
 .g-tr-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; cursor: pointer; }

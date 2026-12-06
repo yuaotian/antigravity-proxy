@@ -384,6 +384,13 @@ class MonitorPanel {
         this.post({ type: "accountArchiveUpdate", archive: ok ? [] : null, ok });
         break;
       }
+      case "getAccountVault":
+      case "accountVaultAction":
+        // 切换账号只作用于桌面客户端的登录资料：IDE 面板明确回「此处不支持」，页面据此显示说明而不是可点按钮
+        this.post({ type: "accountVaultUpdate", action: msg.type === "getAccountVault" ? "status" : String(msg.action || ""),
+          vault: { supported: false, reason: "ideHost", saved: [], currentId: "", busy: false, last: null, backup: null },
+          result: msg.type === "getAccountVault" ? null : { ok: false, reason: "ideHost" } });
+        break;
       case "savePrices":
         // 价目只写用户自定义项；校验由宿主 updateSummaryConfig 统一完成
         await this.saveConfig({ prices: msg.prices });

@@ -130,3 +130,19 @@ test("会话定向入口保留当前会话模式；历史未采集与实测零�
   p.api.openRqMode(false, false);
   assert.equal(p.api.requestsAll(), false);
 });
+
+test("只取到一个来源时照常列出可用记录，并说明缺了哪类；两类都缺才显示无来源", () => {
+  const p = harness();
+  p.reply({ chat: null, opt: [opt()] });
+  assert.equal(p.rows().length, 1);
+  assert.match(p.text(), /Chat requests are unavailable/);
+  assert.doesNotMatch(p.text(), /Optimizer records are unavailable/);
+  p.click("rq:reload");
+  p.reply({ chat: { rows: [chat()] }, opt: null });
+  assert.equal(p.rows().length, 1);
+  assert.match(p.text(), /Optimizer records are unavailable/);
+  p.click("rq:reload");
+  p.reply({ chat: null, opt: null });
+  assert.equal(p.rows().length, 0);
+  assert.doesNotMatch(p.text(), /are unavailable right now/, "两类都缺时只用「无来源」空态，不叠加部分来源说明");
+});

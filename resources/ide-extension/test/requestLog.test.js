@@ -130,8 +130,12 @@ test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版�
   // 手工造一个 7 天前的整天文件（今天 12-05 → 11-28 已超期）
   const staleKey = Log.dateKey(T0 - 7 * 86400000);
   const staleFile = path.join(book.dir, `${staleKey}.jsonl`);
-  fs.writeFileSync(staleFile, `${JSON.stringify({ v: 1, t: "req", id: ID2, at: T0 - 7 * 86400000 })}\n`);
-  assert.equal(book.days().length, 1, "days 只列保留窗口内的日期");
+  fs.writeFileSync(staleFile, `${JSON.stringify({ v: 1, t: "req", id: ID2, at: T0 - 7 * 86400000, res: { text: "STALE-BODY" } })}\n`);
+  // 正文超期但尚未清理迁移：仍在 30 天摘要窗口内，清理前后都应可见，且只暴露摘要、不参与正文搜索
+  assert.deepEqual(book.days().map((d) => d.date), [TODAY, staleKey], "清理前也按摘要计数，不出现「写入后才冒出来」");
+  assert.equal(book.list(staleKey)[0].bodyAvailable, false);
+  assert.equal(book.list(staleKey, { q: "STALE-BODY" }).length, 0, "超期正文不参与关键字搜索");
+  assert.equal(book.item(staleKey, ID2), null);
 
   // 8 天前的记录只保留元数据，不新建正文文件。
   const oldKey = Log.dateKey(T0 - 8 * 86400000);

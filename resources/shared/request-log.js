@@ -310,7 +310,13 @@ function createRequestLog(opts = {}) {
     if (!DATE_RE.test(String(date)) || date < dateKey(cutoff(metadataDays))) return [];
     const rows = new Map();
     for (const e of readDay(date, true) || []) rows.set(e.id, e);
-    if (date >= dateKey(cutoff())) for (const e of readDay(date) || []) rows.set(e.id, e);
+    const bodyKept = date >= dateKey(cutoff());
+    for (const e of readDay(date) || []) {
+      if (bodyKept) rows.set(e.id, e);
+      // 正文已超 7 天但还没被清理迁移（清理只在写入时触发）：只取白名单摘要补齐缺行，
+      // 避免这些行在下次写入前「消失」，也不让超期正文参与关键字搜索
+      else if (!rows.has(e.id)) rows.set(e.id, { ...summarize(e), t: "req-meta" });
+    }
     return Array.from(rows.values()).filter((e) => num(e.at) >= cutoff(metadataDays) && dateKey(num(e.at)) === date)
       .sort((a, b) => num(a.at) - num(b.at));
   };

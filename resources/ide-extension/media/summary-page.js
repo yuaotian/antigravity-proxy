@@ -35,7 +35,8 @@
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
   // 版本 23：客户端左下角新增账号条（同源只读 GetUserStatus：显示名、套餐与两项额度），观测随额度一起上报账号白名单字段。
   // 版本 24：方案 A 账号周额度、独立切号入口及带模型筛选的速度折线面板。
-  const VERSION = "24"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 25：账号浮层可切换已保存账号（经数据桥 /v1/account-vault）；速度侧栏切会话即重取、缺测耗时标「≥」。
+  const VERSION = "25"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -611,7 +612,16 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-acc-up{overflow-wrap:anywhere}
 .agp-acc-f{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .agp-acc-f .agp-btn:disabled{opacity:.45;cursor:default}
-@media (prefers-reduced-motion:reduce){.agp-acc-pop{animation:none}}
+.agp-acc-sw{display:flex;flex-direction:column;gap:4px;padding-top:9px;border-top:1px solid var(--agp-line)}
+.agp-acc-sw-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--agp-fg3)}
+.agp-acc-choice{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px;border:0;border-radius:8px;background:transparent;color:var(--agp-fg);font:inherit;text-align:start;cursor:pointer}
+.agp-acc-choice:hover:not(:disabled){background:var(--agp-track)}.agp-acc-choice:disabled{opacity:.5;cursor:default}
+.agp-acc-choice .agp-acc-txt{flex:1}.agp-acc-choice .agp-acc-plan{flex:none;font-size:10.5px}
+.agp-acc-confirm b{font-size:12.5px}.agp-acc-confirm .agp-note{margin:0}
+.agp-acc-banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--agp-fg2)}
+.agp-acc-banner[data-tone="ok"]{color:var(--agp-s-cache)}.agp-acc-banner[data-tone="crit"]{color:var(--agp-crit)}
+.agp-acc-banner[data-tone="run"]::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--agp-accent);animation:agp-pulse 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.agp-acc-pop{animation:none}.agp-acc-banner[data-tone="run"]::before{animation:none}}
 .agp-net{position:fixed;right:16px;bottom:16px;z-index:2147483001;width:min(360px,calc(100vw - 32px));max-height:calc(100vh - 32px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--agp-line);border-radius:12px;background:var(--agp-bg);box-shadow:var(--agp-shadow);color:var(--agp-fg);font-size:12px;line-height:1.5;animation:agp-net-in .18s ease-out}
 .agp-net:focus{outline:none}
 .agp-net .agp-pop-ic.agp-bad{background:color-mix(in srgb,var(--agp-crit) 16%,transparent);color:var(--agp-crit)}
@@ -2008,13 +2018,16 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   /** 取本会话逐轮速度（/v1/turns）；切会话、关弹层后丢弃晚到结果 @param {string} id */
   async function loadSpeedTurns(id) {
     if (!id) return;
+    // 序号先递增：即使本次因桥数量不对而直接返回，也让在途的旧请求作废
+    const seq = ++speedSeq;
     // 有多个数据桥时无法确定归属，与 Token 统计一样不取（显示提示）
     if (state.bridges.length !== 1) { speedData = { id, data: null, missing: state.bridges.length === 0 }; renderSpeed(); return; }
-    const seq = ++speedSeq;
     const json = await bridgeFetch("/v1/turns?id=" + encodeURIComponent(id), undefined, true);
-    if (seq !== speedSeq || state.destroyed || !state.open || state.open.pane.id !== id) return;
-    // 取不到（旧版数据桥 404 / 网络失败）记 missing，界面提示「无数据」而不是 0
-    speedData = { id, data: json && json.turns ? json.turns : null, missing: !json };
+    // 侧栏已收起或已切到别的会话：丢弃晚到结果
+    if (seq !== speedSeq || state.destroyed || !state.open?.speedOpen || state.open.pane.id !== id) return;
+    // 取不到（旧版数据桥 404 / 网络失败）或形状不对都记 missing，界面提示「无数据」而不是 0
+    const turns = json && json.turns && Array.isArray(json.turns.rows) ? json.turns : null;
+    speedData = { id, data: turns, missing: !turns };
     renderSpeed();
   }
 
@@ -2085,7 +2098,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         [["", L("speedAllModels")]].concat(models.map((m) => [m, m])).map(([value, label]) => h("option", { value, selected: selected === value }, label))));
     const foot = h("footer", { class: "agp-spd-f", text: L("speedNote"), title: L("speedNote") });
     if (!all || !rows.length) {
-      const text = state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : !speedData ? L("loading") : !all ? L("noData") : selected ? L("speedNoModel") : L("speedEmpty");
+      // 切会话后旧会话的结果还在内存里：归属不是当前会话时仍算「加载中」，不误报「无数据」
+      const loading = !speedData || speedData.id !== state.open?.pane.id;
+      const text = state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : loading ? L("loading") : !all ? L("noData") : selected ? L("speedNoModel") : L("speedEmpty");
       return [head, controls, h("div", { class: "agp-spd-b" }, h("p", { class: "agp-note", text })), foot];
     }
     const stats = Core.speedStats(rows);
@@ -2104,7 +2119,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const chart = h("div", { class: "agp-spd-chart" }, metricButtons, speedChart(rows, metric));
     const list = h("ol", { class: "agp-spd-list", "aria-label": L("speedTitle") }, rows.slice().reverse().map((r) => {
       const model = Core.modelStyle(r.model);
-      const duration = isNum(r.ttftMs) || isNum(r.decodeMs) ? Core.formatSeconds((r.ttftMs || 0) + (r.decodeMs || 0)) + " s" : "—";
+      // 首字等待与生成时长缺一项时只能给出下限，标「≥」，不把缺项当 0
+      const parts = [r.ttftMs, r.decodeMs].filter((ms) => isNum(ms) && ms >= 0);
+      const duration = parts.length ? (parts.length === 1 ? "≥" : "") + Core.formatSeconds(parts.reduce((a, b) => a + b, 0)) + " s" : "—";
       return h("li", { class: "agp-spd-row" + (r.error ? " agp-err" : ""), "data-turn": String(r.n) },
         h("div", { class: "agp-spd-r1" }, h("span", { text: "#" + r.n }), h("span", { text: isNum(r.tsMs) ? Core.formatClock(r.tsMs) : "—" }),
           r.error ? h("span", { class: "agp-spd-errtag", text: L("eventFailed") }) : null),
@@ -2113,7 +2130,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         h("div", { class: "agp-spd-r2" },
           h("span", { "data-active": String(metric === "tps") }, h("b", { text: Core.formatSpeed(r.tps) }), " tok/s"),
           h("span", { "data-active": String(metric === "ttft"), title: L("ttft") + " · " + Core.formatSeconds(r.ttftMs) + " s · " + L("speedDur") + " " + duration },
-            h("small", { text: "TTFT " }), h("b", { text: isNum(r.ttftMs) ? Core.formatSeconds(r.ttftMs) + " s" : "—" })),
+            // 「首字」短标签走三语字典，不硬编码英文缩写
+            h("small", { text: L("lab_ttft") + " " }), h("b", { text: isNum(r.ttftMs) ? Core.formatSeconds(r.ttftMs) + " s" : "—" })),
           h("span", { title: L("speedOut") }, h("small", { text: L("speedOut") + " " }), isNum(r.output) ? tok(r.output) : "—")));
     }));
     return [head, controls, h("div", { class: "agp-spd-b", tabindex: "0" }, sum, chart, list,
@@ -2154,6 +2172,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     }
     speedEl.className = `agp-scope agp-pop agp-speed${over ? " agp-spd-over" : ""}${isLight() ? " agp-light" : ""}`;
     if (speedEl.getAttribute("data-key") !== key) {
+      // key 含语言：切换语言时同步更新侧栏的无障碍名称
+      speedEl.setAttribute("aria-label", L("speedTitle"));
       const prev = speedEl.querySelector(".agp-spd-b");
       const filter = o.speedModel || "";
       const top = prev && speedEl.getAttribute("data-model") === filter ? prev.scrollTop : 0;
@@ -3501,6 +3521,118 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return { tier, label: L({ ultra: "accountUltra", pro: "accountPro", free: "accountFree", unknown: "unknown" }[tier]) };
   }
 
+  // ---- 账号切换（仅客户端）：经本机数据桥读写保险库；登录资料只在客户端完全退出后由重启器写入 ----
+  /** 同一次切换结果只自动提示一次（记住已提示的结果时间） */
+  const ACC_SEEN_LS = "agp-acc-switch-seen";
+  /** vault：保险库状态（只含短 ID / 阶段 / 时间）；open：浮层里是否展开账号列表；confirmId：确认中的目标；pending：等回执的操作 */
+  const accSw = { vault: /** @type {any} */ (null), forKey: "", open: false, confirmId: "", pending: "", error: "", poll: 0 };
+
+  /** 读保险库状态：只走当前唯一的数据桥（多桥无法确定归属） */
+  async function loadAccountVault() {
+    if (!state.client || state.destroyed || state.bridges.length !== 1) return;
+    const json = await netFetch("/v1/account-vault", undefined, 10000);
+    if (!json || state.destroyed) return;
+    accSw.vault = json.vault || null;
+    afterAccountVault();
+  }
+
+  /** 状态到达后：进行中 / 等待核验时 3 秒后再取；重启后首次拿到最终结果时自动展开一次浮层告知 */
+  function afterAccountVault() {
+    const v = accSw.vault;
+    clearTimeout(accSw.poll);
+    const phase = v?.last?.phase || "";
+    if (v && (v.busy || phase === "pending" || phase === "applied")) accSw.poll = window.setTimeout(() => { if (!state.destroyed) void loadAccountVault(); }, 3000);
+    if (v?.last && ["verified", "mismatch", "failed", "cancelled"].includes(phase)) {
+      let seen = 0;
+      try { seen = Number(localStorage.getItem(ACC_SEEN_LS)) || 0; } catch { /* 存储不可用时每次都提示 */ }
+      if (v.last.at > seen) {
+        try { localStorage.setItem(ACC_SEEN_LS, String(v.last.at)); } catch { /* 忽略 */ }
+        if (!accountPop) { openAccountPop(true); return; }
+      }
+    }
+    if (accountPop) openAccountPop();
+  }
+
+  /** 保存 / 切换 / 恢复：只发给当前数据桥，不在多个桥之间重试（避免重复执行写操作） */
+  async function accountVaultAct(action, id = "") {
+    if (accSw.pending) return;
+    accSw.pending = action; accSw.error = "";
+    if (accountPop) openAccountPop();
+    const json = await netFetch("/v1/account-vault", { action, id }, 30000);
+    if (state.destroyed) return;
+    accSw.pending = "";
+    if (json?.vault) accSw.vault = json.vault;
+    const r = json?.result;
+    if (!r || r.ok !== true) accSw.error = r?.reason || "unavailable";
+    else accSw.confirmId = "";
+    afterAccountVault();
+  }
+
+  /** 失败原因：常见原因给可读文案，其余显示原因码（便于反馈排查） */
+  function accountSwitchReason(reason) {
+    const r = String(reason || "").replace(/^saveCurrent:/, "");
+    return ["identityMismatch", "signedOut", "noIdentity", "busy", "alreadyCurrent"].includes(r) ? L("accountSwR_" + r) : r || "—";
+  }
+
+  /** 结果里只有短 ID：用保险库里合并的档案名称还原 */
+  function accountVaultName(id) {
+    const a = (accSw.vault?.accounts || []).find((x) => x.id === id);
+    return a?.name || a?.email || id;
+  }
+
+  /** 浮层状态行：不支持原因、进行中、上次切换结果（附恢复入口）、最近一次操作失败原因 */
+  function accountSwitchBanner() {
+    const v = accSw.vault;
+    if (!v) return null;
+    const line = (tone, text, extra) => h("div", { class: "agp-acc-banner", role: "status", "data-tone": tone }, h("span", { text }), extra || null);
+    if (!v.supported) return accSw.open ? line("", v.reason === "unverifiedVersion" ? L("accountSwVersion", { v: v.version || "—" }) : L("accountSwOff", { reason: v.reason || "—" })) : null;
+    const restore = v.backup ? h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-restore", disabled: Boolean(accSw.pending) || v.busy }, L("accountRestore")) : null;
+    restore?.addEventListener("click", () => void accountVaultAct("restore"));
+    const last = v.last;
+    if (accSw.error) return line("crit", L("accountSwErr", { reason: accountSwitchReason(accSw.error) }));
+    if (accSw.pending === "switch" || accSw.pending === "restore" || v.busy) return line("run", L("accountSwitching"));
+    if (accSw.pending === "save") return line("run", L("loading"));
+    if (last?.phase === "verified") return line("ok", last.kind === "restore" ? L("accountSwRestored") : L("accountSwVerified", { name: accountVaultName(last.targetId) }));
+    if (last?.phase === "mismatch") return line("crit", L("accountSwMismatch"), restore);
+    if (last?.phase === "failed") return line("crit", L("accountSwFailed", { step: last.step || "—" }), last.kind === "switch" ? restore : null);
+    if (last?.phase === "cancelled") return line("", L("accountSwCancelled"));
+    return null;
+  }
+
+  /** 展开的账号列表 / 二次确认：只列已保存登录资料的其他账号（可切换的才出现） */
+  function accountSwitchView() {
+    const v = accSw.vault;
+    if (!accSw.open || !v?.supported) return null;
+    const busy = v.busy || Boolean(accSw.pending);
+    const others = (v.accounts || []).filter((a) => a.id !== v.currentId);
+    const target = accSw.confirmId ? others.find((a) => a.id === accSw.confirmId) : null;
+    if (target) {
+      const cancel = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-cancel" }, L("accountCancel"));
+      const go = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-go", disabled: busy }, L("accountSwitchRestart"));
+      cancel.addEventListener("click", () => { accSw.confirmId = ""; openAccountPop(); });
+      go.addEventListener("click", () => void accountVaultAct("switch", target.id));
+      return h("div", { class: "agp-acc-sw agp-acc-confirm", role: "group", "aria-label": L("accountSwitchRestart") },
+        h("b", { text: L("accountSwitchTo", { name: target.name || target.email || target.id }) }),
+        h("p", { class: "agp-note", text: L("accountSwitchConfirm") }), h("div", { class: "agp-acc-f" }, cancel, go));
+    }
+    const currentSaved = Boolean(v.currentId && (v.saved || []).some((s) => s.id === v.currentId));
+    const save = v.currentId && !currentSaved ? h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-save", disabled: busy, title: L("accountNoOthers") }, L("accountSaveCurrent")) : null;
+    save?.addEventListener("click", () => void accountVaultAct("save"));
+    const choice = (a) => {
+      const plan = accountPlan(a.plan);
+      const label = a.name || a.email || a.id;
+      const btn = h("button", { type: "button", class: "agp-acc-choice", "data-fkey": "acc-to-" + a.id, disabled: busy, title: L("accountSwitchTo", { name: label }) },
+        h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: (Array.from(label)[0] || "?").toUpperCase() }),
+        h("span", { class: "agp-acc-txt" }, h("span", { class: "agp-acc-name", text: label }), a.email && a.name ? h("span", { class: "agp-acc-mail", text: a.email }) : null),
+        plan.tier !== "unknown" ? h("span", { class: "agp-acc-plan", "data-tier": plan.tier, text: plan.label }) : null);
+      btn.addEventListener("click", () => { accSw.confirmId = a.id; openAccountPop(); accountPop?.querySelector('[data-fkey="acc-go"]')?.focus({ preventScroll: true }); });
+      return btn;
+    };
+    return h("div", { class: "agp-acc-sw", role: "group", "aria-label": L("accountOthers") },
+      h("div", { class: "agp-acc-sw-h" }, h("span", { text: L("accountOthers") }), save),
+      others.length ? others.map(choice) : h("p", { class: "agp-note", text: L("accountNoOthers") }));
+  }
+
   /** 外层沿用宿主按钮，内部只展示身份与两组周限，不添加第二套导航。 */
   function buildAccountChip(hostBtn) {
     const chip = h("button", { type: "button", class: hostBtn.className + " agp-acc", "data-agp": "account", "data-lang": state.lang,
@@ -3542,6 +3674,12 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     put("pct", weeks.map((w) => { const p = accountWeekPct(w.slot); return p === null ? "—" : p + "%"; }).join(" / "));
     const label = [L("accountTitle"), name, plan.label, ...labels].join(" · ");
     accountChip.setAttribute("aria-label", label); accountChip.setAttribute("title", label);
+    // 账号确定后（含切换重启后的首次采样）取一次切换状态：桥据此核验上次切换；稍等让本次观测先送达数据桥
+    const who = AccountCore?.accountKey ? AccountCore.accountKey(a) : "";
+    if (who && who !== accSw.forKey && state.quotaAt) {
+      accSw.forKey = who;
+      later(() => void loadAccountVault(), 1500);
+    }
     // 浮层打开时同步新采样；重建函数会恢复焦点与滚动位置。
     if (accountPop) openAccountPop();
   }
@@ -3597,7 +3735,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   /** 账号浮层：名称、完整邮箱、套餐 / 状态、两项额度数值与进度条、三个动作；Esc 或点击外部关闭 */
-  function openAccountPop() {
+  /** @param {boolean} [quiet] 自动弹出（切换结果提示）时不抢焦点，避免打断正在输入的用户 */
+  function openAccountPop(quiet) {
     const wasOpen = Boolean(accountPop);
     const focused = accountPop && accountPop.contains(document.activeElement) ? document.activeElement.getAttribute("data-fkey") : null;
     const scrollTop = accountPop ? accountPop.scrollTop : 0;
@@ -3621,12 +3760,21 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         h("span", { class: "agp-acc-mail", text: a?.email || L("accountUnknown") })));
     const openBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-open" }, icon("dashboard", 14), L("accountOpenPage"));
     openBtn.addEventListener("click", () => { closeAccountPop(false); openNavView(NAV_VIEWS[1].tool); });
-    const switchBtn = h("button", { type: "button", class: "agp-btn", disabled: true, title: L("accountSwitchHint"), "aria-disabled": "true" }, L("accountSwitch"));
+    // 「切换账号」展开 / 收起已保存账号列表；状态未到时先展开并去取（不支持的环境展开后只显示原因）
+    const switchBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-switch", "aria-expanded": String(accSw.open) }, L("accountSwitch"));
+    switchBtn.addEventListener("click", () => {
+      accSw.open = !accSw.open; accSw.confirmId = ""; accSw.error = "";
+      if (accSw.open && !accSw.vault) void loadAccountVault();
+      openAccountPop();
+    });
     const at = state.quotaAt || state.accountAt;
     const stamp = h("div", { class: "agp-acc-meta", text: state.quotaError ? L("quotaUnavailable") : at ? L("accountSampled", { time: new Date(at).toLocaleString(state.lang === "zh" ? "zh-CN" : state.lang) }) : L("accountLoading") });
     accountPop = h("div", { class: "agp-scope agp-acc-pop" + (isLight() ? " agp-light" : ""), role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
       head, stamp, h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") }, accountWeeks().map(row)),
+      accountSwitchView(), accountSwitchBanner(),
       h("div", { class: "agp-acc-f" }, openBtn, switchBtn));
+    // 已打开时的重建（新采样、点选账号、切换中轮询）不重播入场动画，避免浮层反复闪烁
+    if (wasOpen) accountPop.style.animation = "none";
     accountPop.addEventListener("click", (e) => e.stopPropagation());
     accountPop.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccountPop(true); return; }
@@ -3637,7 +3785,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     accountPop.scrollTop = scrollTop;
     accountChip.setAttribute("aria-expanded", "true");
     const again = focused ? accountPop.querySelector('[data-fkey="' + CSS_ESCAPE(focused) + '"]') : null;
-    if (again) again.focus({ preventScroll: true }); else if (!wasOpen) openBtn.focus({ preventScroll: true });
+    if (again) again.focus({ preventScroll: true }); else if (!wasOpen && !quiet) openBtn.focus({ preventScroll: true });
   }
 
   function scan() {
@@ -3662,6 +3810,11 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         // 切换会话 / New Chat：立即按新 ID 重绘（缓存里没有新会话的数值就显示“—”），再去拉取
         pane.id = id;
         if (state.open?.pane === pane) { state.open.activity = null; state.open.direct = null; /* 同步清空 MCP 调用详情，避免上一会话的参数与返回值残留 */ state.open.mcpCalls = null; state.open.mcpOpen = null; /* 同步清空 Token 统计，避免上一会话的数值残留 */ state.open.breakdown = undefined; state.open.kids = []; state.open.breakdownKey = ""; /* 语义优化区块也按新会话重取 */ state.open.optUsage = undefined; state.open.optKey = ""; void loadActivity(); }
+        // 吐字速度侧栏开着时：模型筛选属于上一会话，清掉后立即按新会话重取，不等 10 秒轮询
+        if (state.open?.pane === pane && state.open.speedOpen) {
+          state.open.speedModel = "";
+          if (id) void loadSpeedTurns(id); else state.open.speedOpen = false;
+        }
         pane.needFit = true;
         if (id) {
           loadSession(id).then(renderAll);

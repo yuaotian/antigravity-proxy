@@ -68,6 +68,10 @@
     hostMeta: /** @type {any} */ (null),
     accountMetaFailed: false,
     accountArchiveError: false,
+    /** 多账号切换状态（只含短 ID / 阶段 / 时间，不含令牌）；IDE 面板回 supported=false */
+    accountVault: /** @type {any} */ (undefined),
+    /** 最近一次切换操作的回执（保存 / 切换 / 恢复 / 移除） */
+    accountVaultResult: /** @type {any} */ (null),
     activity: null,
     selfCheck: null,
     checkBusy: false,
@@ -1100,7 +1104,7 @@
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
     if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" });
-    if (state.page === "ac") post({ type: "getAccountArchive" });
+    if (state.page === "ac") { post({ type: "getAccountArchive" }); post({ type: "getAccountVault" }); }
     requestMeta(true);
     requestActivity(true);
     if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
@@ -1383,6 +1387,14 @@
         // 多账号档案（只读快照）；账号页直接读 state
         state.accountArchiveError = msg.ok === false;
         if (msg.ok !== false) state.accountArchive = Array.isArray(msg.archive) ? msg.archive : [];
+        scheduleBackgroundRender();
+        break;
+      case "accountVaultUpdate":
+        // 切换状态取不到（旧版服务端）时保留上一份；回执只保留最近一次操作的
+        if (msg.vault && typeof msg.vault === "object") state.accountVault = msg.vault;
+        else if (state.accountVault === undefined) state.accountVault = null;
+        if (msg.result) state.accountVaultResult = { action: String(msg.action || ""), ok: msg.result.ok === true, reason: String(msg.result.reason || "") };
+        Pages?.onAccountVault?.(msg);
         scheduleBackgroundRender();
         break;
       case "toast":

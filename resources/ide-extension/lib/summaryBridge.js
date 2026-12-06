@@ -62,6 +62,7 @@ class SummaryBridge {
    *   registryDir?: string,
    *   netDoctor?: { health: (o: { fresh?: boolean, lang?: string }) => Promise<any>, plan: (o: { lang?: string }) => Promise<any>, apply: (id: string, o: { lang?: string }) => Promise<any>, restart: () => Promise<any> },
    *   optimizer?: import("./optimizerRoutes").OptimizerService,
+   *   accountVault?: { status: () => Promise<any>, action: (action: string, id: string) => Promise<any> },
    * }} deps
    */
   constructor(deps) {
@@ -248,6 +249,18 @@ class SummaryBridge {
       if (action === "apply") return this.send(res, req, 200, { result: await this.deps.netDoctor.apply(typeof body.id === "string" ? body.id : "", { lang }) });
       if (action === "restart") return this.send(res, req, 200, { result: await this.deps.netDoctor.restart() });
       return this.send(res, req, 400, { error: "action" });
+    }
+    // 多账号切换（仅桌面桥注入）：GET 读状态（不含任何令牌）；POST 只接受页面发起的 save / switch / restore / remove
+    if (url.pathname === "/v1/account-vault") {
+      if (!this.deps.accountVault) return this.send(res, req, 404, { error: "vault" });
+      if (req.method === "GET") return this.send(res, req, 200, { vault: await this.deps.accountVault.status() });
+      if (req.method !== "POST" || !origin) return this.send(res, req, 403, { error: "origin" });
+      if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
+      const body = /** @type {any} */ (await this.readJson(req));
+      const action = String(body && body.action || "");
+      if (!["save", "switch", "restore", "remove"].includes(action)) return this.send(res, req, 400, { error: "action" });
+      const id = /^[a-f0-9]{16}$/.test(String(body && body.id || "")) ? String(body.id) : "";
+      return this.send(res, req, 200, await this.deps.accountVault.action(action, id));
     }
     // 提示词优化与请求事件（只读）：与会话摘要的开关无关（摘要关闭时优化仍可用），未注入优化服务时视为不支持
     if (url.pathname.startsWith("/v1/optimizer/") || url.pathname.startsWith("/v1/request-log/")) {

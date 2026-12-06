@@ -43,6 +43,21 @@ class El {
     }
     return null;
   }
+  // monitor.js 重绘前后按 [data-scroll-key] 保存/恢复滚动位置：桩只需支持「按属性存在」与上面三种写法
+  querySelectorAll(query) {
+    const attr = /^\[([\w-]+)\]$/.exec(query)?.[1];
+    const out = [];
+    const walk = (el) => {
+      for (const c of el.children) {
+        const hit = attr ? c.attrs[attr] !== undefined :
+          query[0] === "#" ? c.id === query.slice(1) : query[0] === "." ? c.className.split(" ").includes(query.slice(1)) : c.tag === query;
+        if (hit) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
 }
 
 function mount(page, saved = null, host = "ide") {

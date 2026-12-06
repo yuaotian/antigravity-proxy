@@ -146,6 +146,13 @@ function createAccountArchive(opts = {}) {
       return merged;
     },
     clear() { write({ version: 1, accounts: [] }); },
+    /** 移除单个账号（账号卡「移除此账号」）；不存在时不写文件 @param {string} id */
+    remove(id) {
+      const previous = read().accounts;
+      const next = previous.filter((a) => a.id !== id);
+      if (next.length !== previous.length) write({ version: 1, accounts: next });
+      return next;
+    },
     file,
   };
 }

@@ -48,10 +48,13 @@ function clientExe(dir) {
  *   超时则放弃重开，例如用户在关闭确认框里取消），再经 explorer.exe 打开客户端：用资源管理器的干净环境，
  *   不把插件进程（由 language_server 启动）的环境变量带进客户端，与更新器自身重新打开客户端的方式一致；
  * - launcher（A）：用 Start-Process 以隐藏窗口拉起 B，输出 B 的 PID 后立即退出。
+ * - hooks（可选，账号切换用）：apply 在客户端完全退出后、重新打开前执行；cancel 在客户端没能关闭（放弃重开）时执行。
+ *   钩子出错不影响重开（脚本级 SilentlyContinue），客户端总会被重新打开。
  * @param {string} exe 客户端主程序绝对路径
  * @param {string} ps powershell.exe 绝对路径
+ * @param {{ apply?: string, cancel?: string }} [hooks]
  */
-function relaunchScripts(exe, ps) {
+function relaunchScripts(exe, ps, hooks = {}) {
   const lit = (/** @type {string} */ s) => "'" + s.replace(/'/g, "''") + "'";
   const restarter = [
     "$ErrorActionPreference='SilentlyContinue'",
@@ -61,10 +64,12 @@ function relaunchScripts(exe, ps) {
     "foreach($p in @(Find-Client | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })){ [void]$p.CloseMainWindow() }",
     "$t=[Diagnostics.Stopwatch]::StartNew()",
     "while(@(Find-Client).Count -gt 0 -and $t.ElapsedMilliseconds -lt 30000){ Start-Sleep -Milliseconds 400 }",
-    "if(@(Find-Client).Count -gt 0){ exit 1 }",
+    `if(@(Find-Client).Count -gt 0){ ${hooks.cancel ? hooks.cancel + "; " : ""}exit 1 }`,
     "Start-Sleep -Milliseconds 800",
+    // 客户端已完全退出：此时写入登录资料，运行中的语言服务器不会吸收或覆盖它
+    hooks.apply || "",
     "Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('\"' + $exe + '\"')",
-  ].join(";");
+  ].filter(Boolean).join(";");
   const encoded = Buffer.from(restarter, "utf16le").toString("base64");
   const launcher = [
     "$ErrorActionPreference='Stop'",
@@ -82,12 +87,13 @@ function relaunchScripts(exe, ps) {
  * 不再经 WMI（Win32_Process.Create）：实测部分机器上 WMI 拉起的 PowerShell 被拒绝访问，而 WMI 仍返回成功，重启静默失效；
  * 也不用 node 的 detached：DETACHED_PROCESS 没有控制台，PowerShell 会立即退出。
  * @param {string} exe 客户端主程序绝对路径（调用方已核对）
+ * @param {{ apply?: string, cancel?: string }} [hooks] 见 relaunchScripts
  * @returns {Promise<{ ok: boolean, reason?: string }>}
  */
-function relaunchClient(exe) {
+function relaunchClient(exe, hooks) {
   if (process.platform !== "win32" || !process.env.SystemRoot) return Promise.resolve({ ok: false, reason: "unsupported" });
   const ps = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const { launcher } = relaunchScripts(exe, ps);
+  const { launcher } = relaunchScripts(exe, ps, hooks);
   return new Promise((resolve) => {
     execFile(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(launcher, "utf16le").toString("base64")],
       { windowsHide: true, timeout: 15000, maxBuffer: 4096 }, (err, stdout) => {

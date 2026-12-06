@@ -224,7 +224,9 @@ function createDesktopMcpServer(opts = {}) {
     // 自更新与补丁守护分开计时：补丁先恢复，更新晚 20 秒再查，避免与客户端启动争抢文件
     selfUpdate.start();
   };
-  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor, onDesktopOwner });
+  const usageClient = opts.usageClient || createDesktopSummary({ home, dataDir, inspectOwner: opts.inspectOwner, fetcher, getProxy: () => getProxyInfo()?.proxy || null, netDoctor, onDesktopOwner,
+    // 多账号切换：客户端主程序路径与带钩子的两跳重启器（登录资料在客户端完全退出后才写入）
+    getClientExe: () => clientExe(netClientDir()), relaunch: (exe, hooks) => relaunchClient(exe, hooks) });
   const assistant = createAssistantTools({ home, dataDir, pluginDir: __dirname, now, getHostMeta: (id) => usageClient.getHostMeta(id), getBridgeState: () => usageClient.getBridgeState?.() });
   // 只装客户端（没有 IDE 插件）时也能用界面翻译：登记失效才补写，失败不影响其它功能
   try { ensureClientI18nRegistry(home, __dirname); } catch { /* 忽略 */ }
@@ -571,6 +573,21 @@ function createDesktopMcpServer(opts = {}) {
       title: "Clear Account Archive",
       description: "App-only deletion of the local account archive file contents.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    {
+      name: "monitor_account_vault",
+      title: "Account Switching",
+      description: "App-only multi-account switching for the desktop client: read status, save the current sign-in (DPAPI-encrypted locally), switch to a saved account and restart, restore the pre-switch sign-in, or remove a saved account. Never returns tokens.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["status", "save", "switch", "restore", "remove"] },
+          id: { type: "string", pattern: "^[a-f0-9]{16}$" },
+        },
+        required: ["action"],
+        additionalProperties: false,
+      },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
@@ -1019,6 +1036,20 @@ function createDesktopMcpServer(opts = {}) {
       if (name === "monitor_clear_account_archive") {
         if (usageClient.clearAccountArchive) usageClient.clearAccountArchive();
         return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { accountArchive: { archive: [] } } } };
+      }
+
+      if (name === "monitor_account_vault") {
+        // 账号切换：状态只含短 ID、阶段与时间；写操作由保险库自行校验（版本门禁、身份一致、进行中保护）
+        const action = ["status", "save", "switch", "restore", "remove"].includes(args.action) ? args.action : "status";
+        const aid = /^[a-f0-9]{16}$/.test(String(args.id || "")) ? String(args.id) : "";
+        let out;
+        try {
+          out = action === "status" ? { vault: usageClient.getAccountVault ? await usageClient.getAccountVault() : null }
+            : usageClient.accountVaultAction ? await usageClient.accountVaultAction(action, aid) : { result: { ok: false, reason: "unsupported" }, vault: null };
+        } catch { out = { result: { ok: false, reason: "internal" }, vault: null }; }
+        // remove 会同步改动账号档案：一并返回最新档案，账号页不必再取一次
+        if (action === "remove" && usageClient.getAccountArchive) out.archive = usageClient.getAccountArchive();
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { accountVault: { action, ...out } } } };
       }
 
       if (name === "monitor_save_config") {

@@ -331,6 +331,17 @@
     emitToApp({ type: "accountArchiveUpdate", archive, ok });
   }
 
+  /**
+   * 多账号切换：status 只读状态；save / switch / restore / remove 由服务端保险库校验后执行。
+   * 回包不含任何令牌；remove 同时带回最新档案，账号页直接刷新卡片。
+   */
+  async function accountVault(action, id) {
+    let sc = null;
+    try { sc = (await callServerTool("monitor_account_vault", id ? { action, id } : { action }))?.accountVault || null; } catch { /* 旧版服务端没有该工具 */ }
+    emitToApp({ type: "accountVaultUpdate", action, vault: sc ? sc.vault : null, result: sc ? sc.result || null : { ok: false, reason: "unavailable" } });
+    if (sc && Array.isArray(sc.archive)) emitToApp({ type: "accountArchiveUpdate", archive: sc.archive, ok: true });
+  }
+
   /** 语言服务器会话内容：用户输入与助手最终回复；按时间匹配本轮，失败按不可用返回。 */
   async function fetchAgentState(msg) {
     const sessionId = String(msg.sessionId || "");
@@ -477,6 +488,10 @@
         case "getChatTurn": void fetchChatTurn(msg); break;
         case "getAccountArchive": void fetchAccountArchive(false); break;
         case "clearAccountArchive": void fetchAccountArchive(true); break;
+        case "getAccountVault": void accountVault("status", ""); break;
+        case "accountVaultAction":
+          if (["save", "switch", "restore", "remove"].includes(msg.action)) void accountVault(msg.action, /^[a-f0-9]{16}$/.test(String(msg.id || "")) ? String(msg.id) : "");
+          break;
         case "getAgentState": void fetchAgentState(msg); break;
         case "getUpdateStatus": void fetchUpdateStatus(false); break;
         case "checkUpdate": void fetchUpdateStatus(true); break;

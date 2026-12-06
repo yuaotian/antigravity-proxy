@@ -1098,6 +1098,8 @@
       const empty = s.loading ? "mon.loading" : missing ? "mon.g.rqNoSource" : filtered ? "mon.g.rqNoMatches" : "mon.g.rqEmptyAll";
       const body = cells.length ? cells : [h("tr", {}, h("td", { class: "g-empty", colspan: 10, text: t(empty) }))];
       const notes = [];
+      // 两个来源只取到一个时（另一个读取失败）：明确告诉用户表里缺了哪类，不让「部分记录」看起来像完整的一天
+      if (!s.loading && !missing && (!s.chat || !s.opt)) notes.push(t(s.chat ? "mon.g.rqNoOptSource" : "mon.g.rqNoChatSource"));
       if (s.chat?.truncated || s.optTruncated) notes.push(t("mon.g.rqDayTruncated"));
       if (s.chat?.unknownTs) notes.push(t("mon.g.unknownTs", { n: s.chat.unknownTs }));
       if (s.daysPartial) notes.push(t("mon.g.rqIndexPartial"));
@@ -1573,7 +1575,90 @@
             quotaRow(t("mon.g.acFive"), realSlot(g.five)),
             g !== gemini && g !== claude ? quotaRow(t("mon.g.acWeek"), realSlot(g.week)) : null)),
           credits ? [creditRow(t("mon.g.acPromptCredits"), credits.prompt), creditRow(t("mon.g.acFlowCredits"), credits.flow)] : null,
-          plan.upgradeText ? h("p", { class: "g-s", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null) : null);
+          plan.upgradeText ? h("p", { class: "g-s", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null) : null,
+        // 账号切换操作放在卡片最底部，与身份 / 额度分区（不支持时不占位）
+        accountFoot(a, state.accountVault));
+    }
+
+    // ---- 账号切换（仅桌面客户端；IDE 面板回 supported=false 只显示说明）----
+    // confirmId：哪张卡在内联确认；removeId：哪张卡的「移除」已按过一次；pending：已发出、等回执的操作
+    const uiVault = { asked: false, confirmId: "", removeId: "", pending: "", poll: 0 };
+
+    /** 宿主回执：操作结束后清掉确认态；切换进行中每 3 秒刷新一次状态，直到客户端关闭或出结果 */
+    function onAccountVault(msg) {
+      if (msg.action && msg.action !== "status") {
+        uiVault.pending = "";
+        if (msg.result?.ok) { uiVault.confirmId = ""; uiVault.removeId = ""; }
+      }
+      if (typeof setTimeout !== "function") return;
+      clearTimeout(uiVault.poll);
+      const v = state.accountVault;
+      if (v?.busy) uiVault.poll = setTimeout(() => { if (state.page === "ac") post({ type: "getAccountVault" }); }, 3000);
+    }
+
+    function vaultAct(action, id = "") {
+      uiVault.pending = action + ":" + id;
+      post({ type: "accountVaultAction", action, id });
+      rerender();
+    }
+
+    /** 失败原因：常见原因给可读文案，其余显示原因码（便于反馈排查） */
+    function vaultReason(reason) {
+      const r = String(reason || "").replace(/^saveCurrent:/, "");
+      const key = "mon.g.acVaultR_" + r;
+      const s = t(key);
+      return s === key ? r || "—" : s;
+    }
+
+    /** 顶部状态条：不支持的原因、进行中、上次切换结果（附恢复入口）、最近一次操作失败原因 */
+    function vaultBanner(v, nameOf) {
+      if (!v) return null;
+      // 进行中用账号区自己的转圈（与加载卡共用旋转关键帧，但类名独立、不撞名），其余用静态图标
+      const line = (tone, icon, text, extra) => h("div", { class: "g-account-banner g-s", role: "status", "data-tone": tone },
+        icon === "spin" ? h("span", { class: "g-account-spin", "aria-hidden": "true" }) : ic(icon), h("span", { text }), extra || null);
+      if (!v.supported) {
+        const text = v.reason === "ideHost" ? t("mon.g.acVaultIde") : v.reason === "unverifiedVersion" ? t("mon.g.acVaultVersion", { v: v.version || "—" }) : t("mon.g.acVaultOff", { reason: v.reason || "—" });
+        return line("", "info", text);
+      }
+      const restore = v.backup ? h("button", { type: "button", class: "g-btn", "data-f": "ac:restore", disabled: v.busy || Boolean(uiVault.pending), on: { click: () => vaultAct("restore") } }, t("mon.g.acRestore")) : null;
+      const last = v.last;
+      const r = state.accountVaultResult;
+      if (r && !r.ok && r.action !== "status") return line("crit", "alert", t("mon.g.acVaultError", { reason: vaultReason(r.reason) }));
+      if (v.busy || uiVault.pending.startsWith("switch") || uiVault.pending.startsWith("restore")) return line("", "spin", t("mon.g.acVaultBusy"));
+      if (last?.phase === "verified") return line("ok", "check", last.kind === "restore" ? t("mon.g.acVaultRestored") : t("mon.g.acVaultVerified", { name: nameOf(last.targetId) }));
+      if (last?.phase === "mismatch") return line("crit", "alert", t("mon.g.acVaultMismatch"), restore);
+      if (last?.phase === "failed") return line("crit", "alert", t("mon.g.acVaultFailed", { step: last.step || "—" }), last.kind === "switch" ? restore : null);
+      if (last?.phase === "cancelled") return line("", "info", t("mon.g.acVaultCancelled"));
+      if (r?.ok && r.action === "save") return line("ok", "check", t("mon.g.acVaultSaved"));
+      return null;
+    }
+
+    /** 卡片底部：当前账号可保存登录；已保存的其他账号可「切换并重启」（内联二次确认）；··· 里移除 */
+    function accountFoot(a, v) {
+      if (!v?.supported || !a.id) return null;
+      const saved = Array.isArray(v.saved) && v.saved.some((s) => s.id === a.id);
+      const busy = v.busy || Boolean(uiVault.pending);
+      if (uiVault.confirmId === a.id) {
+        return h("div", { class: "g-account-confirm", role: "group", "aria-label": t("mon.g.acSwitch") },
+          h("p", { class: "g-s", text: t("mon.g.acSwitchHint") }),
+          h("div", { class: "g-account-foot" }, h("span", { class: "g-sp" }),
+            h("button", { type: "button", class: "g-btn", "data-f": "ac:cancel:" + a.id, on: { click: () => { uiVault.confirmId = ""; rerender(); } } }, t("mon.g.acCancel")),
+            h("button", { type: "button", class: "g-btn pri", "data-f": "ac:confirm:" + a.id, disabled: busy, on: { click: () => vaultAct("switch", a.id) } }, t("mon.g.acSwitchConfirm"))));
+      }
+      // 未保存登录资料的其他账号不放禁用按钮，只给一行完整说明（少一个点不了的控件）
+      const main = a.current
+        ? (saved ? h("span", { class: "g-chip", text: t("mon.g.acSavedLogin") })
+          : h("button", { type: "button", class: "g-btn", "data-f": "ac:save", disabled: busy, on: { click: () => vaultAct("save") } }, ic("check"), t("mon.g.acSaveCurrent")))
+        : !saved ? h("span", { class: "g-s g-account-hint", text: t("mon.g.acNeedsSave") })
+        : h("button", { type: "button", class: "g-btn", "data-f": "ac:switch:" + a.id, disabled: busy, title: t("mon.g.acSwitch"),
+          on: { click: () => { uiVault.confirmId = a.id; uiVault.removeId = ""; rerender(); document.querySelector('[data-f="ac:confirm:' + a.id + '"]')?.focus(); } } }, ic("refresh"), t("mon.g.acSwitch"));
+      const remove = a.current ? null : h("details", { class: "g-account-menu" },
+        h("summary", { title: t("mon.g.acMore"), "aria-label": t("mon.g.acMore"), text: "···" }),
+        h("button", { type: "button", class: "g-btn", "data-f": "ac:remove:" + a.id, disabled: busy, on: { click: () => {
+          if (uiVault.removeId !== a.id) { uiVault.removeId = a.id; rerender(); return; }
+          vaultAct("remove", a.id);
+        } } }, ic("x"), t(uiVault.removeId === a.id ? "mon.g.acRemoveConfirm" : "mon.g.acRemove")));
+      return h("div", { class: "g-account-foot" }, main, h("span", { class: "g-sp" }), remove);
     }
 
     let quotaExampleOpen = false;
@@ -1588,6 +1673,11 @@
         archiveAsked = true;
         if (typeof post === "function") post({ type: "getAccountArchive" });
       }
+      if (state.accountVault === undefined && !uiVault.asked) {
+        uiVault.asked = true;
+        if (typeof post === "function") post({ type: "getAccountVault" });
+      }
+      const vault = state.accountVault;
       const archive = Array.isArray(state.accountArchive) ? state.accountArchive : [];
       const meta = state.hostMeta || {};
       const q = meta.quota;
@@ -1601,13 +1691,19 @@
         : q?.status === "split" ? t("mon.g.acSplit")
         : hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp })
         : accounts.length ? t("mon.g.acSnapshotsHint") : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
-      const refresh = () => { archiveAsked = true; post({ type: "getAccountArchive" }); const b = state.monitor?.bound; post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId || "" }); };
+      const refresh = () => { archiveAsked = true; post({ type: "getAccountArchive" }); post({ type: "getAccountVault" }); const b = state.monitor?.bound; post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId || "" }); };
+      /** 切换结果里只有短 ID：按卡片数据找回名称，找不到时退回短 ID */
+      const nameOf = (id) => { const a = accounts.find((x) => x.id === id) || vault?.accounts?.find((x) => x.id === id); return a?.name || a?.email || id; };
+      const currentSaved = Boolean(vault?.supported && vault.currentId && vault.saved?.some((s) => s.id === vault.currentId));
       const example = () => h("details", { open: quotaExampleOpen || undefined, on: { toggle: (e) => { quotaExampleOpen = e.currentTarget.open; } } },
         h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", g.key === "demo" ? t("mon.g.acGroupDemo") : quotaGroupName(g.key), t("mon.g.example"),
           quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))));
       return h("div", { class: "g-view g-account-view" },
         h("div", { class: "g-bar g-account-toolbar" }, h("b", { text: t("mon.g.acArchiveTitle") }),
           h("span", { class: "g-s", text: t("mon.g.acAccountsCount", { n: accounts.length }) }), h("span", { class: "g-sp" }),
+          // 保存当前登录：桌面端支持且当前账号尚未保存时显示（已保存则卡片上标「可切换」）
+          vault?.supported && vault.currentId && !currentSaved ? h("button", { type: "button", class: "g-btn", "data-f": "ac:saveTop", disabled: vault.busy || Boolean(uiVault.pending),
+            title: t("mon.g.acAddHint"), on: { click: () => vaultAct("save") } }, ic("check"), t("mon.g.acSaveCurrent")) : null,
           h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", title: t("mon.refresh"), "aria-label": t("mon.refresh"), on: { click: refresh } }, ic("refresh")),
           h("details", { class: "g-account-menu", open: archiveMenuOpen || undefined, on: { toggle: (e) => { if (e.currentTarget.isConnected) archiveMenuOpen = e.currentTarget.open; } } },
             h("summary", { title: t("mon.g.acMore"), text: "···" }),
@@ -1616,6 +1712,9 @@
               archiveClearArmed = false; post({ type: "clearAccountArchive" });
             } } }, ic("x"), t(archiveClearArmed ? "mon.g.acArchiveConfirm" : "mon.g.acArchiveClear")))),
         h("div", { class: "g-account-note g-s", role: "status" }, ic("info"), note),
+        vaultBanner(vault, nameOf),
+        // 只有一个可切换账号时提示怎样添加第二个（渐进披露：够用后不再占位）
+        vault?.supported && (vault.saved?.length || 0) < 2 ? h("div", { class: "g-account-note g-s" }, ic("plus"), t("mon.g.acAddHint")) : null,
         accounts.length ? h("div", { class: "g-account-grid", "data-scroll-key": "accounts" }, accounts.map((a) => a.status === "stale" && !a.current ? archiveCard(a) : accountCard(a))) : null,
         !accounts.length && hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", quotaGroupName(g.id), "", quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
         !accounts.length && !hasData ? [h("p", { class: "g-empty", text: t("mon.g.acArchiveEmpty") }), example()] : null);
@@ -1853,7 +1952,9 @@
     // ==== SECTION:export ====
     // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求、单条详情与单轮轨迹
     return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState,
-      openRqMode, reloadRequests: reloadRqAll, requestsAll: () => uiRqAll.on };
+      openRqMode, reloadRequests: reloadRqAll, requestsAll: () => uiRqAll.on,
+      // 账号切换回执：清理确认态并在进行中轮询状态
+      onAccountVault };
   }
 
   win.AGPMonitorPages = { create };
