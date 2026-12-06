@@ -612,7 +612,9 @@
     "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.": "在发送按钮旁显示上下文窗口占用情况。点击可查看明细与模型额度。",
     "Accessibility": "无障碍",
     "Screen reader mode": "屏幕阅读器模式",
-    "Optimize the interface and terminal output for screen readers.": "针对屏幕阅读器优化界面与终端输出。"
+    "Optimize the interface and terminal output for screen readers.": "针对屏幕阅读器优化界面与终端输出。",
+    "Pin Project": "置顶项目",
+    "Unpin Project": "取消置顶项目"
   },
   "templates": [
     [

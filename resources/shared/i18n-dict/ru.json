@@ -612,7 +612,9 @@
     "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.": "Показывать заполненность окна контекста рядом с кнопкой отправки. Нажмите для подробностей и просмотра квоты модели.",
     "Accessibility": "Специальные возможности",
     "Screen reader mode": "Режим чтения с экрана",
-    "Optimize the interface and terminal output for screen readers.": "Оптимизация интерфейса и вывода терминала для программ чтения с экрана."
+    "Optimize the interface and terminal output for screen readers.": "Оптимизация интерфейса и вывода терминала для программ чтения с экрана.",
+    "Pin Project": "Закрепить проект",
+    "Unpin Project": "Открепить проект"
   },
   "templates": [
     [
