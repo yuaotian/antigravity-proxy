@@ -7,7 +7,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const { mergeAccounts, sanitizeArchive, createAccountArchive } = require("../../shared/account-archive.js");
+const { mergeAccounts, sanitizeArchive, createAccountArchive, accountsFromMeta } = require("../../shared/account-archive.js");
 
 const account = (email, name, planId, extra = {}) => ({
   name,
@@ -16,6 +16,39 @@ const account = (email, name, planId, extra = {}) => ({
   credits: { prompt: { available: 500, monthly: 50000 }, flow: { available: 100, monthly: 150000 } },
   groups: [{ id: "gemini", five: { frac: 0.4, resetMs: 1000 }, week: { frac: 0.8, resetMs: 2000 } }],
   ...extra,
+});
+
+test("多账号档案：两个宿主交替记录后刷新能读到新快照，重建实例不丢数据", () => {
+  const tempRoot = path.resolve(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(tempRoot, "agp-acc-refresh-"));
+  try {
+    const file = path.join(dir, "account-archive.json");
+    const ide = createAccountArchive({ file, now: () => 1000 });
+    const desktop = createAccountArchive({ file, now: () => 2000 });
+    assert.deepEqual(ide.list(), []);
+    desktop.record([account("one@example.test", "One", "g1-pro")]);
+    assert.equal(ide.list().length, 1);
+    ide.record([account("two@example.test", "Two", "g1-ultra")]);
+    assert.equal(desktop.list().length, 2);
+    assert.equal(createAccountArchive({ file }).list().length, 2);
+    fs.writeFileSync(file, "{broken");
+    assert.equal(desktop.list().length, 2, "读取失败保留旧快照");
+    ide.clear();
+    assert.deepEqual(desktop.list(), [], "另一宿主显式清空后及时更新");
+  } finally {
+    if (path.dirname(path.resolve(dir)) === tempRoot && path.basename(dir).startsWith("agp-acc-refresh-")) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("单账号归档：采用带额度与时间的 accounts，兼容旧桥 account + quota", () => {
+  const raw = { name: "One", email: "one@example.test", plan: { id: "g1-pro" } };
+  const rich = { ...raw, sampledAt: 1000, groups: account(raw.email, raw.name, "g1-pro").groups };
+  const selected = accountsFromMeta({ account: raw, accounts: [rich] });
+  assert.equal(selected[0], rich);
+  const saved = mergeAccounts([], selected, 3000)[0];
+  assert.equal(saved.lastSeenAt, 1000);
+  assert.equal(saved.groups[0].week.frac, 0.8);
+  assert.deepEqual(accountsFromMeta({ account: raw, quota: { groups: rich.groups, sampledAt: 1000 } }), [rich]);
 });
 
 test("多账号档案：按脱敏邮箱去重、新快照覆盖旧快照、只保留白名单字段", () => {

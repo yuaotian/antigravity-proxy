@@ -10,7 +10,8 @@
  *   请求头一律不记（Key 只在请求头里，正文里不会再出现）；
  * - res.truncated 表示响应被接口截断（结束原因 length / max_tokens / incomplete），便于一眼看出「结果不完整」；
  *   正文本身的长度上限见 MAX_TEXT / MAX_SYSTEM / MAX_BODY（超长直接截掉）；
- * - 保留：7 天（读与写都按 at 过滤，超期整天删除）；单日文件上限 20 MB，超出时只保留最新的部分（先写临时文件再 rename，
+ * - 正文保留 7 天；白名单摘要另存 request-meta/，保留滚动 30 个自然日。旧日志在写入或清理时补齐摘要；
+ *   列表兼容未迁移的旧日志，过期正文不下发。单日文件上限 20 MB，超出时只保留最新的部分（先写临时文件再 rename，
  *   与 optimizer-usage.trimFile 同一手法，读者不会读到半截文件）；append 后顺带清理，最多每 10 分钟一次；
  * - 写入失败只记日志，绝不影响优化本身；读取按行容错（坏行跳过）。
  */
@@ -26,6 +27,7 @@ const DATE_RE = /^\d{8}$/;
 const ID_RE = /^[0-9a-f]{16}$/;
 /** 保留天数（今天算第 1 天） */
 const KEEP_DAYS = 7;
+const METADATA_DAYS = 30;
 /** 单日文件上限 */
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** 清理的最小间隔（append 后顺带执行） */
@@ -146,6 +148,7 @@ function normalizeEntry(e, id, fallbackAt) {
  */
 function summarize(e) {
   const r = e && typeof e === "object" ? e : {};
+  const metadata = r.t === "req-meta";
   const req = r.req && typeof r.req === "object" ? r.req : {};
   const res = r.res && typeof r.res === "object" ? r.res : null;
   const usage = r.usage && typeof r.usage === "object" ? r.usage : {};
@@ -169,11 +172,11 @@ function summarize(e) {
     ok: r.ok === true,
     err: clip(r.err, MAX_ERR),
     req: {
-      systemChars: clip(req.system, MAX_SYSTEM).length,
-      messages: Array.isArray(req.messages) ? req.messages.length : 0,
-      bodyChars: clip(req.body, MAX_BODY).length,
+      systemChars: metadata ? Math.min(MAX_SYSTEM, num(req.systemChars)) : clip(req.system, MAX_SYSTEM).length,
+      messages: metadata ? Math.min(MAX_MSGS, num(req.messages)) : Array.isArray(req.messages) ? req.messages.length : 0,
+      bodyChars: metadata ? Math.min(MAX_BODY, num(req.bodyChars)) : clip(req.body, MAX_BODY).length,
     },
-    res: res ? { chars: clip(res.text, MAX_TEXT).length, truncated: res.truncated === true, sse: normalizeSse(res.sse) } : null,
+    res: res ? { chars: metadata ? Math.min(MAX_TEXT, num(res.chars)) : clip(res.text, MAX_TEXT).length, truncated: res.truncated === true, sse: normalizeSse(res.sse) } : null,
     usage: { input: num(usage.input), output: num(usage.output), cache: num(usage.cache), thinking: num(usage.thinking) },
     conv: clip(r.conv, MAX_SID),
     turn: num(r.turn),
@@ -197,32 +200,53 @@ function matches(e, q) {
 
 /**
  * @param {{ home?: string, now?: () => number, log?: (level: string, text: string) => void,
- *   maxBytes?: number, keepDays?: number }} [opts] maxBytes / keepDays 只供测试缩小
+ *   maxBytes?: number, keepDays?: number, metadataDays?: number }} [opts] 保留期与大小参数只供测试缩小
  */
 function createRequestLog(opts = {}) {
   const home = opts.home || os.homedir();
   const dir = path.join(home, ".gemini", "antigravity-proxy", SUBDIR);
+  const metadataDir = path.join(home, ".gemini", "antigravity-proxy", "request-meta");
   const now = opts.now || Date.now;
   const log = opts.log || (() => {});
   const maxBytes = Math.max(1024, Number(opts.maxBytes) || MAX_FILE_BYTES);
   const keepDays = Math.min(30, Math.max(1, Math.round(Number(opts.keepDays) || KEEP_DAYS) || KEEP_DAYS));
+  const metadataDays = Math.min(METADATA_DAYS, Math.max(keepDays, Math.round(Number(opts.metadataDays) || METADATA_DAYS)));
   /** 上次清理时间（最多每 10 分钟清理一次） */
   let lastPrune = 0;
 
   /** 保留窗口的起点（本地时区当天 0 点向前 keepDays - 1 天） */
-  const cutoff = () => startOfDay(now()) - (keepDays - 1) * 86400000;
+  const cutoff = (days = keepDays) => {
+    const d = new Date(startOfDay(now()));
+    d.setDate(d.getDate() - days + 1);
+    return d.getTime();
+  };
+  const metaFileOf = (date) => path.join(metadataDir, date + ".jsonl");
+  const coverageFile = path.join(metadataDir, "coverage.json");
   /** @param {string} date */
   const fileOf = (date) => path.join(dir, `${date}.jsonl`);
 
   /** 删除超出保留天数的整天文件 */
   const prune = () => {
     const oldest = dateKey(cutoff());
+    const metaOldest = dateKey(cutoff(metadataDays));
     let names = [];
-    try { names = fs.readdirSync(dir); } catch { return; }
+    try { names = fs.readdirSync(dir); } catch { /* 正文目录可能尚未创建 */ }
     for (const n of names) {
       const m = FILE_RE.exec(n);
-      if (m && m[1] < oldest) { try { fs.unlinkSync(path.join(dir, n)); } catch { /* 被占用时下次再删 */ } }
+      if (m && m[1] < oldest) {
+        try {
+          // 删正文前迁移旧版/并存旧进程的摘要；迁移失败时保留文件，下一次重试。
+          if (m[1] >= metaOldest) ensureMetadata(m[1]);
+          fs.unlinkSync(path.join(dir, n));
+        } catch { /* 被占用时下次再处理；item() 仍按 7 天边界过滤 */ }
+      }
     }
+    try { names = fs.readdirSync(metadataDir); } catch { names = []; }
+    for (const n of names) {
+      const m = FILE_RE.exec(n);
+      if (m && m[1] < metaOldest) { try { fs.unlinkSync(path.join(metadataDir, n)); } catch { /* 下次再删 */ } }
+    }
+    countCache.clear();
   };
 
   /**
@@ -250,42 +274,75 @@ function createRequestLog(opts = {}) {
   };
 
   /** 读一天的记录（逐行容错解析）；读不到返回 null @param {string} date */
-  const readDay = (date) => {
+  const readDay = (date, metadata = false) => {
     if (!DATE_RE.test(String(date))) return null;
     let text = "";
-    try { text = fs.readFileSync(fileOf(String(date)), "utf8"); } catch { return null; }
+    try { text = fs.readFileSync(metadata ? metaFileOf(String(date)) : fileOf(String(date)), "utf8"); } catch { return null; }
     /** @type {any[]} */
     const out = [];
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       try {
         const j = JSON.parse(line);
-        if (j && typeof j === "object" && j.t === "req" && ID_RE.test(String(j.id))) out.push(j);
+        if (j && typeof j === "object" && j.t === (metadata ? "req-meta" : "req") && ID_RE.test(String(j.id))) out.push(j);
       } catch { /* 坏行跳过 */ }
     }
     return out;
   };
 
-  /** 行数缓存（days 只数行不解析）：文件大小与修改时间都没变就复用 @type {Map<string, { key: string, count: number }>} */
+  /** 只迁移白名单摘要，避免延长请求或响应正文的保存时间。 */
+  const ensureMetadata = (date) => {
+    const seen = new Set((readDay(date, true) || []).map((e) => e.id));
+    const added = [];
+    for (const e of readDay(date) || []) {
+      if (seen.has(e.id) || num(e.at) < cutoff(metadataDays) || dateKey(num(e.at)) !== date) continue;
+      seen.add(e.id);
+      added.push(JSON.stringify({ ...summarize(e), t: "req-meta" }));
+    }
+    if (!added.length) return;
+    fs.mkdirSync(metadataDir, { recursive: true });
+    fs.appendFileSync(metaFileOf(date), added.join("\n") + "\n", { mode: 0o600 });
+    trim(metaFileOf(date));
+  };
+
+  /** 合并新摘要和仍在 7 天内的旧正文；按 ID 去重，不因升级丢掉当天旧记录。 */
+  const readRows = (date) => {
+    if (!DATE_RE.test(String(date)) || date < dateKey(cutoff(metadataDays))) return [];
+    const rows = new Map();
+    for (const e of readDay(date, true) || []) rows.set(e.id, e);
+    if (date >= dateKey(cutoff())) for (const e of readDay(date) || []) rows.set(e.id, e);
+    return Array.from(rows.values()).filter((e) => num(e.at) >= cutoff(metadataDays) && dateKey(num(e.at)) === date)
+      .sort((a, b) => num(a.at) - num(b.at));
+  };
+
+  /** 摘要条数缓存：两类文件都未变化时不重复解析，坏行与重复 ID 不计数。 */
   const countCache = new Map();
-  /** 统计文件里的有效行数 @param {string} file */
-  const countLines = (file) => {
-    let st;
-    try { st = fs.statSync(file); } catch { return 0; }
-    const key = `${st.size}:${st.mtimeMs}`;
-    const hit = countCache.get(file);
-    if (hit && hit.key === key) return hit.count;
-    let text = "";
-    try { text = fs.readFileSync(file, "utf8"); } catch { return 0; }
-    let n = 0;
-    for (const line of text.split("\n")) if (line.trim()) n += 1;
-    countCache.set(file, { key, count: n });
-    if (countCache.size > 16) countCache.delete(countCache.keys().next().value);
-    return n;
+  const countRows = (date) => {
+    let bytes = 0;
+    const stamps = [fileOf(date), metaFileOf(date)].map((file) => {
+      try { const st = fs.statSync(file); bytes += st.size; return st.size + ":" + st.mtimeMs; }
+      catch { return ""; }
+    });
+    const key = stamps.join("|") + "|" + dateKey(cutoff());
+    const hit = countCache.get(date);
+    if (hit && hit.key === key) return { count: hit.count, bytes };
+    const count = readRows(date).length;
+    countCache.set(date, { key, count });
+    if (countCache.size > METADATA_DAYS + 2) countCache.delete(countCache.keys().next().value);
+    return { count, bytes };
   };
 
   return {
     dir,
+    metadataDir,
+
+    /** 首次启用摘要留存的自然日；此前缺少文件表示未采集，不冒充零请求。 */
+    coverage() {
+      try {
+        const value = JSON.parse(fs.readFileSync(coverageFile, "utf8"));
+        return value.v === 1 && DATE_RE.test(value.since) && value.since <= dateKey(now()) ? { since: value.since } : null;
+      } catch { return null; }
+    },
 
     /**
      * 记一次请求：成功、失败都记（返回写入的 id；失败只记日志，不抛）。
@@ -297,11 +354,20 @@ function createRequestLog(opts = {}) {
       try {
         const rec = normalizeEntry(entry, id, now());
         // 超出保留窗口的记录不再写入（读时也会按 at 过滤）
-        if (rec.at < cutoff()) return id;
+        if (rec.at < cutoff(metadataDays)) return id;
+        const day = dateKey(rec.at);
+        if (!fs.existsSync(metaFileOf(day))) ensureMetadata(day);
+        fs.mkdirSync(metadataDir, { recursive: true });
+        try { fs.writeFileSync(coverageFile, JSON.stringify({ v: 1, since: dateKey(now()) }), { flag: "wx", mode: 0o600 }); }
+        catch (e) { if (e.code !== "EEXIST") throw e; }
+        fs.appendFileSync(metaFileOf(day), JSON.stringify({ ...summarize(rec), t: "req-meta" }) + "\n", { mode: 0o600 });
+        trim(metaFileOf(day));
+        if (rec.at >= cutoff()) {
         fs.mkdirSync(dir, { recursive: true });
         const file = fileOf(dateKey(rec.at));
         fs.appendFileSync(file, `${JSON.stringify(rec)}\n`);
         trim(file);
+        }
         const t = now();
         if (t - lastPrune >= PRUNE_GAP_MS) { lastPrune = t; prune(); }
       } catch (e) {
@@ -315,37 +381,31 @@ function createRequestLog(opts = {}) {
      * @returns {{ date: string, count: number, bytes: number }[]}
      */
     days() {
-      let names = [];
-      try { names = fs.readdirSync(dir); } catch { return []; }
-      const oldest = dateKey(cutoff());
-      /** @type {{ date: string, count: number, bytes: number }[]} */
-      const out = [];
-      for (const n of names) {
-        const m = FILE_RE.exec(n);
-        if (!m || m[1] < oldest) continue;
-        const file = path.join(dir, n);
-        let bytes = 0;
-        try { bytes = fs.statSync(file).size; } catch { continue; }
-        out.push({ date: m[1], count: countLines(file), bytes });
+      const dates = new Set();
+      for (const root of [dir, metadataDir]) {
+        let names = [];
+        try { names = fs.readdirSync(root); } catch { continue; }
+        for (const name of names) { const m = FILE_RE.exec(name); if (m) dates.add(m[1]); }
       }
-      out.sort((a, b) => (a.date < b.date ? 1 : -1));
-      return out.slice(0, keepDays);
+      const oldest = dateKey(cutoff(metadataDays));
+      const today = dateKey(now());
+      return Array.from(dates).filter((date) => date >= oldest && date <= today).sort().reverse()
+        .map((date) => ({ date, ...countRows(date) })).filter((d) => d.count > 0).slice(0, metadataDays);
     },
 
     /**
      * 某天的摘要列表（新的在前）。q 在 model / host / sid / err / res.text / req.system 里不区分大小写匹配；
      * 返回的是摘要行，不含 req / res 正文。
-     * @param {string} date @param {{ q?: string, sid?: string, kind?: string, ok?: boolean, limit?: number }} [q]
+     * @param {string} date @param {{ q?: string, sid?: string, kind?: string, ok?: boolean, limit?: number, titles?: (ids: string[]) => Record<string, string> }} [q]
      */
     list(date, q = {}) {
-      const all = readDay(date);
-      if (!all) return [];
+      const all = readRows(date);
       const kw = clip(q.q, QUERY_MAX).trim();
       const sid = clip(q.sid, MAX_SID);
       const kind = clip(q.kind, 40);
       const ok = typeof q.ok === "boolean" ? q.ok : null;
       const limit = Math.max(1, Math.min(LIMIT_MAX, Math.trunc(Number(q.limit)) || LIMIT_DEFAULT));
-      const from = cutoff();
+      const from = cutoff(metadataDays);
       /** @type {any[]} */
       const rows = [];
       for (let i = all.length - 1; i >= 0 && rows.length < limit; i -= 1) {
@@ -355,7 +415,11 @@ function createRequestLog(opts = {}) {
         if (kind && e.kind !== kind) continue;
         if (ok !== null && (e.ok === true) !== ok) continue;
         if (!matches(e, kw)) continue;
-        rows.push(summarize(e));
+        rows.push({ ...summarize(e), bodyAvailable: e.t !== "req-meta" && num(e.at) >= cutoff() });
+      }
+      if (typeof q.titles === "function") {
+        const titles = q.titles(rows.map((e) => e.sid));
+        for (const row of rows) row.title = titles[row.sid] || "";
       }
       return rows;
     },
@@ -381,6 +445,7 @@ function createRequestLog(opts = {}) {
 module.exports = {
   SUBDIR,
   KEEP_DAYS,
+  METADATA_DAYS,
   MAX_FILE_BYTES,
   PRUNE_GAP_MS,
   DATE_RE,

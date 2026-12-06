@@ -66,6 +66,8 @@
     /** 当前页按图标轨切换；宿主额度与本地用量的可用性分别判断。 */
     page: "ov",
     hostMeta: /** @type {any} */ (null),
+    accountMetaFailed: false,
+    accountArchiveError: false,
     activity: null,
     selfCheck: null,
     checkBusy: false,
@@ -95,6 +97,8 @@
   // 恢复面板 UI 折叠偏好（不含任何认领游标）
   const persisted = hostBridge.getState ? hostBridge.getState() : null;
   if (persisted && typeof persisted === "object") {
+    // 只恢复页面选择，不持久化实时额度、账号明文或会话正文。
+    if (["ov", "rq", "ac", "pr", "st", "mo", "sm", "tk", "sa", "sd"].includes(persisted.page)) state.page = persisted.page;
     if (HOST_TYPE !== "ide") state.annCollapsed = Boolean(persisted.annCollapsed);
     else if (typeof persisted.annPreference?.key === "string" && typeof persisted.annPreference.collapsed === "boolean") {
       state.annPreference = persisted.annPreference;
@@ -102,6 +106,10 @@
   }
 
   const post = (msg) => hostBridge.postMessage(msg);
+
+  function persistUi(patch) {
+    hostBridge.setState?.({ ...(hostBridge.getState?.() || {}), ...patch });
+  }
 
   /** @param {string} tag @param {Record<string, any>} [props] @param {...any} children */
   function h(tag, props = {}, ...children) {
@@ -611,9 +619,9 @@
           state.annCollapsed = !state.annCollapsed;
           if (HOST_TYPE === "ide") {
             state.annPreference = { key, collapsed: state.annCollapsed };
-            if (key) hostBridge.setState?.({ annPreference: state.annPreference });
+            if (key) persistUi({ annPreference: state.annPreference });
           } else {
-            hostBridge.setState?.({ annCollapsed: state.annCollapsed });
+            persistUi({ annCollapsed: state.annCollapsed });
           }
           render();
           if (HOST_TYPE === "ide") document.getElementById("ann-toggle")?.focus();
@@ -1044,13 +1052,17 @@
     if (!mon) return;
     const changed = (state.monitor?.bound?.key || "") !== (mon.bound?.key || "");
     state.monitor = mon;
-    if (changed || mon.bindState !== "bound") { state.hostMeta = null; state.activity = null; state.selectedChildId = ""; }
+    if (changed || mon.bindState !== "bound") {
+      // 账号属于宿主而非会话；换绑只丢弃会话相关分片，避免刷新未关联面板时账号瞬间消失。
+      if (state.hostMeta) state.hostMeta = { ...state.hostMeta, subagentCalls: null };
+      state.activity = null; state.selectedChildId = "";
+    }
     // IDE 窄栏可以打开一个全新面板，也可以复用已经存在的面板。
     if (targetKey) pendingDetail = targetKey;
     if (pendingDetail && mon.bound?.key === pendingDetail) {
       const found = mon.candidates.some((c) => c.key === pendingDetail && c.status === "active");
       pendingDetail = "";
-      if (found && mon.snapshot?.key === mon.bound.key && mon.bindState === "bound") gotoPage("rq");
+      if (found && mon.snapshot?.key === mon.bound.key && mon.bindState === "bound") { Pages?.openRqMode(false, false); gotoPage("rq"); }
       else showToast("info", T("mon.g.sdChanged"));
     }
     requestMeta(changed);
@@ -1082,11 +1094,13 @@
   /** 切换页面：概览 / 价格 / 设置依赖本机用量，切进来时向宿主要一次最新数据（只读） */
   function gotoPage(id) {
     state.page = G_NAV.some((n) => n[0] === id) ? id : "ov";
+    persistUi({ page: state.page });
     if (state.page !== "sa") state.selectedChildId = "";
     pendingDetail = "";
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
     if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" });
+    if (state.page === "ac") post({ type: "getAccountArchive" });
     requestMeta(true);
     requestActivity(true);
     if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
@@ -1127,10 +1141,10 @@
     const btn = (iconName, label, onClick) => h("button", { type: "button", class: "g-tbtn", title: label, on: { click: onClick } }, gIcon(iconName), h("span", { text: label }));
     return h("header", { class: "g-top" },
       h("h1", { id: "g-title", text: inProxy ? T("mon.desktopProxyTitle") : cur[2]() }),
-      h("span", { class: `badge ${st.cls}`, text: st.text }),
+      state.page === "ac" || (state.page === "rq" && Pages?.requestsAll()) ? null : h("span", { class: `badge ${st.cls}`, text: st.text }),
       h("span", { class: "g-sp" }),
       inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
-      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" }); requestMeta(true); }),
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" }); if (state.page === "rq") Pages?.reloadRequests(); requestMeta(true); }),
       HOST_TYPE === "ide"
         ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
         : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
@@ -1170,12 +1184,12 @@
     // 概览页顶部保留公开公告卡（庆祝动效挂载在 #ann-card 上）；与会话相关的页面顶部放会话选择条，否则没法关联会话
     const head = [];
     if (state.page === "ov") head.push(buildAnnouncementCard());
-    if (["rq", "mo", "tk", "sa"].includes(state.page)) head.push(buildSessionCard());
+    if (["mo", "tk", "sa"].includes(state.page) || (state.page === "rq" && !Pages?.requestsAll())) head.push(buildSessionCard());
     return [head.length ? h("div", { class: "g-head" }, head) : null, builder()];
   }
 
   function buildGLayout() {
-    return h("div", { class: "g-layout" },
+    return h("div", { class: "g-layout", "data-page": state.page, "data-requests-all": state.page === "rq" && Pages?.requestsAll() ? "true" : null },
       buildGRail(),
       h("div", { class: "g-shell" },
         buildGTop(),
@@ -1190,6 +1204,8 @@
     const ae = document.activeElement;
     const focusKey = ae && ae.getAttribute ? ae.getAttribute("data-f") : null;
     const caret = focusKey && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
+    // 刷新重新构建卡片时保留各工作区的滚动位置，不让轮询把用户拉回首屏。
+    const scroll = Array.from(app.querySelectorAll("[data-scroll-key]")).map((el) => [el.getAttribute("data-scroll-key"), el.scrollTop]);
     app.textContent = "";
 
     app.append(
@@ -1205,6 +1221,13 @@
         text: state.toastText,
       }),
     );
+    for (const modal of app.querySelectorAll("dialog[data-modal]")) {
+      if (!modal.open && typeof modal.showModal === "function") modal.showModal();
+    }
+    for (const [key, top] of scroll) {
+      const el = Array.from(app.querySelectorAll("[data-scroll-key]")).find((el) => el.getAttribute("data-scroll-key") === key);
+      if (el) el.scrollTop = top;
+    }
     if (focusKey) {
       const el = document.querySelector(`[data-f="${focusKey}"]`);
       if (el && el !== document.activeElement && typeof el.focus === "function") {
@@ -1265,7 +1288,11 @@
         // 旧会话或旧宿主的异步回包不能出现在新会话页上。
         const b = state.monitor?.bound;
         if ((msg.hostSource || "") !== (b?.hostSource || "") || (msg.sessionId || "") !== (b?.sessionId || "") || (msg.childId || "") !== state.selectedChildId) break;
-        state.hostMeta = msg.hostMeta || null;
+        // 取数失败保留最近有效宿主快照；真实空结果仍由宿主的明确空对象表达。
+        state.accountMetaFailed = !msg.hostMeta;
+        if (msg.hostMeta) state.hostMeta = msg.hostMeta;
+        else if (state.hostMeta) state.hostMeta = { ...state.hostMeta, subagentCalls: null };
+        if (state.page === "ac") post({ type: "getAccountArchive" });
         if (state.selectedChildId && !state.hostMeta?.subagentCalls?.rows.some((r) => r.id === state.selectedChildId)) state.selectedChildId = "";
         scheduleBackgroundRender();
         break;
@@ -1354,7 +1381,8 @@
         break;
       case "accountArchiveUpdate":
         // 多账号档案（只读快照）；账号页直接读 state
-        state.accountArchive = Array.isArray(msg.archive) ? msg.archive : [];
+        state.accountArchiveError = msg.ok === false;
+        if (msg.ok !== false) state.accountArchive = Array.isArray(msg.archive) ? msg.archive : [];
         scheduleBackgroundRender();
         break;
       case "toast":

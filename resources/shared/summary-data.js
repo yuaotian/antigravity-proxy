@@ -18,7 +18,7 @@
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { decodeGenMetadataBlob, getDatabaseSync, defaultProductRoots } = require("./session-reader");
+const { decodeGenMetadataBlob, getDatabaseSync, defaultProductRoots, readSessionTitles } = require("./session-reader");
 
 const MAX_CHART_TURNS = 24;
 // 吐字速度明细侧栏最多返回的轮次（长会话只看最近这些轮，界面注明已截断）
@@ -673,12 +673,12 @@ class SummaryData {
       const d = new Date(ms);
       return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
     };
-    /** @type {Map<string, { date: string, tsMs: number, turns: Turn[] }>} */
+    /** @type {Map<string, { date: string, tsMs: number, turns: Turn[], ids: Set<string> }>} */
     const buckets = new Map();
     // 先按时间升序建好每一天（含空白日），保证前端拿到的数组长度固定、顺序固定
     for (let i = n - 1; i >= 0; i -= 1) {
       const tsMs = startOfDay(now, i);
-      buckets.set(dayKey(tsMs), { date: dayKey(tsMs), tsMs, turns: [] });
+      buckets.set(dayKey(tsMs), { date: dayKey(tsMs), tsMs, turns: [], ids: new Set() });
     }
     let unknownTs = 0;
     for (const [id, f] of files) {
@@ -688,12 +688,12 @@ class SummaryData {
         if (t.tsMs === null) { unknownTs += 1; continue; }
         if (t.tsMs < since || t.tsMs > now + 60000) continue;
         const b = buckets.get(dayKey(t.tsMs));
-        if (b) b.turns.push(t);
+        if (b) { b.turns.push(t); b.ids.add(id); }
       }
     }
     const list = Array.from(buckets.values()).map((b) => {
       if (b.turns.length === 0) {
-        return { date: b.date, tsMs: b.tsMs, has: false, reqs: 0, errors: 0, input: null, cache: null, output: null, total: 0, cost: null, costPartial: false };
+        return { date: b.date, tsMs: b.tsMs, has: false, reqs: 0, conversations: 0, errors: 0, input: null, cache: null, output: null, total: 0, cost: null, costPartial: false };
       }
       const rows = groupByModel(b.turns, prices);
       const sum = rows.reduce((s, r) => ({ input: add(s.input, r.input), cache: add(s.cache, r.cache), output: add(s.output, r.output) }), { input: null, cache: null, output: null });
@@ -716,6 +716,7 @@ class SummaryData {
         tsMs: b.tsMs,
         has: true,
         reqs: b.turns.length,
+        conversations: b.ids.size,
         errors: b.turns.filter((t) => t.error).length,
         // 当天按模型的分布（与区间汇总同口径，含各模型折算费用）；空白日没有这些字段，前端按「没有记录」处理
         byModel: rows.map((r) => ({ model: r.model, reqs: r.reqs, input: r.input, cache: r.cache, output: r.output, total: r.total, costUsd: r.costUsd })),
@@ -743,11 +744,30 @@ class SummaryData {
    * 日期非法或没有 SQLite 支持时返回 null（未知，不当作空）。
    * @param {string} dateKey 本地日期键 YYYYMMDD（也接受 YYYY-MM-DD）
    */
+  /** 只给当前列表中的会话补标题；不改变数值和正文接口。 */
+  sessionTitles(sessionIds) { return readSessionTitles(this.roots, sessionIds); }
+
+  /** 近 30 个本地自然日的合并计数：聊天元数据 + 语义优化摘要，包含明确的空白日。 */
+  requestIndex(optimizerDays = [], coverage = null) {
+    const daily = this.daily({}, 30);
+    const optimizer = new Map((Array.isArray(optimizerDays) ? optimizerDays : []).map((d) => [String(d.date), d]));
+    const days = daily.days.map((d) => {
+      const date = d.date.replace(/-/g, "");
+      const log = optimizer.get(date);
+      const count = log && Number.isFinite(log.count) ? Math.max(0, Math.trunc(log.count)) : 0;
+      const complete = Boolean(coverage?.since && date >= coverage.since && getDatabaseSync() && !daily.truncated);
+      return { date, count: d.reqs + count, chat: d.reqs, optimizer: count, conversations: d.conversations,
+        complete, bytes: log?.bytes || 0 };
+    });
+    return { days, sampledAt: daily.sampledAt, unknownTs: daily.unknownTs,
+      truncated: daily.truncated || !getDatabaseSync() || !Array.isArray(optimizerDays) };
+  }
+
   requestsForDay(dateKey) {
     const range = parseDayKey(dateKey);
     if (!range || !getDatabaseSync()) return null;
     // 用 listDbs(since) 预筛选：该日之后还修改过的会话库也可能含当天的请求（长会话跨天），所以只按起点过滤
-    const { files } = this.listDbs(range.since);
+    const { files, total } = this.listDbs(range.since);
     /** @type {any[]} */
     const rows = [];
     let unknownTs = 0;
@@ -779,8 +799,11 @@ class SummaryData {
       }
     }
     rows.sort((a, b) => b.startMs - a.startMs);
-    const truncated = rows.length > MAX_DAY_REQUESTS;
-    return { date: range.key, rows: truncated ? rows.slice(0, MAX_DAY_REQUESTS) : rows, truncated, unknownTs };
+    const truncated = rows.length > MAX_DAY_REQUESTS || total > files.length;
+    const visible = rows.slice(0, MAX_DAY_REQUESTS);
+    const titles = this.sessionTitles(visible.map((r) => r.sid));
+    for (const row of visible) row.title = titles[row.sid] || "";
+    return { date: range.key, rows: visible, truncated, unknownTs };
   }
 
   /**

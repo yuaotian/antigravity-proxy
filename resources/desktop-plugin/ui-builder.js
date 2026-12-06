@@ -132,6 +132,10 @@ function buildDesktopAppHtml(opts = {}) {
   // 加载卡占位：与 monitor.js 的 buildBoot 同款，脚本解析执行期间也有加载动画；monitor.js 首次渲染时整体替换
   const bootText = escAttr(require(i18nPath).createT(lang)("mon.loading"));
   const boot = `<div class="g-boot" role="status" aria-busy="true"><div class="g-boot-title"><span class="g-spin" aria-hidden="true"></span><span>${bootText}</span></div><div class="g-boot-stage"></div><div class="g-boot-bar" aria-hidden="true"><i></i></div></div>`;
+  const accountCoreJs = readAsset([
+    path.join(baseDir, "shared", "account-core.js"),
+    path.join(baseDir, "..", "shared", "account-core.js"),
+  ]);
   const monitorCoreJs = readAsset([
     path.join(baseDir, "shared", "monitor-core.js"),
     path.join(baseDir, "..", "shared", "monitor-core.js"),
@@ -167,6 +171,9 @@ ${safeInlineStyle(monitorCss)}
   <div id="app" data-host="desktop" data-lang="${lang}" data-version="${version}">${boot}</div>
   <script>
 ${safeInlineScript(i18nJs)}
+  </script>
+  <script>
+${safeInlineScript(accountCoreJs)}
   </script>
   <script>
 ${safeInlineScript(monitorCoreJs)}

@@ -1,6 +1,8 @@
 // @ts-check
 "use strict";
 
+const crypto = require("node:crypto");
+
 // 聊天页通常每分钟采一次。隐藏页面会暂停采样；过期后只显示明确标注的旧值，不当作当前额度。
 // 账号信息随额度观测一起缓存：只存本机内存（重开桥即清空），只保留 account-core 白名单里的字段，不写日志、不写入磁盘。
 const FRESH_MS = 2 * 60 * 1000;
@@ -132,7 +134,9 @@ class HostObservations {
       const prev = byKey.get(key);
       if (prev && prev.sampledAt >= at) continue;
       const quota = this.quotaOf(s);
-      byKey.set(key, { key, name: s.account.name, email: s.account.email, plan: s.account.plan, credits: s.account.credits,
+      // 与持久化档案共用稳定 ID，前端无需按脱敏邮箱猜测同一账号。
+      const id = crypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
+      byKey.set(key, { id, key, name: s.account.name, email: s.account.email, plan: s.account.plan, credits: s.account.credits,
         sampledAt: at, status: quota.status, groups: quota.groups });
     }
     return Array.from(byKey.values()).sort((a, b) => b.sampledAt - a.sampledAt);
@@ -159,7 +163,7 @@ class HostObservations {
     }
     const value = sources.values().next().value;
     const quota = this.quotaOf(value);
-    // 单一来源时账号原样返回（含首字母等展示字段）；额度不可用不影响账号展示
+    // 原始账号白名单保持兼容；带分组、时间与稳定 ID 的投影统一放在 accounts 中。
     const account = value?.account ? { ...value.account } : null;
     const calls = host === "desktop" && value?.calls && value.calls.sessionId === sessionId && this.now() - value.callsAt < SUBAGENT_CALLS_TTL_MS
       ? { ...value.calls, sampledAt: value.callsAt } : null;

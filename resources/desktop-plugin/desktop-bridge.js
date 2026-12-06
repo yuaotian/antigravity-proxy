@@ -29,6 +29,8 @@
   let inFlightCalls = 0;
   let pollTimer = 0;
   let uiPrefs = { annCollapsed: false };
+  // 仅存无敏感数据的界面偏好；隔离 iframe 禁止存储时仍可正常使用内存状态。
+  try { const saved = JSON.parse(sessionStorage.getItem("agp-monitor-ui") || "null"); if (saved && typeof saved === "object") uiPrefs = saved; } catch { /* 可选持久化 */ }
   /** 握手完成后才能调用服务端工具；握手前页面请求的用量先记下，握手成功再补取 */
   let connected = false;
   let usageWanted = false;
@@ -301,7 +303,8 @@
     const ok = msg.ok === "ok" || msg.ok === "err" ? msg.ok : "";
     let r = null;
     try { r = (await callServerTool("monitor_get_requests_day", { date, q, kind, ok }))?.requestsDay || null; } catch { /* 旧版服务端没有该工具 */ }
-    emitToApp(r ? { type: "requestsDayUpdate", ...r } : { type: "requestsDayUpdate", date, q, kind, ok, chat: null, opt: null, days: null });
+    const requestId = Number.isSafeInteger(msg.requestId) ? msg.requestId : undefined;
+    emitToApp(r ? { type: "requestsDayUpdate", ...r, requestId } : { type: "requestsDayUpdate", date, q, kind, ok, chat: null, opt: null, days: null, requestId });
   }
 
   /** 单条语义优化请求的完整请求与响应（宿主已脱敏并限长）。 */
@@ -323,8 +326,9 @@
   /** 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录。 */
   async function fetchAccountArchive(clear) {
     let archive = [];
-    try { archive = (await callServerTool(clear ? "monitor_clear_account_archive" : "monitor_get_account_archive", {}))?.accountArchive?.archive || []; } catch { /* 旧版服务端没有该工具 */ }
-    emitToApp({ type: "accountArchiveUpdate", archive });
+    let ok = true;
+    try { archive = (await callServerTool(clear ? "monitor_clear_account_archive" : "monitor_get_account_archive", {}))?.accountArchive?.archive || []; } catch { ok = false; }
+    emitToApp({ type: "accountArchiveUpdate", archive, ok });
   }
 
   /** 语言服务器会话内容：用户输入与助手最终回复；按时间匹配本轮，失败按不可用返回。 */
@@ -414,7 +418,10 @@
     hostType: "desktop",
     onMessage: (fn) => handlers.push(fn),
     getState: () => uiPrefs,
-    setState: (next) => { uiPrefs = Object.assign({}, uiPrefs, next || {}); },
+    setState: (next) => {
+      uiPrefs = Object.assign({}, uiPrefs, next || {});
+      try { sessionStorage.setItem("agp-monitor-ui", JSON.stringify(uiPrefs)); } catch { /* 可选持久化 */ }
+    },
     postMessage: (msg) => {
       if (!msg || typeof msg !== "object") return;
       switch (msg.type) {

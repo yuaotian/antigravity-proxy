@@ -423,6 +423,10 @@ test("某日逐请求元数据：开始时间落在当天才计入、endMs 由�
 
   const data = new SummaryData({ homeDir: home, now: () => now });
   const key = dayKeyOf(day0);
+  const summaries = new DatabaseSync(path.join(path.dirname(dir), "conversation_summaries.db"));
+  summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT)");
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?)").run(id, "Visible title", secret);
+  summaries.close();
   const r = data.requestsForDay(key);
   assert.equal(r.date, key);
   assert.equal(r.truncated, false);
@@ -432,6 +436,7 @@ test("某日逐请求元数据：开始时间落在当天才计入、endMs 由�
   assert.deepEqual(r.rows.map((x) => [x.gen, x.input]), [[1, 200], [0, 100]]);
   const first = r.rows[0];
   assert.equal(first.sid, id);
+  assert.equal(first.title, "Visible title");
   assert.equal(first.model, "gemini-4-neon");
   assert.equal(first.startMs, day0 + 7200 * 1000);
   assert.equal(first.endMs, day0 + 7200 * 1000 + 1000 + 2000);
@@ -450,6 +455,13 @@ test("某日逐请求元数据：开始时间落在当天才计入、endMs 由�
   assert.equal(data.requestsForDay("2026-02-30"), null);
   // 正文列不进结果
   assert.equal(JSON.stringify(r).includes(secret), false);
+  const index = data.requestIndex([{ date: key, count: 3, bytes: 100 }, { date: "19000101", count: 100 }], { since: key });
+  assert.equal(index.days.length, 30);
+  assert.deepEqual(index.days.find((d) => d.date === key), { date: key, count: 5, chat: 2, optimizer: 3, conversations: 1, complete: true, bytes: 100 });
+  assert.equal(index.days.at(-1).count, 0);
+  assert.equal(index.days[0].complete, false, "启用元数据留存之前的缺口不能视为已采集的零请求");
+  assert.equal(index.unknownTs, 1);
+  assert.ok(!index.days.some((d) => d.date === "19000101"));
   fs.rmSync(home, { recursive: true, force: true });
 });
 

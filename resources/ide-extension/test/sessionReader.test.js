@@ -7,6 +7,46 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { SessionReader, decodeGenMetadataBlob, getDatabaseSync } = require("../../shared/session-reader.js");
+const { readSessionTitles } = require("../../shared/session-reader.js");
+
+test("标题白名单读取：只查指定 ID，跨根取新标题，缺时间列兼容，不读取注释和正文", { skip: !getDatabaseSync() }, () => {
+  const dir = makeTmpDir("agp-title-only-");
+  const roots = ["ide", "desktop"].map((name) => ({ dir: path.join(dir, name), hostSource: name }));
+  const DatabaseSync = getDatabaseSync();
+  try {
+    for (const [i, root] of roots.entries()) {
+      fs.mkdirSync(root.dir, { recursive: true });
+      const db = new DatabaseSync(path.join(root.dir, "conversation_summaries.db"));
+      db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, last_modified_time TEXT, preview TEXT, workspace_uris TEXT)");
+      const add = db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)");
+      add.run("session-1", i ? "New title\ncontinued" : "Old title", i ? "2026-12-05T10:00:00Z" : "2026-12-01T10:00:00Z", "PRIVATE-PREVIEW", "PRIVATE-PATH");
+      add.run("session-2", "T".repeat(200), "", "PRIVATE-PREVIEW", "PRIVATE-PATH");
+      add.run("unselected", "PRIVATE-TITLE", "", "PRIVATE-PREVIEW", "PRIVATE-PATH");
+      db.close();
+    }
+    const originalRead = fs.readFileSync;
+    let result;
+    try {
+      fs.readFileSync = function(file, ...args) {
+        if (String(file).startsWith(dir)) throw new Error("只允许 SQLite 摘要列，不读取其他文件");
+        return originalRead.call(this, file, ...args);
+      };
+      result = readSessionTitles(roots, ["session-1", "session-2", "session-1", "../escape", "' OR 1=1 --"]);
+    } finally { fs.readFileSync = originalRead; }
+    assert.deepEqual(Object.keys(result).sort(), ["session-1", "session-2"]);
+    assert.equal(result["session-1"], "New title continued");
+    assert.equal(result["session-2"].length, 160);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    assert.deepEqual({ ...readSessionTitles(roots, []) }, {});
+    const db = new DatabaseSync(path.join(roots[1].dir, "conversation_summaries.db"));
+    db.exec("DROP TABLE conversation_summaries; CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT)");
+    db.prepare("INSERT INTO conversation_summaries VALUES (?, ?)").run("legacy-1", "Legacy title");
+    db.close();
+    assert.equal(readSessionTitles(roots, ["legacy-1"])["legacy-1"], "Legacy title");
+  } finally {
+    if (path.dirname(path.resolve(dir)) === path.resolve(os.tmpdir()) && path.basename(dir).startsWith("agp-title-only-")) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

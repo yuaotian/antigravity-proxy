@@ -4,6 +4,29 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Account = require("../../shared/account-core.js");
 
+test("套餐徽标：身份字段区分 Pro / Ultra，升级提示不改变套餐，缺值保持未知", () => {
+  assert.equal(Account.planTier({ id: "g1-pro-tier", upgradeText: "Upgrade to Ultra" }), "pro");
+  assert.equal(Account.planTier({ tier: "TEAMS_TIER_ULTRA" }), "ultra");
+  assert.equal(Account.planTier({ name: "Google AI Pro" }), "pro");
+  assert.equal(Account.planTier({ id: "free-tier" }), "free");
+  assert.equal(Account.planTier({ name: "Prompt credits" }), "unknown");
+  assert.equal(Account.planTier(null), "unknown");
+});
+
+test("账号展示：按稳定 ID 合并档案与实时，保留旧额度时标为快照", () => {
+  const old = { id: "0123456789abcdef", name: "旧名", email: "on***@example.test", lastSeenAt: 100, groups: [{ id: "gemini", week: { frac: 0 } }] };
+  const current = { id: old.id, name: "新名", email: "one@example.test", sampledAt: 200, groups: [], status: "unavailable" };
+  const view = Account.accountViews({ account: current, accounts: [current] }, [old]);
+  assert.equal(view.length, 1);
+  assert.equal(view[0].current, true);
+  assert.equal(view[0].status, "stale");
+  assert.equal(view[0].groups[0].week.frac, 0);
+  assert.equal(view[0].sampledAt, 100);
+  const fresh = Account.accountViews({ account: current, accounts: [{ ...current, groups: [{ id: "gemini", week: { frac: 1 } }], status: "live" }] }, [old]);
+  assert.equal(fresh[0].status, "live");
+  assert.equal(fresh[0].sampledAt, 200);
+});
+
 /** 宿主实测响应形状（字段取自 GetUserStatus 的 userStatus；到期日期字段不存在） */
 function sample() {
   return {

@@ -82,6 +82,7 @@
       accountFree: "Free", accountSubscribed: "已订阅", accountUpgrade: "升级",
       accountOpenPage: "打开账号页", accountSettings: "设置", accountSwitch: "切换账号", accountSwitchHint: "多账号登录将在后续版本提供",
       accountPromptCredits: "提示词额度", accountFlowCredits: "Flow 额度", accountLeft: "剩余 {p}%", accountFull: "剩余 {a} / {m}",
+      accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Gemini 周限", accountClaudeWeek: "Claude 周限", accountReset: "重置：{time}", accountQuotaDisabled: "未启用", accountSharedQuota: "来自宿主的第三方共享分组，并非 Claude 独享额度。",
       accountSampled: "采样于 {time}", accountError: "暂时读不到账号信息", accountLoading: "正在读取账号信息…",
       // 联网自检浮窗
       netTitle: "联网自检", netSubFail: "代理链路异常，Agent 可能无法联网", netSubOk: "代理链路正常", netSubFixing: "正在修复…", netSubDone: "修复完成，重启后生效", netSubNoFix: "没有可自动执行的修复方案", netSubRestarting: "正在重启…", netSubChecking: "正在检测…",
@@ -131,6 +132,8 @@
       statistics: "统计", mcpToolCalls: "MCP 工具调用", skillInvocations: "技能调用", subagentInvocations: "子智能体调用", sessionCompression: "会话压缩",
       viewMcpDetails: "查看 MCP 工具详情", viewToolCall: "查看工具调用详情", parameters: "参数", returnValue: "返回值", copyAll: "全部复制", copyParameters: "复制参数", copyReturnValue: "复制返回值",
       subagentConfig: "子智能体配置", globalSettings: "全局设置", model: "模型", thinkingLevel: "思考等级", timeout: "超时时间", maxRetries: "最大重试次数", agentOverrides: "单个代理覆盖",
+      speedAllModels: "全部模型", speedCount: "{n} 轮", speedMetric: "图表指标", speedMetricTps: "tok/s", speedMetricTtft: "首字 (s)",
+      speedNoMetric: "该指标暂无实测值", speedNoModel: "当前可见轮次中没有此模型的记录", speedPlotHint: "最近 {n} 轮 · {unit}",
       railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", placeOverviewOpt: "会话概览：显示位置", placeUsageOpt: "额度与用量：显示位置", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错", tokenStats: "Token 统计", tkTotal: "总用量", tkSystem: "系统提示词", tkUser: "用户消息", tkSkills: "技能注入", tkThinking: "模型思考", tkToolDefs: "工具定义", tkInjected: "注入内容", tkToolCalls: "工具调用", tkReply: "模型回复", tkOther: "其他（含已压缩的早期消息）", stepTypes: "步骤类型（全会话）", stTypeUser: "用户输入", stTypeModel: "模型响应", stTypeSystem: "系统消息", stTypeGeneric: "通用步骤", stTypeN: "类型 {n}",tkHint: "各项均为估算（≈）：按每次请求的上下文构成累计，一条助手消息里的正文、工具调用与思考按字节占比拆分。",
     },
     en: {
@@ -142,6 +145,7 @@
       accountFree: "Free", accountSubscribed: "Subscribed", accountUpgrade: "Upgrade",
       accountOpenPage: "Open account page", accountSettings: "Settings", accountSwitch: "Switch account", accountSwitchHint: "Signing in to multiple accounts will come in a later version",
       accountPromptCredits: "Prompt credits", accountFlowCredits: "Flow credits", accountLeft: "{p}% left", accountFull: "{a} / {m} left",
+      accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Gemini weekly quota", accountClaudeWeek: "Claude weekly quota", accountReset: "Resets: {time}", accountQuotaDisabled: "Disabled", accountSharedQuota: "From the host's shared third-party group, not a Claude-exclusive quota.",
       accountSampled: "Sampled at {time}", accountError: "Account details are unavailable right now", accountLoading: "Loading account details…",
       // Network self-check float
       netTitle: "Network self-check", netSubFail: "Proxy chain is broken; the Agent may be offline", netSubOk: "Proxy chain is healthy", netSubFixing: "Repairing…", netSubDone: "Repaired; takes effect after a restart", netSubNoFix: "No automatic fix available", netSubRestarting: "Restarting…", netSubChecking: "Checking…",
@@ -191,6 +195,8 @@
       statistics: "Statistics", mcpToolCalls: "MCP tool calls", skillInvocations: "Skill invocations", subagentInvocations: "Subagent invocations", sessionCompression: "Session compression",
       viewMcpDetails: "View MCP tool details", viewToolCall: "View tool call details", parameters: "Parameters", returnValue: "Return value", copyAll: "Copy all", copyParameters: "Copy parameters", copyReturnValue: "Copy return value",
       subagentConfig: "Subagent configuration", globalSettings: "Global settings", model: "Model", thinkingLevel: "Thinking level", timeout: "Timeout", maxRetries: "Max retries", agentOverrides: "Agent overrides",
+      speedAllModels: "All models", speedCount: "{n} turns", speedMetric: "Chart metric", speedMetricTps: "tok/s", speedMetricTtft: "First token (s)",
+      speedNoMetric: "No measurements for this metric", speedNoModel: "No visible turns match this model", speedPlotHint: "Last {n} turns · {unit}",
       railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", placeOverviewOpt: "Session overview: position", placeUsageOpt: "Quota & usage: position", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error", tokenStats: "Token breakdown", tkTotal: "Total", tkSystem: "System prompt", tkUser: "User messages", tkSkills: "Skills", tkThinking: "Thinking", tkToolDefs: "Tool definitions", tkInjected: "Injected", tkToolCalls: "Tool calls", tkReply: "Replies", tkOther: "Other (incl. compacted history)", stepTypes: "Step types (whole session)", stTypeUser: "User input", stTypeModel: "Model response", stTypeSystem: "System message", stTypeGeneric: "Generic step", stTypeN: "Type {n}",tkHint: "All values are estimates (≈): accumulated from each request's context; text, tool calls and thinking inside one assistant message are split by byte share.",
     },
     ru: {
@@ -202,6 +208,7 @@
       accountFree: "Free", accountSubscribed: "Подписка активна", accountUpgrade: "Обновить",
       accountOpenPage: "Открыть страницу аккаунта", accountSettings: "Настройки", accountSwitch: "Сменить аккаунт", accountSwitchHint: "Вход в несколько аккаунтов появится в следующих версиях",
       accountPromptCredits: "Кредиты промптов", accountFlowCredits: "Кредиты Flow", accountLeft: "Осталось {p}%", accountFull: "Осталось {a} / {m}",
+      accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Недельная квота Gemini", accountClaudeWeek: "Недельная квота Claude", accountReset: "Сброс: {time}", accountQuotaDisabled: "Не включено", accountSharedQuota: "Квота общей группы сторонних моделей хоста, а не отдельная квота Claude.",
       accountSampled: "Замер: {time}", accountError: "Сведения об аккаунте сейчас недоступны", accountLoading: "Загрузка сведений об аккаунте…",
       // Плавающее окно самопроверки сети
       netTitle: "Самопроверка сети", netSubFail: "Цепочка прокси не работает; Agent может быть без сети", netSubOk: "Цепочка прокси работает", netSubFixing: "Исправление…", netSubDone: "Исправлено; вступит в силу после перезапуска", netSubNoFix: "Автоматическое исправление недоступно", netSubRestarting: "Перезапуск…", netSubChecking: "Проверка…",
@@ -251,6 +258,8 @@
       statistics: "Статистика", mcpToolCalls: "Вызовы инструментов MCP", skillInvocations: "Вызовы навыков", subagentInvocations: "Вызовы подагентов", sessionCompression: "Сжатие сессии",
       viewMcpDetails: "Просмотреть детали инструмента MCP", viewToolCall: "Просмотреть детали вызова", parameters: "Параметры", returnValue: "Возвращаемое значение", copyAll: "Копировать всё", copyParameters: "Копировать параметры", copyReturnValue: "Копировать возвращаемое значение",
       subagentConfig: "Конфигурация субагента", globalSettings: "Глобальные параметры", model: "Модель", thinkingLevel: "Уровень обдумывания", timeout: "Истечение времени", maxRetries: "Максимум попыток", agentOverrides: "Переопределение агентов",
+      speedAllModels: "Все модели", speedCount: "{n} ход.", speedMetric: "Метрика графика", speedMetricTps: "tok/s", speedMetricTtft: "Первый токен (s)",
+      speedNoMetric: "Нет измерений для этой метрики", speedNoModel: "Нет видимых ходов с этой моделью", speedPlotHint: "Последние {n} ход. · {unit}",
       railPlacement: "Позиция правой боковой панели", floatingRail: "Плавающая", dockedRight: "Закреплённая справа", autoShowProgress: "Автоматически показывать прогресс при вызовах ИИ", pinProgress: "Закрепить прогресс", placeOverviewOpt: "Обзор сессии: расположение", placeUsageOpt: "Квоты и использование: расположение", priceSyncOpt: "Раз в сутки синхронизировать цены моделей с models.dev (ваши цены приоритетнее)", mcpDetailOpt: "Показывать параметры и результаты вызовов MCP в шагах (читает содержимое сеанса)", mcpDetailTitle: "Сведения о вызовах MCP", mcpDetailOff: "Выключено: включите «Показывать параметры и результаты вызовов MCP в шагах» в настройках", mcpDetailNone: "В последних шагах нет вызовов MCP", mcpNoResult: "Результат не получен", mcpTruncated: "Слишком длинно, обрезано", mcpErrored: "Ошибка", tokenStats: "Статистика токенов", tkTotal: "Всего", tkSystem: "Системный промпт", tkUser: "Сообщения пользователя", tkSkills: "Навыки", tkThinking: "Размышления", tkToolDefs: "Определения инструментов", tkInjected: "Внедрённое", tkToolCalls: "Вызовы инструментов", tkReply: "Ответы модели", tkOther: "Прочее (в т.ч. сжатая история)", stepTypes: "Типы шагов (вся сессия)", stTypeUser: "Ввод пользователя", stTypeModel: "Ответ модели", stTypeSystem: "Системное сообщение", stTypeGeneric: "Общий шаг", stTypeN: "Тип {n}",tkHint: "Все значения — оценки (≈): суммируются по контексту каждого запроса; текст, вызовы инструментов и размышления внутри одного сообщения делятся по доле байтов.",
     },
   };
@@ -560,6 +569,35 @@
     return isNum(v) ? v.toFixed(1) : "—";
   }
 
+  /** 与监控概览保持相同型号分族；只把明确的思考档位拆成徽标，不用思考 Token 数猜档位。 */
+  function modelStyle(name) {
+    const raw = String(name || "").trim();
+    const match = raw.match(/^(.*?)\s*\((xhigh|high|medium|low|minimal|none|auto|thinking)\)\s*$/i);
+    const base = match ? match[1].trim() : raw;
+    /** @type {Array<[RegExp, string]>} */
+    const rules = [[/carbon/i, "carbon"], [/argon/i, "argon"], [/neon/i, "neon"], [/hydrogen/i, "hydrogen"],
+      [/claude/i, "claude"], [/flash[\s-]*lite/i, "flashlite"], [/flash/i, "flash"], [/\bpro\b/i, "pro"]];
+    const family = rules.find(([re]) => re.test(base));
+    return { base: base || "—", level: match ? match[2] : "", cls: "g-mc-" + (family ? family[1] : "def") };
+  }
+
+  /** 速度摘要复用 output / decodeMs 加权口径；真实 0 保留，缺测不补 0。 */
+  function speedStats(rows) {
+    const valid = (n) => isNum(n) && n >= 0;
+    const values = rows.map((r) => r.tps).filter(valid).sort((a, b) => a - b);
+    let output = 0, decode = 0, ttft = 0, ttftN = 0, duration = 0, timeParts = 0;
+    for (const row of rows) {
+      if (valid(row.output) && valid(row.decodeMs) && row.decodeMs > 0) { output += row.output; decode += row.decodeMs; }
+      if (valid(row.ttftMs)) { ttft += row.ttftMs; ttftN += 1; duration += row.ttftMs; timeParts += 1; }
+      if (valid(row.decodeMs)) { duration += row.decodeMs; timeParts += 1; }
+    }
+    const middle = Math.floor(values.length / 2);
+    return { mean: decode > 0 ? Math.round((output / decode) * 10000) / 10 : null,
+      median: !values.length ? null : values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2,
+      max: values.length ? values.at(-1) : null, min: values.length ? values[0] : null,
+      ttftMs: ttftN ? ttft / ttftN : null, durationMs: timeParts ? duration : null, partialTime: timeParts < rows.length * 2 };
+  }
+
   /** 毫秒 → 秒（一位小数） */
   function formatSeconds(ms) {
     return isNum(ms) ? (ms / 1000).toFixed(1) : "—";
@@ -860,6 +898,8 @@
     formatTokens,
     formatCount,
     formatSpeed,
+    modelStyle,
+    speedStats,
     formatSeconds,
     formatPct,
     formatUsd,

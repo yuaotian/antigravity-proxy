@@ -946,18 +946,20 @@ function createDesktopMcpServer(opts = {}) {
       }
 
       if (name === "monitor_get_requests_day") {
-        // 「请求事件」按天取数：聊天请求只给元数据（不读正文列），语义优化请求来自本机 7 天请求日志（已脱敏、限长）。
+        // 「请求事件」：30 天元数据索引与精确标题读取；正文仍经单条接口按 7 天边界获取。
         const date = String(args.date || "").replace(/-/g, "").slice(0, 8);
         const q = String(args.q || "").slice(0, 200);
         const kind = args.kind === "chat" || args.kind === "optimizer" ? args.kind : "";
         const ok = args.ok === "ok" ? true : args.ok === "err" ? false : undefined;
         const chat = kind === "optimizer" ? null : usageClient.requestsForDay ? usageClient.requestsForDay(date) : null;
-        const opt = kind === "chat" ? null : usageClient.requestLogList ? usageClient.requestLogList(date, { q, ok, limit: 200 }) : null;
-        const days = usageClient.requestLogDays ? usageClient.requestLogDays() : null;
+        const opt = kind === "chat" ? null : usageClient.requestLogList ? usageClient.requestLogList(date, { q, ok, limit: 500 }) : null;
+        const index = usageClient.getRequestsIndex ? usageClient.getRequestsIndex() : null;
+        const days = index?.days || (usageClient.requestLogDays ? usageClient.requestLogDays() : null);
         return {
           jsonrpc: "2.0",
           id,
-          result: { content: [], structuredContent: { requestsDay: { date, q, kind, ok: args.ok || "", chat, opt, days } } },
+          result: { content: [], structuredContent: { requestsDay: { date, q, kind, ok: args.ok || "", chat, opt, days,
+            daysPartial: !index || index.truncated === true, optTruncated: opt?.length >= 500 } } },
         };
       }
 

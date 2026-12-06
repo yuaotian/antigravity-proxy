@@ -1266,6 +1266,7 @@ function createOptimizerService(deps = {}) {
     },
     /** 请求事件：有记录的日期（新到旧，带条数与字节，最多 7 天） */
     requestLogDays: () => requestLog.days(),
+    requestLogCoverage: () => requestLog.coverage(),
     /** 请求事件：某天的摘要列表（关键字在 model / host / sid / err / 响应正文 / 系统提示词里匹配，不返回正文） @param {string} date @param {any} [q] */
     requestLogList: (date, q) => requestLog.list(date, q),
     /** 请求事件：一条完整记录（含请求与响应正文）；日期或 id 非法、找不到时返回 null @param {string} date @param {string} id */

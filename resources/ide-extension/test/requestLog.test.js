@@ -121,7 +121,7 @@ test("脱敏：Bearer / sk- / apiKey / api-key 头整条替换，记录里不残
   assert.ok(item.res.text.includes("结果"));
 });
 
-test("保留 7 天：写时丢弃超期记录、append 后清理超期整天文件，days 只列窗口内的日期", () => {
+test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版元数据", () => {
   const home = tmpDir("agp-reqlog-keep-");
   let t = T0;
   const book = Log.createRequestLog({ home, now: () => t });
@@ -133,16 +133,66 @@ test("保留 7 天：写时丢弃超期记录、append 后清理超期整天文�
   fs.writeFileSync(staleFile, `${JSON.stringify({ v: 1, t: "req", id: ID2, at: T0 - 7 * 86400000 })}\n`);
   assert.equal(book.days().length, 1, "days 只列保留窗口内的日期");
 
-  // 写入一条 8 天前的记录：直接丢弃，不新建文件
+  // 8 天前的记录只保留元数据，不新建正文文件。
   const oldKey = Log.dateKey(T0 - 8 * 86400000);
   book.append(rec({ id: ID2, at: T0 - 8 * 86400000 }));
   assert.equal(fs.existsSync(path.join(book.dir, `${oldKey}.jsonl`)), false);
+  assert.equal(book.list(oldKey).length, 1);
+  assert.equal(book.list(oldKey)[0].bodyAvailable, false);
+  assert.equal(book.item(oldKey, ID2), null);
 
   // 清理每 10 分钟一次：推进时间后再写一条，7 天前的文件被删除
   t += 11 * 60000;
   book.append(rec({ id: ID2, at: t }));
   assert.equal(fs.existsSync(staleFile), false);
-  assert.deepEqual(book.days().map((d) => d.date), [TODAY]);
+  assert.deepEqual(book.days().map((d) => d.date), [TODAY, staleKey, oldKey]);
+  assert.equal(book.list(staleKey)[0].bodyAvailable, false, "删除旧版正文前应先保存其元数据");
+});
+
+test("滚动 30 个自然日：正文到期后数值、计数与长度仍可读，摘要中没有正文", () => {
+  const home = tmpDir("agp-reqlog-meta-");
+  let t = T0;
+  const book = Log.createRequestLog({ home, now: () => t });
+  book.append(rec({ at: t, req: { system: "PRIVATE-SYSTEM", messages: [{ role: "user", content: "PRIVATE-INPUT" }], body: "PRIVATE-BODY" },
+    res: { text: "PRIVATE-REPLY", truncated: true, sse: null } }));
+  const file = path.join(book.metadataDir, TODAY + ".jsonl");
+  const metadata = fs.readFileSync(file, "utf8");
+  assert.deepEqual(book.coverage(), { since: TODAY });
+  assert.doesNotMatch(metadata, /PRIVATE-|\"system\"|\"content\"|\"text\"/);
+  t += 8 * 86400000;
+  assert.deepEqual(book.coverage(), { since: TODAY }, "重载和时间推进不重置采集起点");
+  assert.equal(book.item(TODAY, ID1), null, "正文即使尚未物理清理也不返回");
+  const row = book.list(TODAY)[0];
+  assert.equal(row.bodyAvailable, false);
+  assert.deepEqual(row.usage, { input: 1, output: 2, cache: 3, thinking: 4 });
+  assert.deepEqual(row.req, { systemChars: 14, messages: 1, bodyChars: 12 });
+  assert.equal(row.res.chars, 13);
+  assert.equal(row.res.truncated, true);
+  book.append(rec({ id: ID2, at: t }));
+  assert.equal(fs.existsSync(path.join(book.dir, TODAY + ".jsonl")), false);
+  assert.equal(book.days().find((d) => d.date === TODAY).count, 1);
+  t = T0 + 29 * 86400000;
+  assert.equal(book.list(TODAY).length, 1, "第 30 个自然日仍在窗口内");
+  t = T0 + 30 * 86400000;
+  assert.deepEqual(book.list(TODAY), []);
+  book.append(rec({ id: ID2, at: t }));
+  assert.equal(fs.existsSync(file), false, "第 31 个自然日清理元数据");
+});
+
+test("升级与并存写入：旧正文、新索引去重计数，损坏行跳过，标题只批量查询返回的行", () => {
+  const home = tmpDir("agp-reqlog-legacy-");
+  const book = Log.createRequestLog({ home, now: () => T0 });
+  fs.mkdirSync(book.dir, { recursive: true });
+  fs.writeFileSync(path.join(book.dir, TODAY + ".jsonl"), JSON.stringify(Log.normalizeEntry(rec({ sid: "session-1" }), ID1, T0)) + "\n");
+  book.append(rec({ id: ID2, sid: "session-2", at: T0 }));
+  fs.appendFileSync(path.join(book.metadataDir, TODAY + ".jsonl"), "{broken\n");
+  assert.equal(book.days()[0].count, 2);
+  let queried = null;
+  const rows = book.list(TODAY, { limit: 1, titles: (ids) => { queried = ids; return { "session-2": "Title only" }; } });
+  assert.deepEqual(queried, ["session-2"]);
+  assert.equal(rows[0].title, "Title only");
+  assert.equal(rows[0].bodyAvailable, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(book.metadataDir, TODAY + ".jsonl"), "utf8"), /SYSTEM|hello|\"content\"/);
 });
 
 test("单日上限：超出时只保留最新的部分（临时文件 + rename），没有残留", () => {

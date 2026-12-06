@@ -231,6 +231,7 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     requestsForDay: (date) => { calls.push(["day", date]); return { truncated: false, unknownTs: 0, rows: [{ sid: "s1", gen: 1, model: "M", startMs: 1, endMs: 2, ttftMs: 1, decodeMs: 1, input: 1, cache: 0, output: 1, error: false }] }; },
     requestLogList: (date, opts) => { calls.push(["list", date, opts]); return [{ id: "o1", ok: true }]; },
     requestLogDays: () => [{ date: "20261205", count: 1 }],
+    getRequestsIndex: () => ({ days: [{ date: "20261205", count: 2, chat: 1, optimizer: 1 }], truncated: false }),
     requestLogItem: (date, id) => { calls.push(["item", date, id]); return { id, model: "M" }; },
     getChatTurn: (sessionId, gen) => { calls.push(["turn", sessionId, gen]); return { gen, user: { text: "hi", truncated: false }, steps: [], count: 0 }; },
     getAgentState: async (sessionId, startMs, endMs) => { calls.push(["agent", sessionId, startMs, endMs]); return { ok: true, user: { text: "u", truncated: false }, reply: { text: "reply", thinking: "t", truncated: false }, sampledAt: 1 }; },
@@ -245,7 +246,9 @@ test("桌面请求事件工具：按天合并聊天元数据与语义优化摘�
     assert.equal(day.requestsDay.chat.rows.length, 1);
     assert.equal(day.requestsDay.opt.length, 1);
     assert.deepEqual(calls[0], ["day", "20261205"]);
-    assert.deepEqual(calls[1][2], { q: "xx", ok: false, limit: 200 });
+    assert.deepEqual(calls[1][2], { q: "xx", ok: false, limit: 500 });
+    assert.equal(day.requestsDay.days[0].count, 2, "日期计数合并聊天与优化，不再只算优化");
+    assert.equal(day.requestsDay.daysPartial, false);
     // 只取语义优化时不再读聊天元数据
     calls.length = 0;
     const onlyOpt = await call("monitor_get_requests_day", { date: "20261205", kind: "optimizer" });

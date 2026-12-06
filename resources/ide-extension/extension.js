@@ -402,8 +402,9 @@ function activate(context) {
     getUserPrices: summaryUserPrices,
     // 语义优化用量（本机账本，IDE 与客户端共用）：概览的「语义优化」卡与热力图日详情；optimizer 在下方创建，调用时才取值
     getOptimizerUsage: (/** @type {any} */ prices) => optimizer.usageSummary({ prices, days: 140 }),
-    // 「请求事件」全部会话模式：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天）
+    // 「请求事件」按天索引：30 天元数据；语义优化正文仍只保留 7 天。
     getRequestsDay: (/** @type {string} */ date) => summaryData.requestsForDay(date),
+    getRequestsIndex: () => summaryData.requestIndex(optimizer.requestLogDays(), optimizer.requestLogCoverage()),
     // 单轮聊天轨迹（用户输入、思考摘要、工具调用与错误）：只读本地库，助手最终回复不在库中
     getChatTurn: (/** @type {string} */ sessionId, /** @type {number} */ gen) => summaryData.turnTrace(sessionId, gen),
     // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文），只读回环接口并按时间匹配本轮
@@ -414,13 +415,13 @@ function activate(context) {
       return { ok: true, user: matched.user, reply: matched.reply, sampledAt: state.sampledAt };
     },
     requestLogDays: () => optimizer.requestLogDays(),
-    requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, opts),
+    requestLogList: (/** @type {string} */ date, /** @type {any} */ opts) => optimizer.requestLogList(date, { ...opts, titles: (ids) => summaryData.sessionTitles(ids) }),
     requestLogItem: (/** @type {string} */ date, /** @type {string} */ id) => optimizer.requestLogItem(date, id),
     // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
     getHostMeta: () => {
       const meta = summaryBridge.readHostMeta("ide");
       // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
-      try { const accs = meta?.account ? [meta.account] : meta?.accounts || []; if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+      try { const accs = AccountArchive.accountsFromMeta(meta); if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
       return meta;
     },
     // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录

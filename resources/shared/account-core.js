@@ -128,6 +128,38 @@
     return account && typeof account.email === "string" ? account.email.trim().toLowerCase() : "";
   }
 
+  /** 套餐只看身份字段，升级到 Ultra 的营销文案不参与当前档位判断。 */
+  function planTier(plan) {
+    const value = [plan && plan.id, plan && plan.tier, plan && plan.name].filter((s) => typeof s === "string").join(" ").replace(/[_-]/g, " ");
+    if (/\bultra\b/i.test(value)) return "ultra";
+    if (/\bpro\b/i.test(value)) return "pro";
+    if (/\bfree\b|\bunpaid\b/i.test(value)) return "free";
+    return "unknown";
+  }
+
+  /** 展示投影合并实时与历史，同 ID 只留一张卡；旧额度明确为快照，不冒充本次采样。 */
+  function accountViews(meta, archive) {
+    const rows = new Map();
+    for (const a of Array.isArray(archive) ? archive : []) {
+      if (a && a.id) rows.set(a.id, { ...a, status: "stale", sampledAt: a.lastSeenAt || null, current: false });
+    }
+    const live = Array.isArray(meta && meta.accounts) && meta.accounts.length ? meta.accounts
+      : meta && meta.account ? [{ ...meta.account, groups: meta.quota && meta.quota.groups, sampledAt: meta.quota && meta.quota.sampledAt, status: meta.quota && meta.quota.status }] : [];
+    const currentKey = accountKey(meta && meta.account);
+    for (const a of live) {
+      if (!a) continue;
+      const id = a.id || accountKey(a);
+      if (!id) continue;
+      const old = rows.get(id);
+      const hasQuota = Array.isArray(a.groups) && a.groups.length > 0;
+      rows.set(id, { ...old, ...a, id, current: Boolean(currentKey && currentKey === accountKey(a)),
+        groups: hasQuota ? a.groups : old && old.groups || [],
+        sampledAt: hasQuota ? a.sampledAt : old && old.sampledAt || a.sampledAt || null,
+        status: hasQuota ? a.status || "live" : old && old.groups && old.groups.length ? "stale" : "unavailable" });
+    }
+    return Array.from(rows.values()).sort((a, b) => Number(b.current) - Number(a.current) || (b.sampledAt || 0) - (a.sampledAt || 0));
+  }
+
   /**
    * 提示词额度档位：剩余 < 20% 告急、< 50% 偏低、其余正常。
    * 月度总额缺失或为 0（无从算比例）时返回 null，界面不显示档位。
@@ -149,5 +181,5 @@
     return s.slice(0, at).slice(0, 2) + "***" + s.slice(at);
   }
 
-  return Object.freeze({ LIMITS, normalizeUserStatus, accountKey, accountTone, maskEmail });
+  return Object.freeze({ LIMITS, normalizeUserStatus, accountKey, planTier, accountViews, accountTone, maskEmail });
 });

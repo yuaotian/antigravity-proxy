@@ -20,6 +20,7 @@
   function create(ctx) {
     const { h, svgEl, state, post, Core, rerender } = ctx;
     const t = ctx.t;
+    const AccountCore = win.AGPAccountCore;
 
     // 模型配色：颜色只写在 monitor.css 的 .g-mc-* 类里（不用内联 style），这里只把模型名归到类名。
     // 规则按顺序命中：Gemini 4 系按元素语义配色（氢=天蓝、氖=霓虹红、氩=辉光紫、碳=石墨灰），其余按型号族；
@@ -568,10 +569,12 @@
     // ---- 页面 02 请求事件 ----
     const uiRq = { q: "", mm: "", rs: "", lim: 8, why: null, copied: "", key: "", expanded: new Set() };
     /**
-     * 全部请求（按天）模式：默认今天，范围 7 天（与请求日志保留期一致）。
+     * 全部请求默认展示滚动 30 天元数据；只有首次自动选日允许回退，手选日期保持不变。
      * chat 为聊天请求元数据，opt 为语义优化请求摘要（均来自宿主，页面不直接读库）。
      */
-    const uiRqAll = { on: false, date: "", q: "", kind: "", ok: "", days: null, chat: null, opt: null, loading: false, item: null, itemId: "", itemKey: "", tab: "sum", copied: "" };
+    const uiRqAll = { on: true, date: "", q: "", kind: "", ok: "", days: null, chat: null, opt: null, loading: false,
+      initialDate: true, fellBack: false, calendar: false, requestId: 0, daysPartial: false, optTruncated: false,
+      item: null, itemMeta: null, itemId: "", itemKey: "", returnFocus: "", tab: "sum", copied: "" };
     // 单轮聊天轨迹：默认开启，打开聊天行即向宿主取数（本地库只读）
     const uiTr = { on: false, key: "", loading: false, item: null };
     // 语言服务器会话内容（用户输入与助手最终回复）：与轨迹同开同关；只读回环接口
@@ -583,6 +586,12 @@
     const clock = (ms) => { if (!Number.isFinite(ms)) return "—"; const d = new Date(ms); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
     /** 日期键显示成 MM-DD @param {string} k */
     const dayLabel = (k) => (/^\d{8}$/.test(k) ? `${k.slice(4, 6)}-${k.slice(6, 8)}` : k);
+
+    const rqFullDate = (date) => {
+      if (!/^\d{8}$/.test(date)) return date;
+      return new Date(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6)))
+        .toLocaleDateString(document.documentElement.lang, { year: "numeric", month: "2-digit", day: "2-digit" });
+    };
 
     // 合并错误页时保留单条失败请求的数值与复制操作；不要读取错误正文。
     function errorResult(r, badge) {
@@ -603,56 +612,141 @@
         ic("copy"), uiRq.copied === r.id ? t("mon.g.erCopied") : uiRq.copied === "!" + r.id ? t("mon.g.erCopyFail") : t("mon.g.erCopy")));
     }
 
-    /** 请求页顶部的模式切换（当前会话 / 全部请求·按天）；切换时立即向宿主取数 */
-    function rqModeBar() {
-      return h("div", { class: "g-bar" },
-        seg(t("mon.g.rqMode"), [["session", t("mon.g.rqModeSession")], ["all", t("mon.g.rqModeAll")]], uiRqAll.on ? "all" : "session", (id) => openRqMode(id === "all"), "rq:mode"));
+    /** 按自然日回溯，避免夏令时使日期重复或缺失。 */
+    function requestDates() {
+      const now = new Date();
+      now.setHours(0, 0, 0, 0);
+      return Array.from({ length: 30 }, (_, n) => {
+        const d = new Date(now); d.setDate(d.getDate() - 29 + n);
+        return "" + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate());
+      });
     }
 
-    /** 切到「全部请求」时立即取当天数据；切回会话模式不额外请求 */
-    function openRqMode(all) {
+    function recentRqDay() {
+      const dates = new Set(requestDates());
+      return (uiRqAll.days || []).filter((d) => dates.has(d.date) && d.count > 0).map((d) => d.date).sort().at(-1) || "";
+    }
+
+    function rqModeBar() {
+      return h("div", { class: "g-bar g-rq-modes" },
+        seg(t("mon.g.rqMode"), [["all", t("mon.g.rqModeAll")], ["session", t("mon.g.rqModeSession")]], uiRqAll.on ? "all" : "session", (id) => openRqMode(id === "all"), "rq:mode"));
+    }
+
+    function openRqMode(all, paint = true) {
       uiRqAll.on = all;
       if (all) {
         if (!uiRqAll.date) uiRqAll.date = todayKey();
-        uiRqAll.loading = true;
-        post({ type: "getRequestsDay", date: uiRqAll.date, q: uiRqAll.q, kind: uiRqAll.kind, ok: uiRqAll.ok });
+        reloadRqAll(paint);
+      } else {
+        uiRqAll.requestId += 1;
+        if (paint) rerender();
+      }
+    }
+
+    /** 一次取完整的限量元数据，搜索/类型/状态只筛本地快照，不留下服务端旧筛选子集。 */
+    function reloadRqAll(paint = true) {
+      const s = uiRqAll;
+      if (!s.on) return;
+      if (!s.date) s.date = todayKey();
+      s.loading = true;
+      s.item = null; s.itemMeta = null; s.itemId = ""; s.itemKey = "";
+      uiTr.on = false; uiTr.key = ""; uiTr.item = null;
+      uiAg.on = false; uiAg.key = ""; uiAg.state = null;
+      post({ type: "getRequestsDay", date: s.date, q: "", kind: "", ok: "", requestId: ++s.requestId });
+      if (paint) rerender();
+    }
+
+    function pickRqDay(date) {
+      const s = uiRqAll;
+      s.initialDate = false; s.fellBack = false; s.calendar = false;
+      if (s.date !== date) { s.chat = null; s.opt = null; }
+      s.date = date;
+      reloadRqAll();
+    }
+
+    /** 只处理当前请求；首次自动选择的今天确实为空才退到最近有记录日。 */
+    function applyRequestsDay(msg) {
+      const s = uiRqAll;
+      const date = String(msg.date || s.date || "");
+      if (!s.on || (s.date && date !== s.date) || (Number.isSafeInteger(msg.requestId) && msg.requestId !== s.requestId)) return;
+      const initial = s.initialDate;
+      s.initialDate = false;
+      s.date = date;
+      s.chat = msg.chat || null;
+      s.opt = Array.isArray(msg.opt) ? msg.opt : null;
+      if (Array.isArray(msg.days)) s.days = msg.days;
+      s.daysPartial = msg.daysPartial === true || !Array.isArray(msg.days);
+      s.optTruncated = msg.optTruncated === true;
+      s.loading = false;
+      const knownEmpty = Array.isArray(s.chat?.rows) && s.chat.rows.length === 0 && s.opt?.length === 0;
+      if (initial && date === todayKey() && knownEmpty && !s.daysPartial && !s.chat.truncated && !s.optTruncated && !s.q && !s.kind && !s.ok) {
+        const latest = recentRqDay();
+        if (latest && latest !== date) {
+          s.date = latest; s.fellBack = true; s.chat = null; s.opt = null;
+          reloadRqAll();
+          return;
+        }
       }
       rerender();
     }
 
-    /** 按当前日期、关键字与筛选重新取数（宿主统一做聊天检索与日志检索） */
-    function reloadRqAll() {
-      uiRqAll.loading = true;
-      // 换日期或筛选后，原详情可能已不在列表里，直接收起抽屉避免展示过期数据
-      uiRqAll.item = null;
-      uiRqAll.itemId = "";
-      post({ type: "getRequestsDay", date: uiRqAll.date, q: uiRqAll.q, kind: uiRqAll.kind, ok: uiRqAll.ok });
-      rerender();
+    function rqDialogProps(name, close) {
+      return { role: "dialog", "aria-modal": "true", "data-modal": name,
+        "aria-label": t(name === "calendar" ? "mon.g.rqCalendar" : "mon.g.rqDetail"),
+        on: { cancel: (e) => { e.preventDefault(); close(); }, click: (e) => {
+          if (e.target !== e.currentTarget) return;
+          const r = e.currentTarget.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+        } } };
     }
 
-    /** 宿主回包：某天的请求（聊天元数据 + 语义优化摘要）；迟到或已切走的日期直接丢弃 */
-    function applyRequestsDay(msg) {
-      const date = String(msg.date || uiRqAll.date || "");
-      if (!uiRqAll.on || (uiRqAll.date && date !== uiRqAll.date)) return;
-      uiRqAll.date = date;
-      uiRqAll.chat = msg.chat || null;
-      uiRqAll.opt = Array.isArray(msg.opt) ? msg.opt : null;
-      uiRqAll.days = Array.isArray(msg.days) ? msg.days : null;
-      uiRqAll.loading = false;
-      rerender();
+    function rqCalendar() {
+      const s = uiRqAll;
+      if (!s.calendar) return null;
+      const dates = requestDates();
+      const days = new Map((s.days || []).map((d) => [d.date, d]));
+      const max = Math.max(0, ...(s.days || []).map((d) => Number(d.count) || 0));
+      const close = () => { s.calendar = false; rerender(); document.querySelector('[data-f="rq:calendar"]')?.focus({ preventScroll: true }); };
+      const cells = dates.map((date) => {
+        const day = days.get(date);
+        const complete = day?.complete === true && !s.daysPartial;
+        const count = day && Number.isFinite(day.count) ? day.count : 0;
+        const display = complete ? String(count) : count > 0 ? "≥" + count : "—";
+        const label = t("mon.g.rqDayTip", { date: rqFullDate(date), requests: display, sessions: day?.conversations ?? "—" }) + (complete ? "" : " · " + t("mon.g.rqHistoryGap"));
+        return h("button", { type: "button", class: "g-heat-cell g-rq-day l" + heatLevel(count, max) + (!complete && !count ? " g-no-value" : ""),
+          "aria-pressed": String(date === s.date), "aria-label": label, title: label, "data-f": "rq:day:" + date,
+          on: { click: () => pickRqDay(date) } }, h("b", { text: dayLabel(date) }), h("span", { text: display }));
+      });
+      const first = dates[0];
+      const pad = (new Date(Number(first.slice(0, 4)), Number(first.slice(4, 6)) - 1, Number(first.slice(6))).getDay() + 6) % 7;
+      const weekday = new Intl.DateTimeFormat(document.documentElement.lang, { weekday: "short" });
+      const latest = recentRqDay();
+      return h("dialog", { ...rqDialogProps("calendar", close), class: "g-rq-calendar" },
+        h("div", { class: "g-rq-dh" }, h("b", { text: t("mon.g.rqCalendar") }), h("span", { class: "g-sp" }),
+          h("button", { type: "button", class: "g-btn", "aria-label": t("common.close"), "data-f": "rq:cal-close", on: { click: close } }, ic("x"))),
+        h("div", { class: "g-rq-cal-body" },
+          h("div", { class: "g-s", text: rqFullDate(first) + " — " + rqFullDate(dates.at(-1)) }),
+          h("div", { class: "g-rq-calendar-grid", role: "group", "aria-label": t("mon.g.rqCalendar") },
+            Array.from({ length: 7 }, (_, i) => h("span", { class: "g-rq-weekday", text: weekday.format(new Date(2024, 0, 1 + i)) })),
+            Array.from({ length: pad }, () => h("span", { "aria-hidden": "true" })), cells),
+          h("p", { class: "g-s", text: t("mon.g.rqHistoryGap") }),
+          h("div", { class: "g-bar" },
+            h("button", { type: "button", class: "g-btn", "data-f": "rq:today", on: { click: () => pickRqDay(todayKey()) } }, t("mon.g.rqToday")),
+            h("button", { type: "button", class: "g-btn", disabled: !latest, "data-f": "rq:latest", on: { click: () => { if (latest) pickRqDay(latest); } } }, t("mon.g.rqLatest")))));
     }
 
     /** 宿主回包：单条语义优化请求的完整请求与响应（已脱敏、限长） */
     function applyRequestItem(msg) {
       const id = String(msg.id || "");
-      if (!id || id !== uiRqAll.itemId) return;
-      uiRqAll.item = msg.item || null;
+      if (!id || id !== uiRqAll.itemId || (msg.date && msg.date !== uiRqAll.date)) return;
+      uiRqAll.item = msg.item ? { ...msg.item, title: uiRqAll.itemMeta?.title || "" }
+        : uiRqAll.itemMeta ? { ...uiRqAll.itemMeta, metadataOnly: true } : null;
       uiRqAll.itemKey = id;
       rerender();
     }
 
     function buildRequests() {
-      // 「全部请求」不依赖会话绑定：默认当天，可回看 7 天；聊天请求只有元数据（正文在 TLS 隧道内，取不到）
+      // 「全部请求」独立于会话绑定；显式从会话入口跳来时仍使用当前会话模式。
       if (uiRqAll.on) return buildRequestsAll();
       const gate = sessionGate();
       if (gate) return h("div", { class: "g-view" }, rqModeBar(), gate);
@@ -727,10 +821,17 @@
     /** 打开某条请求的详情抽屉：聊天只有元数据，语义优化再向宿主取完整请求与响应 */
     function openRqItem(kind, row) {
       uiRqAll.item = kind === "chat" ? { kind: "chat", row } : null;
+      uiRqAll.itemMeta = kind === "opt" ? row : null;
+      uiRqAll.returnFocus = "rq:row:" + (kind === "opt" ? row.id : row.sid + ":" + row.gen);
+      uiRqAll.calendar = false;
       uiRqAll.itemId = kind === "opt" ? String(row.id || "") : "";
       uiRqAll.itemKey = "";
       uiRqAll.tab = "sum";
       uiRqAll.copied = "";
+      if (kind === "opt" && row.bodyAvailable === false) {
+        uiRqAll.item = { ...row, metadataOnly: true };
+        uiRqAll.itemKey = uiRqAll.itemId;
+      }
       // 单轮轨迹默认开启；换一条请求立即向宿主取数，取消勾选即停止
       const isChat = kind === "chat";
       uiTr.on = isChat;
@@ -745,11 +846,13 @@
       if (isChat) {
         post({ type: "getChatTurn", sessionId: row.sid, gen: row.gen });
         post({ type: "getAgentState", sessionId: row.sid, startMs: row.startMs, endMs: row.endMs });
-      } else if (kind === "opt" && uiRqAll.itemId) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
+      } else if (kind === "opt" && uiRqAll.itemId && row.bodyAvailable !== false) post({ type: "getRequestLogItem", date: uiRqAll.date, id: uiRqAll.itemId });
     }
 
     function closeRqItem() {
+      const focusKey = uiRqAll.returnFocus;
       uiRqAll.item = null;
+      uiRqAll.itemMeta = null;
       uiRqAll.itemId = "";
       uiRqAll.itemKey = "";
       uiTr.on = false;
@@ -761,6 +864,8 @@
       uiAg.state = null;
       uiAg.key = "";
       rerender();
+      const el = Array.from(document.querySelectorAll("[data-f]")).find((node) => node.getAttribute("data-f") === focusKey);
+      el?.focus({ preventScroll: true });
     }
 
     /** 宿主回包：语言服务器会话内容；迟到或与当前行不一致的结果直接丢弃 */
@@ -856,7 +961,7 @@
     }
 
     function rqCopy(item) {
-      const text = rqCopyText(item);
+      const text = rqCopyText(item?.metadataOnly ? { ...item, req: null, res: null } : item);
       if (ctx.host === "ide") { post({ type: "copy", text }); return; }
       Promise.resolve(navigator.clipboard.writeText(text)).then(() => { uiRqAll.copied = "ok"; rerender(); }).catch(() => { uiRqAll.copied = "fail"; rerender(); });
     }
@@ -869,14 +974,15 @@
       const close = h("button", { type: "button", class: "g-btn", "data-f": "rq:close", on: { click: closeRqItem }, "aria-label": t("common.close") }, ic("x"));
       if (cur) {
         const kv = (label, val) => h("div", { class: "g-rq-kv" }, h("span", { class: "g-s", text: label }), h("b", { text: val }));
-        return h("aside", { class: "g-rq-drawer", role: "dialog", "aria-modal": "false", "aria-label": t("mon.g.rqDetail") },
+        return h("dialog", { ...rqDialogProps("request", closeRqItem), class: "g-rq-drawer" },
           h("div", { class: "g-rq-dh" }, h("b", { text: t("mon.g.rqDetail") }), h("span", { class: "g-sp" }), close),
-          h("div", { class: "g-rq-db" },
+          h("div", { class: "g-rq-db", "data-scroll-key": "request-detail:" + cur.sid + ":" + cur.gen },
+            kv(t("mon.g.rqThTitle"), cur.title || t("mon.g.rqUnnamed")),
             kv(t("mon.g.rqSid"), cur.sid || "—"),
             kv(t("mon.g.thModel"), cur.model || "—"),
             kv(t("mon.g.rqThStart"), clock(cur.startMs)),
             kv(t("mon.g.rqThEnd"), clock(cur.endMs)),
-            kv(t("mon.g.rqThLat"), Core.formatMs(cur.ttftMs + cur.decodeMs)),
+            kv(t("mon.g.rqThLat"), Core.formatMs(Number.isFinite(cur.ttftMs) || Number.isFinite(cur.decodeMs) ? (cur.ttftMs || 0) + (cur.decodeMs || 0) : null)),
             kv(t("mon.g.rqThIn"), Core.formatCount(cur.input)),
             kv(t("mon.cacheRead"), Core.formatCount(cur.cache)),
             kv(t("mon.g.rqThOut"), Core.formatCount(cur.output)),
@@ -893,7 +999,7 @@
               agentReplyBody(cur)) : null));
       }
       // 语义优化：拿不到（加载中 / 读不到）与有数据分开显示
-      const rec = item;
+      const rec = item ? { ...item, ms: Number.isFinite(item.ms) ? item.ms : Number.isFinite(item.at) && Number.isFinite(item.endAt) ? Math.max(0, item.endAt - item.at) : null } : null;
       const tab = uiRqAll.tab;
       const tabBtn = (id, text, disabled) => h("button", { type: "button", class: "g-rq-tab", "aria-pressed": String(tab === id), disabled: Boolean(disabled), "data-f": "rq:tab:" + id,
         on: { click: () => { if (disabled) return; uiRqAll.tab = id; rerender(); } } }, text);
@@ -919,6 +1025,7 @@
           : h("p", { class: "g-s", text: t("mon.g.rqNoSse") });
       } else {
         body = h("div", {},
+          kv(t("mon.g.rqThTitle"), rec.title || t(rec.sid ? "mon.g.rqUnnamed" : "mon.g.rqStandalone")),
           kv(t("mon.g.thModel"), `${rec.model || "—"} (${rec.provider || "—"})`),
           kv(t("mon.g.rqThStart"), clock(rec.at)),
           kv(t("mon.g.rqThEnd"), clock(rec.endAt)),
@@ -932,87 +1039,89 @@
           kv(t("mon.g.rqThOut"), Core.formatCount(rec.usage && rec.usage.output)),
           h("p", { class: "g-s", text: t("mon.g.rqLogNote") }));
       }
-      return h("aside", { class: "g-rq-drawer", role: "dialog", "aria-modal": "false", "aria-label": t("mon.g.rqDetail") },
+      return h("dialog", { ...rqDialogProps("request", closeRqItem), class: "g-rq-drawer" },
         h("div", { class: "g-rq-dh" }, h("b", { text: t("mon.g.rqDetail") }), h("span", { class: "g-sp" }),
           h("button", { type: "button", class: "g-btn", "data-f": "rq:copyitem", disabled: !rec, on: { click: () => rqCopy(rec) } }, ic("copy"),
             uiRqAll.copied === "ok" ? t("mon.g.erCopied") : uiRqAll.copied === "fail" ? t("mon.g.erCopyFail") : t("mon.g.rqCopyAi")), close),
         h("div", { class: "g-rq-tabs", role: "group", "aria-label": t("mon.g.rqDetail") },
-          tabBtn("sum", t("mon.g.rqTabSum"), !rec), tabBtn("dialog", t("mon.g.rqTabDialog"), !rec && !uiRqAll.itemId),
-          tabBtn("raw", t("mon.g.rqTabRaw"), !rec), tabBtn("events", t("mon.g.rqTabEvents"), !rec)),
-        h("div", { class: "g-rq-db" }, body));
+          tabBtn("sum", t("mon.g.rqTabSum"), !rec), tabBtn("dialog", t("mon.g.rqTabDialog"), !rec || rec.metadataOnly),
+          tabBtn("raw", t("mon.g.rqTabRaw"), !rec || rec.metadataOnly), tabBtn("events", t("mon.g.rqTabEvents"), !rec)),
+        h("div", { class: "g-rq-db", "data-scroll-key": "request-detail:" + uiRqAll.itemId + ":" + tab },
+          rec?.metadataOnly ? h("p", { class: "g-s", role: "note", text: t("mon.g.rqBodyExpired") }) : null, body));
     }
 
-    /** 「全部请求·按天」视图：工具条 + 合并列表（聊天元数据与语义优化摘要）+ 详情抽屉 */
+    /** 方案 A：紧凑筛选、按需日期面板、完整元数据列表；详情使用原生模态层。 */
     function buildRequestsAll() {
       const s = uiRqAll;
-      if (!s.date) s.date = todayKey();
-      // 日期选项：宿主给的有记录日期优先，不足 7 个时补上前 6 天，保证始终能选满一周
-      const optDays = Array.isArray(s.days) ? s.days : [];
-      const dates = [];
-      const base = new Date();
-      for (let i = 0; i < 7; i += 1) {
-        const d = new Date(base.getTime() - i * 86400000);
-        dates.push(`${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`);
-      }
-      for (const d of optDays) if (d && d.date && !dates.includes(d.date)) dates.unshift(d.date);
-      const countOf = (k) => { const x = optDays.find((d) => d && d.date === k); return x && x.count ? ` · ${x.count}` : ""; };
-      const chat = s.chat && Array.isArray(s.chat.rows) ? s.chat.rows : [];
+      if (!s.date) { s.date = todayKey(); reloadRqAll(false); }
+      const chat = Array.isArray(s.chat?.rows) ? s.chat.rows : [];
       const opt = Array.isArray(s.opt) ? s.opt : [];
       const needle = s.q.trim().toLowerCase();
-      const hitChat = (r) => !needle || `${r.model || ""} ${r.sid || ""}`.toLowerCase().includes(needle);
-      const hitOpt = (r) => !needle || `${r.model || ""} ${r.sid || ""} ${r.host || ""} ${r.err || ""}`.toLowerCase().includes(needle);
+      const hit = (r) => !needle || [r.title, r.model, r.sid, r.host, r.err].filter(Boolean).join(" ").toLowerCase().includes(needle);
       const rows = [];
-      if (s.kind !== "optimizer" && (!s.ok || s.ok === "err")) for (const r of chat) if (hitChat(r) && (!s.ok || (s.ok === "err") === Boolean(r.error))) rows.push({ t: "chat", r, at: r.startMs });
-      if (s.kind !== "chat") for (const r of opt) if (hitOpt(r) && (!s.ok || (s.ok === "ok") === Boolean(r.ok))) rows.push({ t: "opt", r, at: r.at });
+      if (s.kind !== "optimizer") for (const r of chat) if (hit(r) && (!s.ok || (s.ok === "err") === Boolean(r.error))) rows.push({ kind: "chat", r, at: r.startMs });
+      if (s.kind !== "chat") for (const r of opt) if (hit(r) && (!s.ok || (s.ok === "ok") === Boolean(r.ok))) rows.push({ kind: "opt", r, at: r.at });
       rows.sort((a, b) => (b.at || 0) - (a.at || 0));
-
+      const filtered = Boolean(s.q || s.kind || s.ok);
       const applyQ = (e) => { if (e.isComposing) return; s.q = e.target.value; rerender(); caretEnd("rqall:q"); };
       const search = h("input", { class: "g-in", type: "search", value: s.q, placeholder: t("mon.g.rqSearchAll"), "aria-label": t("mon.g.rqSearchAll"), "data-f": "rqall:q",
-        on: { input: applyQ, compositionend: applyQ, keydown: (e) => { if (e.key === "Enter") reloadRqAll(); } } });
-      const sel = (key, label, opts) => h("select", { class: "g-sel", "aria-label": label, "data-f": `rqall:${key}`, on: { change: (e) => { s[key] = e.target.value; reloadRqAll(); rerender(); } } },
-        opts.map(([v, text]) => h("option", { value: v, selected: s[key] === v }, text)));
-
-      const tag = (kind) => h("span", { class: `g-chip ${kind === "opt" ? "opt" : ""}`, text: t(kind === "opt" ? "mon.g.rqKindOpt" : "mon.g.rqKindChat") });
-      // 聊天请求只有首字与出字时长，两者都缺失时耗时显示「—」
-      const chatLat = (r) => (Number.isFinite(r.ttftMs) || Number.isFinite(r.decodeMs) ? (r.ttftMs || 0) + (r.decodeMs || 0) : null);
-      const body = rows.length ? rows.map(({ t: kind, r }) => {
+        on: { input: applyQ, compositionend: applyQ } });
+      const sel = (key, label, options) => h("select", { class: "g-sel", "aria-label": label, "data-f": "rqall:" + key,
+        on: { change: (e) => { s[key] = e.target.value; rerender(); } } }, options.map(([v, text]) => h("option", { value: v, selected: s[key] === v }, text)));
+      const clear = () => { s.q = ""; s.kind = ""; s.ok = ""; rerender(); document.querySelector('[data-f="rqall:q"]')?.focus(); };
+      const title = (r) => r.title || t(r.sid ? "mon.g.rqUnnamed" : "mon.g.rqStandalone");
+      const chatLat = (r) => Number.isFinite(r.ttftMs) || Number.isFinite(r.decodeMs) ? (r.ttftMs || 0) + (r.decodeMs || 0) : null;
+      const cells = rows.map(({ kind, r }) => {
         const isOpt = kind === "opt";
-        const id = isOpt ? r.id : `${r.sid}:${r.gen}`;
-        const active = isOpt ? uiRqAll.itemId === r.id : Boolean(uiRqAll.item && uiRqAll.item.kind === "chat" && uiRqAll.item.row === r);
+        const id = isOpt ? r.id : r.sid + ":" + r.gen;
         const ok = isOpt ? r.ok : !r.error;
-        return h("tr", { class: active ? "sel" : null, "data-f": `rq:row:${id}`, on: { click: () => openRqItem(kind, r) } },
-          h("td", { class: "l g-mono", text: clock(isOpt ? r.at : r.startMs) }),
-          h("td", { class: "l g-mono", text: isOpt ? clock(r.endAt) : clock(r.endMs) }),
-          h("td", { text: Core.formatMs(isOpt ? r.ms : chatLat(r)) }),
-          h("td", { class: "l" }, tag(kind)),
-          h("td", { class: "l g-mono", text: r.model || "—" }),
-          h("td", { class: "l" }, tone(ok ? "ok" : "crit", ok ? "check" : "x", ok ? t("mon.g.rqOk") : t("mon.g.rqErr"))),
-          h("td", { text: Core.formatCount(isOpt ? r.usage.input : r.input) }),
-          h("td", { text: Core.formatCount(isOpt ? r.usage.cache : r.cache) }),
-          h("td", { text: Core.formatCount(isOpt ? r.usage.output : r.output) }));
-      }) : [h("tr", {}, h("td", { class: "l g-empty", colspan: 9, text: t("mon.g.rqEmptyAll") }))];
-      const th = (text) => h("th", { text });
-      const head = h("thead", {}, h("tr", {}, th(t("mon.g.rqThStart")), th(t("mon.g.rqThEnd")), th(t("mon.g.rqThLat")), th(t("mon.g.rqKind")), th(t("mon.g.thModel")), th(t("mon.g.rqStatus")), th(t("mon.g.rqThIn")), th(t("mon.cacheRead")), th(t("mon.g.rqThOut"))));
+        const open = () => openRqItem(kind, r);
+        const td = (column, text, extra = {}) => h("td", { "data-col": column, title: text, text, ...extra });
+        return h("tr", { tabindex: "0", "data-f": "rq:row:" + id, "aria-label": title(r) + " · " + (r.model || "—"),
+          on: { click: open, keydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } } } },
+          td("start", clock(isOpt ? r.at : r.startMs), { class: "l g-mono" }),
+          td("end", clock(isOpt ? r.endAt : r.endMs), { class: "l g-mono" }),
+          td("latency", Core.formatMs(isOpt ? r.ms : chatLat(r))),
+          h("td", { "data-col": "kind", class: "l" }, h("span", { class: "g-chip" + (isOpt ? " opt" : ""), text: t(isOpt ? "mon.g.rqKindOpt" : "mon.g.rqKindChat") })),
+          td("title", title(r), { class: "l g-rq-title", "data-clock": clock(isOpt ? r.at : r.startMs), title: title(r) + (r.sid ? " · " + r.sid : "") }),
+          td("model", r.model || "—", { class: "l g-rq-model" }),
+          h("td", { "data-col": "status", class: "l" }, tone(ok ? "ok" : "crit", ok ? "check" : "x", t(ok ? "mon.g.rqOk" : "mon.g.rqErr"))),
+          td("input", Core.formatCount(isOpt ? r.usage?.input : r.input)),
+          td("cache", Core.formatCount(isOpt ? r.usage?.cache : r.cache)),
+          td("output", Core.formatCount(isOpt ? r.usage?.output : r.output)));
+      });
+      const columns = [["start", "rqThStart"], ["end", "rqThEnd"], ["latency", "rqThLat"], ["kind", "rqKind"],
+        ["title", "rqThTitle"], ["model", "thModel"], ["status", "rqStatus"], ["input", "rqThIn"], ["cache", "cacheRead"], ["output", "rqThOut"]];
+      const head = h("thead", {}, h("tr", {}, columns.map(([column, key]) => h("th", { "data-col": column, class: ["title", "model", "kind", "status"].includes(column) ? "l" : "",
+        text: t(key === "cacheRead" ? "mon.cacheRead" : "mon.g." + key) }))));
+      const missing = !s.loading && !s.chat && !s.opt;
+      const empty = s.loading ? "mon.loading" : missing ? "mon.g.rqNoSource" : filtered ? "mon.g.rqNoMatches" : "mon.g.rqEmptyAll";
+      const body = cells.length ? cells : [h("tr", {}, h("td", { class: "g-empty", colspan: 10, text: t(empty) }))];
       const notes = [];
-      if (s.chat && s.chat.truncated) notes.push(t("mon.g.rqDayTruncated"));
-      if (s.chat && s.chat.unknownTs) notes.push(t("mon.g.unknownTs", { n: s.chat.unknownTs }));
-      if (!s.loading && !s.chat && !s.opt) notes.push(t("mon.g.rqNoSource"));
-
-      return h("div", { class: "g-view" },
+      if (s.chat?.truncated || s.optTruncated) notes.push(t("mon.g.rqDayTruncated"));
+      if (s.chat?.unknownTs) notes.push(t("mon.g.unknownTs", { n: s.chat.unknownTs }));
+      if (s.daysPartial) notes.push(t("mon.g.rqIndexPartial"));
+      if (s.days?.some((d) => d.complete === false)) notes.push(t("mon.g.rqHistoryGap"));
+      const latest = recentRqDay();
+      return h("div", { class: "g-view g-requests-view", "aria-busy": String(s.loading) },
         rqModeBar(),
-        h("div", { class: "g-bar" }, search,
-          sel("date", t("mon.g.rqDay"), dates.map((d) => [d, dayLabel(d) + countOf(d)])),
+        h("div", { class: "g-bar g-rq-toolbar" }, search,
           sel("kind", t("mon.g.rqKind"), [["", t("mon.g.rqKindAll")], ["chat", t("mon.g.rqKindChat")], ["optimizer", t("mon.g.rqKindOpt")]]),
           sel("ok", t("mon.g.rqStatus"), [["", t("mon.g.rqResAll")], ["ok", t("mon.g.rqOk")], ["err", t("mon.g.rqErr")]]),
-          h("button", { type: "button", class: "g-btn", "data-f": "rq:reload", on: { click: reloadRqAll } }, ic("refresh"), t("mon.refresh"))),
+          h("button", { type: "button", class: "g-btn", "data-f": "rq:calendar", "aria-haspopup": "dialog", "aria-expanded": String(s.calendar),
+            title: t("mon.g.rqCalendar"), on: { click: () => { s.calendar = true; rerender(); } } }, ic("grid"), rqFullDate(s.date)),
+          h("button", { type: "button", class: "g-btn", "data-f": "rq:reload", "aria-label": t("mon.refresh"), title: t("mon.refresh"), on: { click: () => reloadRqAll() } }, ic("refresh"))),
+        s.fellBack ? h("div", { class: "g-s", role: "status", text: t("mon.g.rqDateFallback", { date: rqFullDate(s.date) }) }) : null,
         h("div", { class: "g-rq-wrap" },
-          card("", "", "", "",
-            s.loading ? h("div", { class: "g-s", text: t("mon.loading") }) : null,
-            h("div", { class: "g-tw" }, h("table", { class: "g-t" }, head, h("tbody", {}, body))),
-            h("div", { class: "g-s g-more", "aria-live": "polite" }, t("mon.g.rqAllCount", { n: rows.length })),
-            notes.map((x) => h("div", { class: "g-s", text: x })),
-            h("div", { class: "g-s", text: t("mon.g.rqNoBodyNote") })),
-          rqDrawer()));
+          h("section", { class: "g-card g-rq-table-card" },
+            h("div", { class: "g-tw", "data-scroll-key": "requests:" + s.date }, h("table", { class: "g-t" }, head, h("tbody", {}, body))),
+            h("div", { class: "g-s g-more", "aria-live": "polite" },
+              h("span", { text: t("mon.g.rqAllCount", { n: rows.length }) + (s.loading ? " · " + t("mon.loading") : "") }),
+              filtered ? h("button", { type: "button", class: "g-btn", "data-f": "rq:clear", on: { click: clear } }, t("mon.g.rqClear")) : null,
+              !rows.length && latest ? h("button", { type: "button", class: "g-btn", "data-f": "rq:return-latest", on: { click: () => pickRqDay(latest) } }, t("mon.g.rqLatest")) : null),
+            notes.map((text) => h("div", { class: "g-s g-rq-note", text })),
+            h("div", { class: "g-s g-rq-note", text: t("mon.g.rqNoBodyNote") })),
+          rqDrawer()), rqCalendar());
     }
 
     // ---- 页面 05 价格 ----
@@ -1413,6 +1522,7 @@
 
     /** 套餐档位徽标：只按 plan.id 判断（含 ultra → Ultra、含 pro → Pro，其余 Free） */
     function planTier(plan) {
+      if (AccountCore?.planTier) return t({ pro: "mon.g.acPro", ultra: "mon.g.acUltra", free: "mon.g.acFree", unknown: "mon.g.acUnknown" }[AccountCore.planTier(plan)]);
       const id = String((plan && plan.id) || "").toLowerCase();
       if (id.includes("ultra")) return t("mon.g.acUltra");
       if (id.includes("pro")) return t("mon.g.acPro");
@@ -1433,97 +1543,82 @@
     }
 
     /**
-     * 账号卡：首字母头像、名称、邮箱、套餐徽标、订阅状态与两项额度。
-     * withGroups 为真（多账号）时再列出该账号自己的 5 小时 / 每周额度分组，避免与下方分组重复。
+     * 方案 A：每账号一个表面，身份在上、模型周限在下；月度积分和短周期额度按需展开。
+     * 实时与归档共用稳定账号 ID，避免同一账号在两个区块重复出现。
      */
-    function accountCard(a, withGroups) {
-      const plan = (a && a.plan) || {};
-      const credits = (a && a.credits) || {};
-      const name = (a && (a.name || a.email)) || t("mon.g.acUnknown");
-      const initial = (Array.from(String((a && (a.name || a.email)) || "?"))[0] || "?").toUpperCase();
-      const groups = Array.isArray(a && a.groups) ? a.groups : [];
-      const stamp = a && a.sampledAt ? new Date(a.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
-      return card("c6", "user", t("mon.g.acTitle"), "",
-        h("div", { class: "g-row" },
-          h("span", { class: "g-ss-top" }, h("span", { class: "g-chip", text: initial }), h("b", { class: "g-trunc", text: name })),
-          h("span", { class: "g-chip", text: planTier(plan) })),
-        h("div", { class: "g-s g-trunc", text: (a && a.email) || "—" }),
-        h("div", { class: "g-row" },
-          h("span", { class: "g-s", text: plan.id || plan.name ? t("mon.g.acSubscribed") : t("mon.g.acFreeStatus") }),
-          stamp ? h("span", { class: "g-s", text: t("mon.g.acSampledAt", { time: stamp }) }) : null),
-        creditRow(t("mon.g.acPromptCredits"), credits.prompt),
-        creditRow(t("mon.g.acFlowCredits"), credits.flow),
-        withGroups && groups.length ? groups.map((g) => h("div", { class: "g-qrow" },
-          h("div", { class: "g-qhead" }, h("b", { text: quotaGroupName(g.id) }),
-            h("span", { class: "g-s", text: stamp ? t(a.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp }) : "—" })),
-          quotaRow(t("mon.g.acFive"), realSlot(g.five)),
-          quotaRow(t("mon.g.acWeek"), realSlot(g.week)))) : null,
-        plan.upgradeText ? h("p", { class: "g-s g-pane-desc", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null);
+    function accountCard(a) {
+      const plan = a.plan || {};
+      const name = a.name || a.email || t("mon.g.acUnknown");
+      const initial = (Array.from(name)[0] || "?").toUpperCase();
+      const groups = Array.isArray(a.groups) ? a.groups : [];
+      const stamp = a.sampledAt ? new Date(a.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
+      const tier = AccountCore?.planTier ? AccountCore.planTier(plan) : /ultra/i.test(plan.id || "") ? "ultra" : /pro/i.test(plan.id || "") ? "pro" : "unknown";
+      const gemini = groups.find((g) => g.id === "gemini");
+      const claude = groups.find((g) => g.id === "3p" || g.id === "claude");
+      const week = (family, label, group) => h("div", { class: "g-account-week", "data-family": family, title: family === "claude" && group?.id === "3p" ? t("mon.g.acSharedQuota") : undefined }, quotaRow(label, realSlot(group?.week)));
+      const credits = a.credits;
+      return h("article", { class: "g-card g-account-card", "data-account-id": a.id || "", "data-current": String(Boolean(a.current)) },
+        h("div", { class: "g-account-head" }, h("span", { class: "g-account-avatar", "aria-hidden": "true", text: initial }),
+          h("div", { class: "g-account-identity" }, h("div", { class: "g-account-name-row" }, h("h2", { class: "g-trunc", text: name, title: name }),
+            h("span", { class: "g-account-plan", "data-tier": tier, text: planTier(plan) })),
+            h("div", { class: "g-account-mail g-trunc", text: a.email || "—", title: a.email || "" }))),
+        h("div", { class: "g-account-status g-s" },
+          ic(a.status === "live" ? "check" : "history"),
+          a.current ? h("span", { class: "g-account-current", text: t("mon.g.acCurrent") }) : null,
+          h("span", { text: stamp ? t(a.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp }) : t("mon.g.acAccountOnly") })),
+        h("div", { class: "g-account-quotas" }, week("gemini", t("mon.g.acGeminiWeek"), gemini), week("claude", t("mon.g.acClaudeWeek"), claude)),
+        groups.length || credits ? h("details", { class: "g-account-details" }, h("summary", { text: t("mon.g.acQuotaDetails") }),
+          h("p", { class: "g-s", text: t(tier === "pro" || tier === "ultra" ? "mon.g.acSubscribed" : tier === "free" ? "mon.g.acFreeStatus" : "mon.g.acUnknown") }),
+          groups.map((g) => h("div", { class: "g-qrow" }, h("b", { text: quotaGroupName(g.id) }),
+            quotaRow(t("mon.g.acFive"), realSlot(g.five)),
+            g !== gemini && g !== claude ? quotaRow(t("mon.g.acWeek"), realSlot(g.week)) : null)),
+          credits ? [creditRow(t("mon.g.acPromptCredits"), credits.prompt), creditRow(t("mon.g.acFlowCredits"), credits.flow)] : null,
+          plan.upgradeText ? h("p", { class: "g-s", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null) : null);
     }
 
     let quotaExampleOpen = false;
     let archiveAsked = false;
     let archiveClearArmed = false;
-    /** 归档账号卡：脱敏邮箱、套餐、最近采样与额度快照（可展开） */
-    function archiveCard(a) {
-      const plan = (a && a.plan) || {};
-      const groups = Array.isArray(a && a.groups) ? a.groups : [];
-      const stamp = a && a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString(document.documentElement.lang || undefined) : "";
-      return card("c6", "user", (a && (a.name || a.email)) || t("mon.g.acUnknown"), "",
-        h("div", { class: "g-s g-mono", text: (a && a.email) || "—" }),
-        h("div", { class: "g-qhead" }, h("span", { class: "g-chip", text: planTier(plan) }),
-          h("span", { class: "g-s", text: stamp ? t("mon.g.acArchiveSeen", { time: stamp }) : "—" })),
-        groups.length ? h("details", {},
-          h("summary", {}, t("mon.g.acArchiveTitle")),
-          groups.map((g) => h("div", { class: "g-qrow" },
-            h("div", { class: "g-qhead" }, h("b", { text: quotaGroupName(g.id) })),
-            quotaRow(t("mon.g.acFive"), realSlot(g.five)),
-            quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null);
-    }
+    let archiveMenuOpen = false;
+    /** 历史与实时使用同一布局，旧快照仅在状态与采样时间上区分。 */
+    function archiveCard(a) { return accountCard({ ...a, sampledAt: a.sampledAt || a.lastSeenAt, status: "stale" }); }
 
     function buildAccount() {
-      // 首次打开账号页时向宿主取一次归档（只读）；失败时页面按空态显示
       if (state.accountArchive === undefined && !archiveAsked) {
         archiveAsked = true;
-        // 页面独立渲染（单测/预览）可能没有消息通道，此时按空档案显示
         if (typeof post === "function") post({ type: "getAccountArchive" });
       }
       const archive = Array.isArray(state.accountArchive) ? state.accountArchive : [];
       const meta = state.hostMeta || {};
       const q = meta.quota;
-      // 单一账号用 account；多账号（不同窗口不同账号）用 accounts，每条自带额度分组
-      const accounts = meta.account ? [meta.account] : Array.isArray(meta.accounts) ? meta.accounts : [];
-      const hasAccounts = accounts.length > 0;
+      // 完整投影包含账号自己的分组；旧宿主仍可用 account + quota 组合显示。
+      const live = Array.isArray(meta.accounts) && meta.accounts.length ? meta.accounts : meta.account ? [{ ...meta.account, groups: q?.groups || [], sampledAt: q?.sampledAt, status: q?.status }] : [];
+      const combined = AccountCore?.accountViews ? AccountCore.accountViews(meta, archive) : live.concat(archive);
+      const accounts = state.accountMetaFailed ? combined.map((a) => ({ ...a, status: "stale", current: false })) : combined;
       const hasData = (q?.status === "live" || q?.status === "stale") && Array.isArray(q.groups) && q.groups.length > 0;
-      const stamp = q && q.sampledAt ? new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
-      const note = hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp })
+      const stamp = q?.sampledAt ? new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
+      const note = state.accountMetaFailed || state.accountArchiveError ? t("mon.g.acRefreshFailed")
         : q?.status === "split" ? t("mon.g.acSplit")
-        : hasAccounts ? t("mon.g.acAccountOnly")
-        : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
+        : hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp })
+        : accounts.length ? t("mon.g.acSnapshotsHint") : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
+      const refresh = () => { archiveAsked = true; post({ type: "getAccountArchive" }); const b = state.monitor?.bound; post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId || "" }); };
       const example = () => h("details", { open: quotaExampleOpen || undefined, on: { toggle: (e) => { quotaExampleOpen = e.currentTarget.open; } } },
         h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", g.key === "demo" ? t("mon.g.acGroupDemo") : quotaGroupName(g.key), t("mon.g.example"),
           quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))));
-      // 账号卡在上、额度分组在下；分组卡带上所属账号名（只有一个账号时才写，多账号时分组已在各自账号卡里）
-      const owner = accounts.length === 1 ? accounts[0].name || accounts[0].email || "" : "";
-      return h("div", { class: "g-view" },
-        h("div", { class: "g-bar" }, ic(hasData && q.status === "live" ? "check" : "info"), h("span", { class: "g-note", text: note })),
-        hasAccounts ? h("div", { class: "g-bento" }, accounts.map((a) => accountCard(a, accounts.length > 1))) : null,
-        hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", quotaGroupName(g.id), owner,
-          quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
-        // 示例只在没有任何真实账号与额度时出现
-        !hasAccounts && !hasData ? example() : null,
-        // 多账号档案：只读回看；真正切换登录仍需在宿主重新登录
-        h("div", { class: "g-bar" }, h("b", { text: t("mon.g.acArchiveTitle") }), h("span", { class: "g-sp" }),
-          h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", on: { click: () => { archiveAsked = true; post({ type: "getAccountArchive" }); } } }, ic("refresh")),
-          h("button", { type: "button", class: "g-btn", "data-f": "ac:clearArchive", on: { click: () => {
-            if (!archiveClearArmed) { archiveClearArmed = true; rerender(); return; }
-            archiveClearArmed = false;
-            post({ type: "clearAccountArchive" });
-          } } }, ic("x"), archiveClearArmed ? t("mon.g.acArchiveConfirm") : t("mon.g.acArchiveClear"))),
-        h("p", { class: "g-s", text: t("mon.g.acArchiveHint") }),
-        archive.length ? h("div", { class: "g-bento" }, archive.map((a) => archiveCard(a)))
-          : h("div", { class: "g-empty", text: t("mon.g.acArchiveEmpty") }),
-        h("p", { class: "g-s g-pane-desc", text: t("mon.g.acTones") }));
+      return h("div", { class: "g-view g-account-view" },
+        h("div", { class: "g-bar g-account-toolbar" }, h("b", { text: t("mon.g.acArchiveTitle") }),
+          h("span", { class: "g-s", text: t("mon.g.acAccountsCount", { n: accounts.length }) }), h("span", { class: "g-sp" }),
+          h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", title: t("mon.refresh"), "aria-label": t("mon.refresh"), on: { click: refresh } }, ic("refresh")),
+          h("details", { class: "g-account-menu", open: archiveMenuOpen || undefined, on: { toggle: (e) => { if (e.currentTarget.isConnected) archiveMenuOpen = e.currentTarget.open; } } },
+            h("summary", { title: t("mon.g.acMore"), text: "···" }),
+            h("button", { type: "button", class: "g-btn", "data-f": "ac:clearArchive", on: { click: () => {
+              if (!archiveClearArmed) { archiveClearArmed = true; archiveMenuOpen = true; rerender(); return; }
+              archiveClearArmed = false; post({ type: "clearAccountArchive" });
+            } } }, ic("x"), t(archiveClearArmed ? "mon.g.acArchiveConfirm" : "mon.g.acArchiveClear")))),
+        h("div", { class: "g-account-note g-s", role: "status" }, ic("info"), note),
+        accounts.length ? h("div", { class: "g-account-grid", "data-scroll-key": "accounts" }, accounts.map((a) => a.status === "stale" && !a.current ? archiveCard(a) : accountCard(a))) : null,
+        !accounts.length && hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", quotaGroupName(g.id), "", quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
+        !accounts.length && !hasData ? [h("p", { class: "g-empty", text: t("mon.g.acArchiveEmpty") }), example()] : null);
     }
 
     // ---- 页面 08 摘要位 ----
@@ -1757,7 +1852,8 @@
     const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
     // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求、单条详情与单轮轨迹
-    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState };
+    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState,
+      openRqMode, reloadRequests: reloadRqAll, requestsAll: () => uiRqAll.on };
   }
 
   win.AGPMonitorPages = { create };

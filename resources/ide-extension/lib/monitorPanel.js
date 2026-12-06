@@ -45,6 +45,7 @@ class MonitorPanel {
    * @property {() => any[]} [getAccountArchive] 多账号档案（只读快照，脱敏邮箱）
    * @property {() => void} [clearAccountArchive] 清空多账号档案
    * @property {() => any} [requestLogDays] 语义优化请求日志：有记录的日期
+   * @property {() => any} [getRequestsIndex] 近 30 天聊天与语义优化的合并计数
    * @property {(date: string, opts: any) => any} [requestLogList] 语义优化请求日志：某天的摘要列表
    * @property {(date: string, id: string) => any} [requestLogItem] 语义优化请求日志：单条完整请求与响应
    * @property {string} version
@@ -107,7 +108,7 @@ class MonitorPanel {
         icon: this.panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaUri, "icon.png")).toString(),
       },
       styles: ["codicons/codicon.css", "monitor.css"],
-      scripts: ["i18n.js", "monitor-core.js", "celebration.js", "monitor-pages.js", "monitor.js"],
+      scripts: ["i18n.js", "account-core.js", "monitor-core.js", "celebration.js", "monitor-pages.js", "monitor.js"],
       bodyClass: "monitor-body host-ide",
     });
 
@@ -328,9 +329,12 @@ class MonitorPanel {
         const kind = msg.kind === "chat" || msg.kind === "optimizer" ? msg.kind : "";
         const ok = msg.ok === "ok" || msg.ok === "err" ? msg.ok : "";
         const chat = kind === "optimizer" ? null : this.deps.getRequestsDay?.(date) || null;
-        const opt = kind === "chat" ? null : this.deps.requestLogList?.(date, { q, ok: ok === "ok" ? true : ok === "err" ? false : undefined, limit: 200 }) || null;
-        const days = this.deps.requestLogDays?.() || null;
-        this.post({ type: "requestsDayUpdate", date, q, kind, ok, chat, opt, days });
+        const opt = kind === "chat" ? null : this.deps.requestLogList?.(date, { q, ok: ok === "ok" ? true : ok === "err" ? false : undefined, limit: 500 }) || null;
+        const index = this.deps.getRequestsIndex?.() || null;
+        const days = index?.days || this.deps.requestLogDays?.() || null;
+        this.post({ type: "requestsDayUpdate", date, q, kind, ok, chat, opt, days,
+          daysPartial: !index || index.truncated === true, optTruncated: opt?.length >= 500,
+          requestId: Number.isSafeInteger(msg.requestId) ? msg.requestId : undefined });
         break;
       }
       case "getRequestLogItem": {
@@ -353,8 +357,9 @@ class MonitorPanel {
       case "getAccountArchive": {
         // 多账号档案：宿主侧只读快照；没有档案时返回空数组，不虚构
         let archive = [];
-        try { archive = this.deps.getAccountArchive?.() || []; } catch { archive = []; }
-        this.post({ type: "accountArchiveUpdate", archive });
+        let ok = true;
+        try { archive = this.deps.getAccountArchive?.() || []; } catch { ok = false; }
+        this.post({ type: "accountArchiveUpdate", archive, ok });
         break;
       }
       case "getAgentState": {
@@ -373,8 +378,10 @@ class MonitorPanel {
         break;
       }
       case "clearAccountArchive": {
-        try { this.deps.clearAccountArchive?.(); } catch { /* 清空失败按未变更处理 */ }
-        this.post({ type: "accountArchiveUpdate", archive: [] });
+        // 清空失败保留页面快照，不发一个伪造的空档案覆盖它。
+        let ok = true;
+        try { this.deps.clearAccountArchive?.(); } catch { ok = false; }
+        this.post({ type: "accountArchiveUpdate", archive: ok ? [] : null, ok });
         break;
       }
       case "savePrices":

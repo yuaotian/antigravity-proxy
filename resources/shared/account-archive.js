@@ -19,6 +19,12 @@ const AccountCore = require("./account-core.js");
 const MAX_ACCOUNTS = 20;
 const MAX_GROUPS = 8;
 
+/** 单账号同样优先采用 accountRows 的完整投影；兼容旧桥仅返回 account + quota。 */
+function accountsFromMeta(meta) {
+  if (Array.isArray(meta?.accounts) && meta.accounts.length) return meta.accounts;
+  return meta?.account ? [{ ...meta.account, groups: meta.quota?.groups || [], sampledAt: meta.quota?.sampledAt }] : [];
+}
+
 /** 稳定短 ID：不把邮箱明文当主键写入磁盘 */
 function accountId(key) {
   return crypto.createHash("sha256").update(String(key)).digest("hex").slice(0, 16);
@@ -106,31 +112,36 @@ function createAccountArchive(opts = {}) {
   let cache = null;
 
   function read() {
-    if (cache) return cache;
+    // IDE 与桌面进程共用文件：每次重读这个最多 20 条的小档案，避免永久内存缓存遮住另一端更新。
     try {
       cache = sanitizeArchive(JSON.parse(fs.readFileSync(file, "utf8")));
-    } catch {
-      cache = { version: 1, accounts: [] };
+    } catch (err) {
+      // 临时读失败保留最后有效快照；文件确已移除或尚未创建时恢复为空档案。
+      if (!cache || err.code === "ENOENT") cache = { version: 1, accounts: [] };
     }
     return cache;
   }
 
   function write(archive) {
     cache = archive;
+    const tmp = file + ".tmp-" + process.pid + "-" + crypto.randomBytes(4).toString("hex");
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(archive, null, 1));
       fs.renameSync(tmp, file);
-    } catch { /* 写失败不影响本次展示，下次再试 */ }
+    } finally {
+      // 每个写者使用独立临时文件，失败时只清理本次产物，不触碰别的宿主。
+      try { fs.unlinkSync(tmp); } catch { /* 已原子替换或未创建 */ }
+    }
   }
 
   return {
     list: () => read().accounts.slice(),
     /** 记录本次观测到的账号；没有可识别账号时原样返回 */
     record(accounts) {
-      const merged = mergeAccounts(read().accounts, accounts, now());
-      const before = JSON.stringify(read().accounts);
+      const previous = read().accounts;
+      const merged = mergeAccounts(previous, accounts, now());
+      const before = JSON.stringify(previous);
       if (JSON.stringify(merged) !== before) write({ version: 1, accounts: merged });
       return merged;
     },
@@ -139,4 +150,4 @@ function createAccountArchive(opts = {}) {
   };
 }
 
-module.exports = { createAccountArchive, mergeAccounts, sanitizeArchive, accountId, MAX_ACCOUNTS };
+module.exports = { createAccountArchive, mergeAccounts, sanitizeArchive, accountsFromMeta, accountId, MAX_ACCOUNTS };

@@ -541,6 +541,45 @@ function normalizeHostSourceFromAppDataDir(appDataDir, fallback) {
   return fallback;
 }
 
+/**
+ * 请求列表按可见会话 ID 批量读标题，不打开 transcript、注释或步骤正文。
+ * 独立于 metadataOnly 候选扫描：保留原数值读取器的默认隐私边界。
+ * @param {Array<{ dir: string, hostSource?: string }>} roots
+ * @param {string[]} sessionIds
+ * @returns {Record<string, string>}
+ */
+function readSessionTitles(roots, sessionIds) {
+  const titles = Object.create(null);
+  const ids = Array.from(new Set((Array.isArray(sessionIds) ? sessionIds : [])
+    .filter((id) => typeof id === "string" && /^[0-9a-z][0-9a-z_-]{0,80}$/i.test(id)))).slice(0, 500);
+  const DatabaseSync = getDatabaseSync();
+  if (!DatabaseSync || !ids.length) return titles;
+  const updated = new Map();
+  for (const root of roots || []) {
+    const file = path.join(root.dir, "conversation_summaries.db");
+    if (!fs.existsSync(file)) continue;
+    let db = null;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const batch = ids.slice(offset, offset + 100);
+        const where = " FROM conversation_summaries WHERE conversation_id IN (" + batch.map(() => "?").join(",") + ")";
+        let rows;
+        try { rows = db.prepare("SELECT conversation_id, title, last_modified_time" + where).all(...batch); }
+        catch { rows = db.prepare("SELECT conversation_id, title" + where).all(...batch); }
+        for (const row of rows) {
+          const id = String(row.conversation_id || "");
+          const title = String(row.title || "").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 160);
+          const at = parseTimeMs(row.last_modified_time) || 0;
+          if (title && (!titles[id] || at > (updated.get(id) || 0))) { titles[id] = title; updated.set(id, at); }
+        }
+      }
+    } catch { /* 缺表、锁冲突或旧版本结构：标题留空，不扩大读取范围 */ }
+    finally { if (db) { try { db.close(); } catch { /* ignore */ } } }
+  }
+  return titles;
+}
+
 class SessionReader {
   /**
    * @param {{
@@ -820,5 +859,6 @@ module.exports = {
   readTranscriptMetricsOnly,
   readConversationDbMetrics,
   defaultProductRoots,
+  readSessionTitles,
   getDatabaseSync,
 };

@@ -11,7 +11,9 @@ const { pathToFileURL } = require("node:url");
 // 真实浏览器为显式验收项，不让普通 Node 单测依赖浏览器或 Python；不使用系统剪贴板或真实宿主。
 function fakeHost() {
   window.sent = [];
-  window.AGPMonitorHost = { hostType: "ide", postMessage: (msg) => window.sent.push(msg), onMessage: (cb) => { window.receive = cb; } };
+  window.prefs = {};
+  window.AGPMonitorHost = { hostType: "ide", postMessage: (msg) => window.sent.push(msg), onMessage: (cb) => { window.receive = cb; },
+    getState: () => window.prefs, setState: (value) => { window.prefs = value; } };
 }
 
 function smoke() {
@@ -103,6 +105,17 @@ function smoke() {
     q('.g-rail [data-v="ac"]').click();
     window.receive({ type: "accountArchiveUpdate", archive: [{ id: "0123456789abcdef", name: "甲", email: "a***@e.com", plan: { id: "g1-pro" }, lastSeenAt: Date.now(), groups: [{ id: "gemini", five: { frac: 0.4, resetMs: null }, week: { frac: 0.8, resetMs: null } }] }] });
     check(document.body.textContent.includes("a***@e.com"), "账号页应显示归档账号（脱敏邮箱）");
+    const account = { id: "0123456789abcdef", name: "Account A", email: "a@e.com", plan: { id: "g1-pro-tier", upgradeText: "Upgrade to Ultra" },
+      status: "live", sampledAt: Date.now(), groups: [{ id: "gemini", week: { frac: 0, resetMs: null } }, { id: "3p", week: { frac: 0.64, resetMs: null } }] };
+    update(monitor(null, null));
+    window.receive({ type: "hostMetaUpdate", hostSource: "", sessionId: "", hostMeta: { account, accounts: [account], quota: { status: "live", groups: account.groups } } });
+    check(document.querySelectorAll(".g-account-card").length === 1, "同一账号的实时与历史快照应合并");
+    check(q(".g-account-card").textContent.includes("0%") && q(".g-account-card").textContent.includes("64%"), "周额度保留实测 0 且不读月积分");
+    check(q(".g-account-plan").textContent === "Pro", "升级文案不得把 Pro 标成 Ultra");
+    window.receive({ type: "hostMetaUpdate", hostSource: "", sessionId: "", hostMeta: null });
+    window.receive({ type: "accountArchiveUpdate", ok: false, archive: null });
+    check(document.querySelectorAll(".g-account-card").length === 1 && document.body.textContent.includes("Account A"), "刷新失败和解绑不得清空账号快照");
+    check(window.prefs.page === "ac" && !JSON.stringify(window.prefs).includes("a@e.com"), "页面位置应持久化，账号数据不得进入 Webview 偏好");
     verdict.textContent = "导航、错误筛选、复制白名单、按天请求、单轮轨迹与账号档案已验证";
     verdict.dataset.result = "pass";
   } catch (err) { verdict.textContent = err.message; verdict.dataset.result = "fail"; }
@@ -113,7 +126,7 @@ test("Chromium 离线：完整监控面板只在绑定确认后跳转，请求�
   const dir = fs.mkdtempSync(path.join(tempRoot, "agp-monitor-browser-"));
   try {
     const script = (s) => '<script nonce="fixture">' + s.replace(/<\/script/gi, "<\\/script") + "</script>";
-    const scripts = ["../media/i18n.js", "../../shared/monitor-core.js", "../media/monitor-pages.js", "../media/monitor.js"];
+    const scripts = ["../media/i18n.js", "../../shared/account-core.js", "../../shared/monitor-core.js", "../media/monitor-pages.js", "../media/monitor.js"];
     const html = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'nonce-fixture\'"><main id="app" data-host="ide"></main><output id="verdict"></output>'
       + script("(" + fakeHost + ")()") + scripts.map((f) => script(fs.readFileSync(path.resolve(__dirname, f), "utf8"))).join("") + script("(" + smoke + ")()");
     const file = path.join(dir, "fixture.html"); fs.writeFileSync(file, html);

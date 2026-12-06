@@ -34,7 +34,8 @@
   // 版本 19：隐藏宿主侧栏「Plugins」区里本插件的重复入口（已在「自定义 → Agy-Proxy」菜单里；该区只剩本插件条目时整块隐藏）。
   // 版本 20：会话概览新增「语义优化」区块（提示词优化的 Token 消耗，按 IDE / 客户端分来源，不计入会话 Token）；新对话的今日视图显示今日合计。
   // 版本 23：客户端左下角新增账号条（同源只读 GetUserStatus：显示名、套餐与两项额度），观测随额度一起上报账号白名单字段。
-  const VERSION = "23"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 24：方案 A 账号周额度、独立切号入口及带模型筛选的速度折线面板。
+  const VERSION = "24"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -435,29 +436,51 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 @media (prefers-reduced-motion:no-preference){.agp-speed{animation:agp-spd-in .16s ease-out}}
 @keyframes agp-spd-in{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
 .agp-spd-over{z-index:2147483002}
-.agp-spd-h{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-height:44px;padding:6px 8px 6px 12px;border-bottom:1px solid var(--agp-line);font-size:13px;font-weight:600}
+.agp-spd-h{flex:0 0 auto;display:flex;align-items:center;gap:6px;min-height:44px;padding:6px 8px 6px 12px;border-bottom:1px solid var(--agp-line);font-size:13px;font-weight:600;min-width:0}
+.agp-spd-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-spd-h .agp-aux{flex:none;font-size:10px;white-space:nowrap}
+.agp-spd-back svg{transform:rotate(90deg)}
+.agp-spd-filter{flex:none;display:flex;align-items:center;gap:8px;min-width:0;padding:6px 12px;border-bottom:1px solid var(--agp-line);font-size:11px;color:var(--agp-fg3)}
+.agp-spd-filter select{flex:1;min-width:0;height:28px;padding:3px 6px;border:1px solid var(--agp-line);border-radius:6px;background:var(--agp-tile);color:var(--agp-fg);font:inherit;color-scheme:dark}
+.agp-light .agp-spd-filter select{color-scheme:light}
 .agp-spd-b{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px 12px;overscroll-behavior:contain}
+.agp-spd-b>*{flex-shrink:0}
 .agp-spd-sum{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.agp-spd-sum>div{min-width:0;padding:6px 8px;border-radius:8px;background:var(--agp-tile)}
-.agp-spd-sum b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px;font-weight:600;color:var(--agp-fg);font-variant-numeric:tabular-nums}
-.agp-spd-sum span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;color:var(--agp-fg3)}
-.agp-spd-chart{display:flex;align-items:flex-end;gap:1px;height:56px;padding:4px;border-radius:8px;background:var(--agp-tile)}
-.agp-spd-chart i{flex:1 1 0;min-width:2px;border-radius:2px 2px 0 0;background:var(--agp-accent);opacity:.85}
-.agp-spd-chart i:hover{opacity:1}
-.agp-spd-chart i.agp-err{background:var(--agp-s-out)}
-.agp-spd-list{display:flex;flex-direction:column;gap:2px;margin:0;padding:0;list-style:none}
-.agp-spd-row{padding:6px 8px;border-radius:8px}
+.agp-spd-sum>div{min-width:0;padding:6px;border-radius:7px;background:var(--agp-tile)}
+.agp-spd-value{display:flex;align-items:baseline;gap:3px;min-width:0;white-space:nowrap}
+.agp-spd-value b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;color:var(--agp-fg);font-variant-numeric:tabular-nums}
+.agp-spd-value small{font-size:9px;color:var(--agp-fg3);flex:none}
+.agp-spd-sum>div>span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:10px;color:var(--agp-fg3);margin-top:3px}
+.agp-spd-minor .agp-spd-value b{font-size:12px;font-weight:500}
+.agp-spd-chart{padding:6px;border-radius:8px;background:var(--agp-tile)}
+.agp-spd-metrics{display:flex;align-items:center;gap:4px}
+.agp-spd-metrics .agp-btn{font-size:10px;padding:3px 7px;min-height:24px}
+.agp-spd-metrics .agp-btn[aria-pressed="true"]{color:var(--agp-accent);background:color-mix(in srgb,var(--agp-accent) 12%,transparent);border-color:color-mix(in srgb,var(--agp-accent) 38%,var(--agp-line))}
+.agp-spd-plot{display:block;width:100%;height:104px;overflow:visible}
+.agp-spd-plot text{font:9px system-ui,sans-serif;fill:var(--agp-fg3)}
+.agp-spd-grid{stroke:var(--agp-line);stroke-width:1;stroke-dasharray:3 3}
+.agp-spd-line{fill:none;stroke:var(--agp-accent);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.agp-spd-dot{fill:var(--agp-accent);stroke:var(--agp-tile);stroke-width:1}
+.agp-spd-dot.agp-err{fill:var(--agp-s-out)}
+.agp-spd-empty{min-height:80px;display:flex;align-items:center;justify-content:center}
+.agp-spd-list{display:flex;flex-direction:column;gap:3px;margin:0;padding:0;list-style:none}
+.agp-spd-row{padding:7px 8px;border-radius:8px}
 .agp-spd-row:nth-child(odd){background:var(--agp-tile)}
-.agp-spd-r1{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:11px;color:var(--agp-fg3)}
-.agp-spd-r1 b{color:var(--agp-fg);font-variant-numeric:tabular-nums}
-.agp-spd-r1 .agp-nm{min-width:0;margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agp-spd-r1{display:flex;align-items:baseline;gap:6px;min-width:0;font-size:10px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
 .agp-spd-errtag{color:var(--agp-s-out)}
-.agp-spd-r2{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;gap:4px;margin-top:2px;font-size:11px;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
+.agp-spd-model{--agp-model-color:var(--agp-fg3);display:flex;align-items:center;gap:6px;min-width:0;margin:4px 0}
+.agp-spd-model i{width:6px;height:6px;flex:none;border-radius:50%;background:var(--agp-model-color)}
+.agp-spd-model b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:600;color:var(--agp-fg)}
+.agp-spd-level{flex:none;padding:1px 5px;border-radius:5px;border:1px solid var(--agp-line);font-size:10px;font-weight:600;color:var(--agp-fg2)}
+.agp-spd-model.g-mc-carbon{--agp-model-color:#8b97a8}.agp-spd-model.g-mc-argon{--agp-model-color:#a78bfa}.agp-spd-model.g-mc-neon{--agp-model-color:#ff5d73}.agp-spd-model.g-mc-hydrogen{--agp-model-color:#38bdf8}
+.agp-spd-model.g-mc-claude{--agp-model-color:#d99058}.agp-spd-model.g-mc-flashlite{--agp-model-color:#a3e635}.agp-spd-model.g-mc-flash{--agp-model-color:#34d399}.agp-spd-model.g-mc-pro{--agp-model-color:#fbbf24}
+.agp-spd-r2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) auto;align-items:baseline;gap:5px;font-size:10px;color:var(--agp-fg2);font-variant-numeric:tabular-nums}
 .agp-spd-r2>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.agp-spd-r2 b{font-size:13px;color:var(--agp-fg)}
-.agp-spd-meter{height:3px;margin-top:4px;overflow:hidden;border-radius:2px;background:var(--agp-track)}
-.agp-spd-meter i{display:block;height:100%;border-radius:2px;background:var(--agp-accent)}
-.agp-spd-row.agp-err .agp-spd-meter i{background:var(--agp-s-out)}
+.agp-spd-r2 b{font-size:11px;font-weight:500;color:var(--agp-fg)}
+.agp-spd-r2 [data-active="true"] b{font-size:13px;font-weight:600;color:var(--agp-accent)}
+.agp-spd-r2 small{font-size:10px;color:var(--agp-fg3)}
+.agp-spd-f{flex:none;padding:7px 12px;border-top:1px solid var(--agp-line);font-size:10px;line-height:1.4;color:var(--agp-fg3);user-select:text}
+@container (max-width:270px){.agp-spd-sum{grid-template-columns:repeat(2,minmax(0,1fr))}.agp-spd-r2{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.agp-spd-r2>span:last-child{grid-column:2}}
 .agp-mbar{height:6px;overflow:hidden;border-radius:3px;background:var(--agp-track)}
 .agp-mbar>i{display:block;height:100%;border-radius:3px;background:var(--agp-q)}
 .agp-mrow-s{font-size:11px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
@@ -580,6 +603,11 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-acc-track[data-tone="low"]>i{background:var(--agp-warn)}
 .agp-acc-track[data-tone="crit"]>i{background:var(--agp-crit)}
 .agp-acc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;color:var(--agp-fg3)}
+.agp-acc-name-line{display:flex;align-items:center;gap:7px;min-width:0}.agp-acc-name-line b{flex:1;min-width:0}.agp-acc-name-line .agp-acc-plan{flex:none}
+.agp-acc-plan[data-tier="pro"]{color:var(--agp-accent);background:color-mix(in srgb,var(--agp-accent) 12%,transparent)}
+.agp-acc-plan[data-tier="ultra"]{color:var(--agp-src-ide);background:color-mix(in srgb,var(--agp-src-ide) 12%,transparent)}
+.agp-acc-pop{overflow-y:auto;overscroll-behavior:contain}.agp-acc-row-h b{font-weight:600}.agp-acc-row+.agp-acc-row{padding-top:9px;border-top:1px solid var(--agp-line)}
+.agp-acc-row[data-family="claude"] .agp-acc-track[data-tone="ok"]>i{background:var(--agp-src-ide)}
 .agp-acc-up{overflow-wrap:anywhere}
 .agp-acc-f{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .agp-acc-f .agp-btn:disabled{opacity:.45;cursor:default}
@@ -755,6 +783,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   let quotaRequest = 0;
   async function loadQuota() {
     const attempt = ++quotaRequest;
+    const accountKey = AccountCore && AccountCore.accountKey(state.account);
     const core = findHostCore();
     if (!core) {
       // 不把同时加载此脚本、但从未出现聊天窗格的设置页误认作第二个账户来源。
@@ -765,6 +794,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     try {
       const r = await core.cloudCodeService.retrieveUserQuotaSummary(undefined, false);
       if (attempt !== quotaRequest || state.destroyed) return;
+      if (AccountCore && accountKey !== AccountCore.accountKey(state.account)) return;
       const groups = Core.normalizeQuota(r && r.response ? r.response : r);
       state.quota = groups;
       state.quotaAt = Date.now();
@@ -823,6 +853,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       const json = await res.json();
       if (attempt !== accountRequest || state.destroyed) return false;
       const norm = AccountCore.normalizeUserStatus(json);
+      // 登录身份变化时清空旧分组，避免把上一账号的周限归给新账号。
+      if (AccountCore.accountKey(state.account) !== (norm.ok ? AccountCore.accountKey(norm.account) : "")) {
+        state.quota = []; state.quotaAt = 0; state.quotaError = true; ++quotaRequest;
+      }
       state.account = norm.ok ? norm.account : null;
       state.accountError = !norm.ok;
       state.accountAt = norm.ok ? Date.now() : 0;
@@ -1964,7 +1998,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   // 左侧放不下（IDE 窄栏）时覆盖在弹层上，标题栏换成「返回概览」。挂在 body 上：弹层有 container-type，固定定位的子元素会被它截住
   // ============================================================
 
-  const SPEED_W = 300;
+  const SPEED_W = 316;
   /** @type {HTMLElement | null} */
   let speedEl = null;
   /** @type {{ id: string, data: any, missing: boolean } | null} */
@@ -1993,61 +2027,97 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (tileEl) /** @type {HTMLElement} */ (tileEl).focus({ preventScroll: true });
   }
 
-  /** 中位数（空数组为 null） @param {number[]} list */
-  function median(list) {
-    if (!list.length) return null;
-    const a = list.slice().sort((x, y) => x - y);
-    const m = Math.floor(a.length / 2);
-    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  /** 原生 SVG 折线：缺测位置断线，真实零仍落在零轴，单点也可查看。 */
+  function speedChart(rows, metric) {
+    const sample = rows.slice(-60);
+    const values = sample.map((r) => metric === "ttft" ? isNum(r.ttftMs) && r.ttftMs >= 0 ? r.ttftMs / 1000 : null : isNum(r.tps) && r.tps >= 0 ? r.tps : null);
+    const measured = values.filter(isNum);
+    if (!measured.length) return h("p", { class: "agp-note agp-spd-empty", text: L("speedNoMetric") });
+    const rawMax = Math.max(...measured);
+    const step = rawMax > 0 ? Math.pow(10, Math.floor(Math.log10(rawMax))) : 1;
+    const max = rawMax > 0 ? Math.ceil(rawMax / step) * step : 1;
+    const unit = metric === "ttft" ? "s" : "tok/s";
+    const first = sample[0], last = sample.at(-1);
+    const timed = sample.every((r, i) => isNum(r.tsMs) && r.tsMs > 0 && (!i || r.tsMs >= sample[i - 1].tsMs)) && last.tsMs > first.tsMs;
+    const svg = svgEl("svg", { class: "agp-spd-plot", viewBox: "0 0 290 104", role: "img", "aria-label": L("speedPlotHint", { n: sample.length, unit }) });
+    const add = (tag, attrs, text) => { const el = svgEl(tag, attrs); if (text !== undefined) el.textContent = text; svg.appendChild(el); return el; };
+    for (const p of [0, 0.5, 1]) {
+      const y = 80 - p * 66;
+      add("line", { x1: 34, y1: y, x2: 284, y2: y, class: "agp-spd-grid" });
+      const value = max * p;
+      add("text", { x: 29, y: y + 3, "text-anchor": "end" }, value >= 1000 ? Core.formatTokens(value, "en") : Number(value.toPrecision(3)).toString());
+    }
+    const points = sample.map((row, i) => ({ row, value: values[i],
+      x: 35 + (sample.length === 1 ? 0.5 : timed ? (row.tsMs - first.tsMs) / (last.tsMs - first.tsMs) : i / (sample.length - 1)) * 248,
+      y: values[i] === null ? null : 80 - values[i] / max * 66 }));
+    let segment = [];
+    const flush = () => { if (segment.length > 1) add("polyline", { points: segment.join(" "), class: "agp-spd-line" }); segment = []; };
+    for (const p of points) {
+      if (p.value === null) { flush(); continue; }
+      segment.push(p.x.toFixed(1) + "," + p.y.toFixed(1));
+    }
+    flush();
+    for (const p of points) {
+      if (p.value === null) continue;
+      const label = L("turnN", { n: p.row.n }) + " · " + (p.row.model || "—") + " · " + p.value.toFixed(metric === "ttft" ? 2 : 1) + " " + unit + (p.row.error ? " · " + L("eventFailed") : "");
+      const dot = add("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 2.5, class: "agp-spd-dot" + (p.row.error ? " agp-err" : "") });
+      const title = svgEl("title", {}); title.textContent = label; dot.appendChild(title);
+    }
+    add("text", { x: 34, y: 99 }, timed ? Core.formatClock(first.tsMs) : "#" + first.n);
+    add("text", { x: 284, y: 99, "text-anchor": "end" }, timed ? Core.formatClock(last.tsMs) : "#" + last.n);
+    return svg;
   }
 
-  /** 侧栏内容：摘要统计、逐轮速度柱图、逐轮列表（最新在前）与口径说明 @param {any} d /v1/turns 的结果 @param {boolean} over 是否覆盖在弹层上 */
+  /** 筛选联动统计、折线和列表；标题、模型选择与口径页脚固定，中间只有一个滚动区。 */
   function speedBody(d, over) {
+    const all = d && Array.isArray(d.rows) ? d.rows : null;
+    const selected = state.open?.speedModel || "";
+    const metric = state.open?.speedMetric === "ttft" ? "ttft" : "tps";
+    const rows = all ? all.filter((r) => !selected || r.model === selected) : [];
     const head = h("div", { class: "agp-spd-h" },
-      icon("bolt", 14, "agp-k-acc"), h("span", { text: L("speedTitle") }), h("span", { class: "agp-grow" }),
-      d && d.total ? h("span", { class: "agp-aux", text: L("turnsCount", { n: d.total }) }) : null,
-      over
-        ? h("button", { type: "button", class: "agp-btn", "data-sact": "close" }, L("speedBack"))
-        : h("button", { type: "button", class: "agp-ib", "data-sact": "close", "aria-label": L("close"), title: L("close") }, icon("close", 16)));
-    const rows = d && Array.isArray(d.rows) ? d.rows : null;
-    const measured = rows ? rows.filter((r) => isNum(r.tps)) : [];
-    if (!rows || !measured.length) {
-      const text = state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : !speedData ? L("loading") : rows ? L("speedEmpty") : L("noData");
-      return [head, h("div", { class: "agp-spd-b" }, h("p", { class: "agp-note", text }))];
+      icon("bolt", 14, "agp-k-acc"), h("span", { class: "agp-spd-title", text: L("speedTitle"), title: L("speedTitle") }), h("span", { class: "agp-grow" }),
+      all ? h("span", { class: "agp-aux", text: L("speedCount", { n: rows.length }), title: L("turnsCount", { n: d.total }) }) : null,
+      h("button", { type: "button", class: "agp-ib" + (over ? " agp-spd-back" : ""), "data-sact": "close", "data-fkey": "speed:close",
+        "aria-label": L(over ? "speedBack" : "close"), title: L(over ? "speedBack" : "close") }, icon(over ? "chevDown" : "close", 16)));
+    const models = Array.from(new Set((all || []).map((r) => r.model).concat(selected).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    const controls = h("label", { class: "agp-spd-filter" }, h("span", { text: L("model") }),
+      h("select", { "data-speed-model": "true", "data-fkey": "speed:model", "aria-label": L("speedAllModels") },
+        [["", L("speedAllModels")]].concat(models.map((m) => [m, m])).map(([value, label]) => h("option", { value, selected: selected === value }, label))));
+    const foot = h("footer", { class: "agp-spd-f", text: L("speedNote"), title: L("speedNote") });
+    if (!all || !rows.length) {
+      const text = state.bridgeDown ? bridgeDownText() : state.bridges.length > 1 ? L("bridgeAmbiguous") : !speedData ? L("loading") : !all ? L("noData") : selected ? L("speedNoModel") : L("speedEmpty");
+      return [head, controls, h("div", { class: "agp-spd-b" }, h("p", { class: "agp-note", text })), foot];
     }
-    // 摘要：均值按输出 Token ÷ 生成总时长加权（与会话均值同口径），其余为逐轮速度的中位数 / 最快 / 最慢
-    let out = 0, dec = 0, ttft = 0, ttftN = 0, gen = 0;
-    for (const r of rows) {
-      if (isNum(r.output) && isNum(r.decodeMs) && r.decodeMs > 0) { out += r.output; dec += r.decodeMs; }
-      if (isNum(r.ttftMs)) { ttft += r.ttftMs; ttftN += 1; }
-      gen += (isNum(r.ttftMs) ? r.ttftMs : 0) + (isNum(r.decodeMs) ? r.decodeMs : 0);
-    }
-    const tpsList = measured.map((r) => r.tps);
-    const max = Math.max(...tpsList);
-    const stat = (label, value) => h("div", null, h("b", { text: value }), h("span", { text: label }));
+    const stats = Core.speedStats(rows);
+    const stat = (label, value, unit = "", minor = false) => h("div", { class: minor ? "agp-spd-minor" : "", title: label + " · " + value + " " + unit },
+      h("div", { class: "agp-spd-value" }, h("b", { text: value }), unit ? h("small", { text: unit }) : null), h("span", { text: label }));
     const sum = h("div", { class: "agp-spd-sum" },
-      stat(L("speedAvg"), `${Core.formatSpeed(dec > 0 ? Math.round((out / dec) * 10000) / 10 : null)} tok/s`),
-      stat(L("speedMedian"), Core.formatSpeed(median(tpsList))),
-      stat(L("speedMax"), Core.formatSpeed(max)),
-      stat(L("speedMin"), Core.formatSpeed(Math.min(...tpsList))),
-      stat(L("speedTtftAvg"), `${Core.formatSeconds(ttftN ? ttft / ttftN : null)} s`),
-      stat(L("speedGenTotal"), fmtDur(gen)));
-    // 柱图：最近 60 轮（每柱至少约 3px），出错的轮次用输出色标出；悬停看数值
-    const chartRows = rows.slice(-60);
-    const chart = h("div", { class: "agp-spd-chart", role: "img", "aria-label": L("speedTitle") },
-      chartRows.map((r) => h("i", { class: r.error ? "agp-err" : null, style: { height: `${isNum(r.tps) && max > 0 ? Math.max(3, (r.tps / max) * 100).toFixed(1) : 3}%` }, title: `${L("turnN", { n: r.n })} · ${Core.formatSpeed(r.tps)} tok/s` })));
-    const dur = (r) => (isNum(r.ttftMs) || isNum(r.decodeMs) ? `${Core.formatSeconds((r.ttftMs || 0) + (r.decodeMs || 0))}s` : "—");
-    const list = h("ol", { class: "agp-spd-list", "aria-label": L("speedTitle") }, rows.slice().reverse().map((r) => h("li", { class: `agp-spd-row${r.error ? " agp-err" : ""}` },
-      h("div", { class: "agp-spd-r1" }, h("b", { text: `#${r.n}` }), h("span", { text: isNum(r.tsMs) ? Core.formatClock(r.tsMs) : "—" }), r.error ? h("span", { class: "agp-spd-errtag", text: L("eventFailed") }) : null, h("span", { class: "agp-nm", text: r.model || "—", title: r.model || "" })),
-      h("div", { class: "agp-spd-r2" },
-        h("span", null, h("b", { text: Core.formatSpeed(r.tps) }), " tok/s"),
-        h("span", { title: L("ttft"), text: `${L("ttft")} ${isNum(r.ttftMs) ? Core.formatSeconds(r.ttftMs) + "s" : "—"}` }),
-        h("span", { title: L("speedDur"), text: `${L("speedDur")} ${dur(r)}` }),
-        h("span", { title: L("speedOut"), text: `${L("speedOut")} ${isNum(r.output) ? tok(r.output) : "—"}` })),
-      h("div", { class: "agp-spd-meter", "aria-hidden": "true" }, h("i", { style: { width: `${isNum(r.tps) && max > 0 ? ((r.tps / max) * 100).toFixed(1) : 0}%` } })))));
-    return [head, h("div", { class: "agp-spd-b" }, sum, chart, list,
-      d.truncated ? h("p", { class: "agp-note", text: L("recentTurns", { n: rows.length }) }) : null,
-      h("p", { class: "agp-note", text: L("speedNote") }))];
+      stat(L("speedAvg"), Core.formatSpeed(stats.mean), "tok/s"),
+      stat(L("speedMedian"), Core.formatSpeed(stats.median), "tok/s"),
+      stat(L("speedTtftAvg"), Core.formatSeconds(stats.ttftMs), "s"),
+      stat(L("speedMax"), Core.formatSpeed(stats.max), "tok/s", true),
+      stat(L("speedMin"), Core.formatSpeed(stats.min), "tok/s", true),
+      stat(L("speedGenTotal"), isNum(stats.durationMs) ? (stats.partialTime ? "≥" : "") + fmtDur(stats.durationMs) : "—", "", true));
+    const metricButtons = h("div", { class: "agp-spd-metrics", role: "group", "aria-label": L("speedMetric") },
+      [["tps", "speedMetricTps"], ["ttft", "speedMetricTtft"]].map(([value, label]) => h("button", { type: "button", class: "agp-btn",
+        "data-sact": "metric", "data-metric": value, "data-fkey": "speed:metric:" + value, "aria-pressed": String(metric === value) }, L(label))));
+    const chart = h("div", { class: "agp-spd-chart" }, metricButtons, speedChart(rows, metric));
+    const list = h("ol", { class: "agp-spd-list", "aria-label": L("speedTitle") }, rows.slice().reverse().map((r) => {
+      const model = Core.modelStyle(r.model);
+      const duration = isNum(r.ttftMs) || isNum(r.decodeMs) ? Core.formatSeconds((r.ttftMs || 0) + (r.decodeMs || 0)) + " s" : "—";
+      return h("li", { class: "agp-spd-row" + (r.error ? " agp-err" : ""), "data-turn": String(r.n) },
+        h("div", { class: "agp-spd-r1" }, h("span", { text: "#" + r.n }), h("span", { text: isNum(r.tsMs) ? Core.formatClock(r.tsMs) : "—" }),
+          r.error ? h("span", { class: "agp-spd-errtag", text: L("eventFailed") }) : null),
+        h("div", { class: "agp-spd-model " + model.cls, title: r.model || "" }, h("i", { "aria-hidden": "true" }), h("b", { text: model.base }),
+          model.level ? h("span", { class: "agp-spd-level", text: model.level, title: L("thinkingLevel") + " · " + model.level }) : null),
+        h("div", { class: "agp-spd-r2" },
+          h("span", { "data-active": String(metric === "tps") }, h("b", { text: Core.formatSpeed(r.tps) }), " tok/s"),
+          h("span", { "data-active": String(metric === "ttft"), title: L("ttft") + " · " + Core.formatSeconds(r.ttftMs) + " s · " + L("speedDur") + " " + duration },
+            h("small", { text: "TTFT " }), h("b", { text: isNum(r.ttftMs) ? Core.formatSeconds(r.ttftMs) + " s" : "—" })),
+          h("span", { title: L("speedOut") }, h("small", { text: L("speedOut") + " " }), isNum(r.output) ? tok(r.output) : "—")));
+    }));
+    return [head, controls, h("div", { class: "agp-spd-b", tabindex: "0" }, sum, chart, list,
+      d.truncated ? h("p", { class: "agp-note", text: L("recentTurns", { n: all.length }) }) : null), foot];
   }
 
   /** 侧栏是否左侧放得下（放不下时覆盖在弹层上） */
@@ -2060,12 +2130,23 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (!want) { if (speedEl) { speedEl.remove(); speedEl = null; } return; }
     const d = speedData && speedData.id === o.pane.id ? speedData.data : null;
     const over = !speedFitsLeft();
-    const key = JSON.stringify([state.lang, isLight(), over, state.bridgeDown, state.bridges.length, speedData && speedData.id === o.pane.id ? (d ? [d.sampledAt, d.total, d.rows.length] : speedData.missing) : "loading"]);
+    const key = JSON.stringify([state.lang, isLight(), over, state.bridgeDown, state.bridges.length, o.speedModel || "", o.speedMetric || "tps", speedData && speedData.id === o.pane.id ? (d ? [d.sampledAt, d.total, d.rows.length] : speedData.missing) : "loading"]);
     if (!speedEl) {
       speedEl = h("div", { role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("speedTitle") });
       speedEl.addEventListener("click", (e) => {
         const b = e.target instanceof Element ? e.target.closest("[data-sact]") : null;
         if (b && b.getAttribute("data-sact") === "close") closeSpeed();
+        else if (b && b.getAttribute("data-sact") === "metric" && state.open) {
+          state.open.speedMetric = b.getAttribute("data-metric") === "ttft" ? "ttft" : "tps";
+          renderSpeed();
+        }
+      });
+      speedEl.addEventListener("change", (e) => {
+        if (e.target instanceof Element && e.target.matches("[data-speed-model]") && state.open) {
+          e.stopPropagation();
+          state.open.speedModel = e.target.value;
+          renderSpeed();
+        }
       });
       // 侧栏里的按键不交给宿主的全局快捷键；Esc 由文档级监听统一处理
       speedEl.addEventListener("keydown", (e) => { if (e.key !== "Escape") e.stopPropagation(); });
@@ -2074,11 +2155,15 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     speedEl.className = `agp-scope agp-pop agp-speed${over ? " agp-spd-over" : ""}${isLight() ? " agp-light" : ""}`;
     if (speedEl.getAttribute("data-key") !== key) {
       const prev = speedEl.querySelector(".agp-spd-b");
-      const top = prev ? prev.scrollTop : 0;
+      const filter = o.speedModel || "";
+      const top = prev && speedEl.getAttribute("data-model") === filter ? prev.scrollTop : 0;
+      const focusKey = speedEl.contains(document.activeElement) ? document.activeElement.getAttribute("data-fkey") : null;
       speedEl.replaceChildren(...speedBody(d, over));
       const next = speedEl.querySelector(".agp-spd-b");
       if (next) next.scrollTop = top;
       speedEl.setAttribute("data-key", key);
+      speedEl.setAttribute("data-model", filter);
+      if (focusKey) Array.from(speedEl.querySelectorAll("[data-fkey]")).find((el) => el.getAttribute("data-fkey") === focusKey)?.focus({ preventScroll: true });
     }
     positionSpeed();
   }
@@ -3402,17 +3487,23 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return best;
   }
 
-  /** 剩余比例（0-100 整数）：月度总额缺失或为 0 时为 null，界面显示「—」而不是 0% */
-  function creditPct(credits) {
-    if (!credits || !Number.isFinite(credits.monthly) || credits.monthly <= 0 || !Number.isFinite(credits.available)) return null;
-    return Math.max(0, Math.min(100, Math.round((credits.available / credits.monthly) * 100)));
+  /** 周额度直接复用 qw 的宿主分组；月度 credits 不再参与周限百分比。 */
+  function accountWeeks() {
+    const gemini = state.quota.find((g) => g.id === "gemini");
+    const claude = state.quota.find((g) => g.id === "3p" || g.id === "claude");
+    return [{ id: "gemini", label: L("accountGeminiWeek"), slot: gemini && gemini.week },
+      { id: "claude", label: L("accountClaudeWeek"), slot: claude && claude.week, shared: claude && claude.id === "3p" }];
   }
-  /** 档位沿用 account-core 的阈值（<20% 告急、<50% 偏低）；核心缺失时不加档位色 */
-  const creditTone = (credits) => (AccountCore && credits ? AccountCore.accountTone({ credits: { prompt: credits } }) : null);
+  function accountWeekPct(slot) { return slot && !slot.disabled && isNum(slot.frac) ? Math.round(slot.frac * 100) : null; }
+  function accountWeekTone(slot) { const p = accountWeekPct(slot); return p === null ? "" : p < 20 ? "crit" : p < 50 ? "low" : "ok"; }
+  function accountPlan(plan) {
+    const tier = AccountCore && AccountCore.planTier ? AccountCore.planTier(plan) : /ultra/i.test(plan?.id || "") ? "ultra" : /pro/i.test(plan?.id || "") ? "pro" : "unknown";
+    return { tier, label: L({ ultra: "accountUltra", pro: "accountPro", free: "accountFree", unknown: "unknown" }[tier]) };
+  }
 
-  /** 账号条：外层沿用宿主按钮类名（尺寸 / 圆角 / 悬停 / 深浅色），内部结构由 .agp-acc-* 自绘 */
+  /** 外层沿用宿主按钮，内部只展示身份与两组周限，不添加第二套导航。 */
   function buildAccountChip(hostBtn) {
-    const chip = h("button", { type: "button", class: `${hostBtn.className} agp-acc`, "data-agp": "account", "data-lang": state.lang,
+    const chip = h("button", { type: "button", class: hostBtn.className + " agp-acc", "data-agp": "account", "data-lang": state.lang,
       title: L("accountTitle"), "aria-haspopup": "dialog", "aria-expanded": "false" },
       h("span", { class: "agp-acc-ava", "aria-hidden": "true", "data-agp-acc": "ava" }),
       h("span", { class: "agp-acc-txt" },
@@ -3420,42 +3511,39 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         h("span", { class: "agp-acc-sub" },
           h("span", { class: "agp-acc-plan", "data-agp-acc": "plan" }),
           h("span", { class: "agp-acc-bars" },
-            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-prompt", "aria-hidden": "true" }, h("i")),
-            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-flow", "aria-hidden": "true" }, h("i")),
+            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-gemini", "aria-hidden": "true" }, h("i")),
+            h("span", { class: "agp-acc-bar", "data-agp-acc": "bar-claude", "aria-hidden": "true" }, h("i")),
             h("span", { class: "agp-acc-pct", "data-agp-acc": "pct" })))));
     chip.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggleAccountPop(); });
     return chip;
   }
 
-  /** 同步账号条文本（只在变化时写 DOM：宿主布局频繁重排，多余写入会触发额外渲染） */
   function updateAccountChip() {
     if (!accountChip) return;
     const a = state.account;
-    const name = (a && a.name) || L("accountTitle");
-    const plan = (a && a.plan && a.plan.name) || L("accountFree");
-    const key = JSON.stringify([state.lang, name, plan, a ? [a.initial, a.credits] : null]);
+    const name = a?.name || L("accountTitle");
+    const plan = accountPlan(a?.plan);
+    const weeks = accountWeeks();
+    const key = JSON.stringify([state.lang, name, plan, a?.email, a?.initial, weeks, state.quotaAt, state.quotaError]);
     if (key === accountChipKey) return;
     accountChipKey = key;
-    const field = (id) => accountChip.querySelector(`[data-agp-acc="${id}"]`);
+    const field = (id) => accountChip.querySelector('[data-agp-acc="' + id + '"]');
     const put = (id, text) => { const el = field(id); if (el && el.textContent !== text) el.textContent = text; };
-    put("ava", (a && a.initial) || "?");
-    put("name", name);
-    put("plan", plan);
-    const prompt = creditPct(a && a.credits && a.credits.prompt);
-    const flow = creditPct(a && a.credits && a.credits.flow);
-    put("pct", prompt === null ? "—" : `${prompt}%`);
-    // 两段小进度条：宽度按剩余比例写，档位交给 CSS 的 data-tone
-    for (const [which, credits, pct] of [["prompt", a && a.credits && a.credits.prompt, prompt], ["flow", a && a.credits && a.credits.flow, flow]]) {
-      const bar = field(`bar-${which}`);
-      if (!bar) continue;
-      const fill = bar.firstElementChild;
-      if (fill) fill.style.width = `${pct === null ? 0 : pct}%`;
-      const tone = creditTone(credits);
-      if (tone) bar.setAttribute("data-tone", tone); else bar.removeAttribute("data-tone");
+    put("ava", a?.initial || "?"); put("name", name); put("plan", plan.label);
+    field("plan")?.setAttribute("data-tier", plan.tier);
+    const labels = [];
+    for (const w of weeks) {
+      const p = accountWeekPct(w.slot);
+      const bar = field("bar-" + w.id);
+      if (bar?.firstElementChild) bar.firstElementChild.style.width = (p === null ? 0 : p) + "%";
+      if (bar) bar.setAttribute("data-tone", accountWeekTone(w.slot));
+      labels.push(w.label + " " + (p === null ? "—" : p + "%"));
     }
-    const label = `${L("accountTitle")} · ${name} · ${plan}`;
-    if (accountChip.getAttribute("aria-label") !== label) accountChip.setAttribute("aria-label", label);
-    if (accountChip.getAttribute("title") !== label) accountChip.setAttribute("title", label);
+    put("pct", weeks.map((w) => { const p = accountWeekPct(w.slot); return p === null ? "—" : p + "%"; }).join(" / "));
+    const label = [L("accountTitle"), name, plan.label, ...labels].join(" · ");
+    accountChip.setAttribute("aria-label", label); accountChip.setAttribute("title", label);
+    // 浮层打开时同步新采样；重建函数会恢复焦点与滚动位置。
+    if (accountPop) openAccountPop();
   }
 
   /** 把账号条放到宿主「设置」按钮之前；已经在位就不写 DOM，找不到锚点时等待下次扫描 */
@@ -3491,6 +3579,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     accountPop.style.width = `${width}px`;
     accountPop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 8 - width))}px`;
     accountPop.style.top = "";
+    accountPop.style.maxHeight = Math.max(160, Math.min(innerHeight - 16, r.top - 16)) + "px";
     accountPop.style.bottom = `${Math.max(8, innerHeight - r.top + 6)}px`;
   }
 
@@ -3509,48 +3598,35 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   /** 账号浮层：名称、完整邮箱、套餐 / 状态、两项额度数值与进度条、三个动作；Esc 或点击外部关闭 */
   function openAccountPop() {
+    const wasOpen = Boolean(accountPop);
+    const focused = accountPop && accountPop.contains(document.activeElement) ? document.activeElement.getAttribute("data-fkey") : null;
+    const scrollTop = accountPop ? accountPop.scrollTop : 0;
     closeAccountPop(false);
     if (!accountChip || !accountChip.isConnected) return;
     const a = state.account;
-    const plan = (a && a.plan) || {};
-    const credits = (a && a.credits) || {};
-    const fmt = (v) => (Number.isFinite(v) ? Core.formatCount(v) : null);
-    const row = (label, c) => {
-      const pct = creditPct(c);
-      const tone = creditTone(c);
-      const nums = c && (fmt(c.available) !== null || fmt(c.monthly) !== null)
-        ? L("accountFull", { a: fmt(c.available) ?? "—", m: fmt(c.monthly) ?? "—" })
-        : "—";
-      return h("div", { class: "agp-acc-row" },
-        h("div", { class: "agp-acc-row-h" }, h("b", { text: label }), h("span", { class: "agp-acc-nums", text: nums })),
-        h("span", { class: "agp-acc-track", "data-tone": tone || undefined, "aria-hidden": "true" }, h("i", { style: { width: `${pct === null ? 0 : pct}%` } })),
-        h("div", { class: "agp-acc-meta", text: pct === null ? "—" : L("accountLeft", { p: pct }) }));
+    const plan = accountPlan(a?.plan);
+    const row = (w) => {
+      const p = accountWeekPct(w.slot);
+      const slot = w.slot;
+      const reset = slot && isNum(slot.resetMs) ? new Date(slot.resetMs).toLocaleString(state.lang === "zh" ? "zh-CN" : state.lang) : "—";
+      return h("div", { class: "agp-acc-row", "data-family": w.id, title: w.shared ? L("accountSharedQuota") : w.label },
+        h("div", { class: "agp-acc-row-h" }, h("b", { text: w.label }), h("span", { class: "agp-acc-nums", text: slot?.disabled ? L("accountQuotaDisabled") : p === null ? "—" : L("accountLeft", { p }) })),
+        p === null ? null : h("span", { class: "agp-acc-track", "data-tone": accountWeekTone(slot), "aria-hidden": "true" }, h("i", { style: { width: p + "%" } })),
+        h("div", { class: "agp-acc-meta", text: L("accountReset", { time: reset }) }));
     };
     const head = h("div", { class: "agp-acc-pop-h" },
-      h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: (a && a.initial) || "?" }),
+      h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: a?.initial || "?" }),
       h("div", { class: "agp-acc-pop-id" },
-        h("b", { text: (a && a.name) || L("accountTitle") }),
-        h("span", { class: "agp-acc-mail", text: (a && a.email) || L("accountUnknown") })));
-    const meta = h("div", { class: "agp-acc-meta" },
-      h("span", { class: "agp-acc-plan", text: plan.name || L("accountFree"), title: L("accountPlan") }),
-      h("span", { text: plan.id || plan.name ? L("accountSubscribed") : L("accountFree") }),
-      plan.upgradeText ? h("span", { class: "agp-acc-up", text: `${L("accountUpgrade")} · ${plan.upgradeText}` }) : null);
-    // 「设置」直接转发点击宿主原按钮：不复制宿主的设置入口，也不猜它打开哪一页
-    const openBtn = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-open" }, icon("dashboard", 14), L("accountOpenPage"));
+        h("div", { class: "agp-acc-name-line" }, h("b", { text: a?.name || L("accountTitle") }), h("span", { class: "agp-acc-plan", "data-tier": plan.tier, text: plan.label })),
+        h("span", { class: "agp-acc-mail", text: a?.email || L("accountUnknown") })));
+    const openBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-open" }, icon("dashboard", 14), L("accountOpenPage"));
     openBtn.addEventListener("click", () => { closeAccountPop(false); openNavView(NAV_VIEWS[1].tool); });
-    const setBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-set" }, icon("tune", 14), L("accountSettings"));
-    setBtn.addEventListener("click", () => { const origin = accountAnchor; closeAccountPop(true); if (origin && origin.isConnected) origin.click(); });
     const switchBtn = h("button", { type: "button", class: "agp-btn", disabled: true, title: L("accountSwitchHint"), "aria-disabled": "true" }, L("accountSwitch"));
-    const foot = h("div", { class: "agp-acc-f" }, openBtn, setBtn, switchBtn);
-    const stamp = a && state.accountAt
-      ? h("div", { class: "agp-acc-meta", text: L("accountSampled", { time: new Date(state.accountAt).toLocaleString(document.documentElement.lang || undefined) }) })
-      : h("div", { class: "agp-acc-meta", text: state.accountError ? L("accountError") : L("accountLoading") });
-    accountPop = h("div", { class: `agp-scope agp-acc-pop${isLight() ? " agp-light" : ""}`, role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
-      head, meta,
-      h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") },
-        row(L("accountPromptCredits"), credits.prompt), row(L("accountFlowCredits"), credits.flow)),
-      foot, stamp);
-    // 面板内的点击与按键不交给宿主（例如输入框抢焦点）；Esc 由这里与文档级监听共同处理
+    const at = state.quotaAt || state.accountAt;
+    const stamp = h("div", { class: "agp-acc-meta", text: state.quotaError ? L("quotaUnavailable") : at ? L("accountSampled", { time: new Date(at).toLocaleString(state.lang === "zh" ? "zh-CN" : state.lang) }) : L("accountLoading") });
+    accountPop = h("div", { class: "agp-scope agp-acc-pop" + (isLight() ? " agp-light" : ""), role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
+      head, stamp, h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") }, accountWeeks().map(row)),
+      h("div", { class: "agp-acc-f" }, openBtn, switchBtn));
     accountPop.addEventListener("click", (e) => e.stopPropagation());
     accountPop.addEventListener("keydown", (e) => {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAccountPop(true); return; }
@@ -3558,8 +3634,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     });
     document.body.appendChild(accountPop);
     positionAccountPop();
+    accountPop.scrollTop = scrollTop;
     accountChip.setAttribute("aria-expanded", "true");
-    openBtn.focus({ preventScroll: true });
+    const again = focused ? accountPop.querySelector('[data-fkey="' + CSS_ESCAPE(focused) + '"]') : null;
+    if (again) again.focus({ preventScroll: true }); else if (!wasOpen) openBtn.focus({ preventScroll: true });
   }
 
   function scan() {

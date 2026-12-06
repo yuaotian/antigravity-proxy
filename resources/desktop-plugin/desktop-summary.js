@@ -245,14 +245,15 @@ function createDesktopSummary(opts = {}) {
     if (!bridge) return { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null };
     const meta = bridge.readHostMeta("desktop", id);
     // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
-    try { const accs = meta?.account ? [meta.account] : meta?.accounts || []; if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+    try { const accs = AccountArchive.accountsFromMeta(meta); if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
     return meta;
   },
     // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录
     getAccountArchive: () => { try { return accountArchive.list(); } catch { return []; } },
-    clearAccountArchive: () => { try { accountArchive.clear(); } catch { /* ignore */ } },
-    // 「请求事件」按天取数：聊天请求元数据（不读正文列）与语义优化请求日志（本机 7 天），供监控页消息通道使用
+    clearAccountArchive: () => accountArchive.clear(),
+    // 「请求事件」：30 天元数据与标题索引；语义优化正文仍只保留 7 天。
     requestsForDay: (date) => { try { return data.requestsForDay(date); } catch { return null; } },
+    getRequestsIndex: () => { try { return data.requestIndex(optimizer.requestLogDays?.() || [], optimizer.requestLogCoverage?.()); } catch { return null; } },
     // 单轮轨迹（用户输入、思考摘要、工具调用与错误）：桌面端与 IDE 共用同一份只读解析
     getChatTurn: (sessionId, gen) => { try { return data.turnTrace ? data.turnTrace(sessionId, gen) : null; } catch { return null; } },
     // 语言服务器会话内容：用户输入与助手最终回复；未启动或读取失败时由页面显示不可用
@@ -263,7 +264,7 @@ function createDesktopSummary(opts = {}) {
       return { ok: true, user: matched.user, reply: matched.reply, sampledAt: state.sampledAt };
     },
     requestLogDays: () => { try { return optimizer.requestLogDays ? optimizer.requestLogDays() : null; } catch { return null; } },
-    requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, opts) : null; } catch { return null; } },
+    requestLogList: (date, opts) => { try { return optimizer.requestLogList ? optimizer.requestLogList(date, { ...opts, titles: (ids) => data.sessionTitles(ids) }) : null; } catch { return null; } },
     requestLogItem: (date, id) => { try { return optimizer.requestLogItem ? optimizer.requestLogItem(date, id) : null; } catch { return null; } },
     start() {
       if (closed) return Promise.reject(new Error("closed"));
