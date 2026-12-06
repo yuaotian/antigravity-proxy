@@ -80,7 +80,7 @@ test("切换结果：核验一致显示目标名称；不一致或失败给恢�
 
 test("不支持时只显示原因、不出现任何切换按钮（IDE 面板 / 未核验版本）", () => {
   const ide = harness({ supported: false, reason: "ideHost", saved: [], currentId: "", busy: false, last: null, backup: null });
-  assert.match(ide.text(), /Antigravity Desktop session monitor only/);
+  assert.match(ide.text(), /needs the IDE agy backend/, "IDE 没有 agy 后台时说明原因");
   assert.equal(ide.find("ac:switch:" + B), undefined);
   assert.equal(ide.find("ac:saveTop"), undefined);
   const old = harness(vault({ supported: false, reason: "unverifiedVersion", version: "2.39.0.0" }));

@@ -1,4 +1,4 @@
-// 审计修复回归：P1-2（桌面工具异常必回包）、P1-3（公告拉取异常复位 in-flight）、N-01 打包闭合
+// 审计修复回归：P1-2（桌面工具异常必回包）、N-01 打包闭合
 "use strict";
 
 const test = require("node:test");
@@ -52,7 +52,7 @@ test("会话轮询：只开侧栏时不短于 30 秒；监控页可见时恢复 
       log: () => {},
       fetcher: async () => ({ status: 200, body: Buffer.from("{}") }),
     });
-    svc.configureTimers({ pollSeconds: 5, announcementSeconds: 0 });
+    svc.configureTimers({ pollSeconds: 5 });
     assert.deepEqual(intervals, [], "没有可见视图时不轮询");
     svc.setSurfaceVisible("ide-sidebar", true);
     assert.equal(intervals.at(-1), 30000);
@@ -67,39 +67,6 @@ test("会话轮询：只开侧栏时不短于 30 秒；监控页可见时恢复 
     svc.dispose();
   } finally {
     global.setInterval = realSet;
-    fs.rmSync(stateDir, { recursive: true, force: true });
-  }
-});
-
-test("P1-3 IDE 公告拉取：处理阶段抛错后必须复位 in-flight，后续刷新不被短路", async () => {
-  const stateDir = tmp("agp-p13-");
-  try {
-    let fetchCount = 0;
-    const logs = [];
-    const svc = new MonitorService({
-      stateDir,
-      sessionReader: new SessionReader({ syntheticProvider: { listCandidates: () => [], readSnapshot: () => null } }),
-      getProxy: () => null,
-      getProxyHealth: () => null,
-      t: (k) => k,
-      log: (level, text) => logs.push(`${level}:${text}`),
-      fetcher: async () => {
-        fetchCount += 1;
-        return { status: 200, body: Buffer.from(JSON.stringify({})) };
-      },
-    });
-    const origIngest = svc.announcements.ingestPayload.bind(svc.announcements);
-    svc.announcements.ingestPayload = () => { throw new Error("ingest boom"); };
-    await assert.doesNotReject(() => svc.fetchAnnouncement({ manual: true }));
-    assert.equal(svc.announcementInFlight, false);
-    assert.ok(logs.some((l) => l.includes("ingest boom")), "异常应写入日志");
-
-    svc.announcements.ingestPayload = origIngest;
-    await svc.fetchAnnouncement({ manual: true });
-    assert.equal(fetchCount, 2, "第二次刷新应正常发起请求，而不是被 in-flight 标志短路");
-    assert.equal(svc.announcementInFlight, false);
-    svc.dispose();
-  } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

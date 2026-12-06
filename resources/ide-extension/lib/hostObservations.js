@@ -136,8 +136,9 @@ class HostObservations {
       const quota = this.quotaOf(s);
       // 与持久化档案共用稳定 ID，前端无需按脱敏邮箱猜测同一账号。
       const id = crypto.createHash("sha256").update(key).digest("hex").slice(0, 16);
+      // avatarUrl 已经过 account-core 白名单（谷歌头像 CDN）；只供后台下载缓存，页面不直接引用
       byKey.set(key, { id, key, name: s.account.name, email: s.account.email, plan: s.account.plan, credits: s.account.credits,
-        sampledAt: at, status: quota.status, groups: quota.groups });
+        avatarUrl: s.account.avatarUrl || "", sampledAt: at, status: quota.status, groups: quota.groups });
     }
     return Array.from(byKey.values()).sort((a, b) => b.sampledAt - a.sampledAt);
   }

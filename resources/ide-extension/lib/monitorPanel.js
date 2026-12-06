@@ -12,7 +12,7 @@
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
-const { AnnouncementCore, SummaryDataMod } = require("./monitorShared");
+const { SummaryDataMod } = require("./monitorShared");
 const { buildUsageView } = require("./usageView");
 
 const VIEW_TYPE = "antigravityProxy.monitor";
@@ -44,6 +44,7 @@ class MonitorPanel {
    * @property {(sessionId: string) => Promise<any>} [getAgentState] 语言服务器会话内容（用户输入与助手最终回复）
    * @property {() => any[]} [getAccountArchive] 多账号档案（只读快照，脱敏邮箱）
    * @property {() => void} [clearAccountArchive] 清空多账号档案
+   * @property {{ status: () => Promise<any>, action: (action: string, id: string) => Promise<{ result: any, vault: any }> }} [accountVault] 多账号切换（与客户端共用登录资料）
    * @property {() => any} [requestLogDays] 语义优化请求日志：有记录的日期
    * @property {() => any} [getRequestsIndex] 近 30 天聊天与语义优化的合并计数
    * @property {(date: string, opts: any) => any} [requestLogList] 语义优化请求日志：某天的摘要列表
@@ -108,7 +109,7 @@ class MonitorPanel {
         icon: this.panel.webview.asWebviewUri(vscode.Uri.joinPath(mediaUri, "icon.png")).toString(),
       },
       styles: ["codicons/codicon.css", "monitor.css"],
-      scripts: ["i18n.js", "account-core.js", "monitor-core.js", "celebration.js", "monitor-pages.js", "monitor.js"],
+      scripts: ["i18n.js", "account-core.js", "monitor-core.js", "monitor-pages.js", "monitor.js"],
       bodyClass: "monitor-body host-ide",
     });
 
@@ -172,17 +173,6 @@ class MonitorPanel {
     }
     if (event.type === "proxyHealth") {
       this.post({ type: "proxyHealthUpdate", proxyHealth: event.proxyHealth });
-      return;
-    }
-    if (event.type === "announcement") {
-      const celebration = event.celebration && event.celebration.targetSurfaceId === SURFACE_ID
-        ? { effectId: event.celebration.effectId, claimKey: event.celebration.claimKey }
-        : null;
-      this.post({
-        type: "announcementUpdate",
-        announcement: event.announcement,
-        celebration,
-      });
     }
   }
 
@@ -199,25 +189,10 @@ class MonitorPanel {
       detailKey: this.detailKey,
       lang: this.deps.lang(),
       monitor: this.withCosts(monitor),
-      announcement: svc.getAnnouncementViewModel(),
       proxyHealth: svc.getProxyHealth(),
     });
     this.webviewReady = true;
     this.detailKey = undefined;
-    // 若面板可见且缓存中有尚未认领的新 regular 公告，首帧就绪后立即尝试一次原子认领
-    if (this.panel.visible) {
-      const claim = svc.announcements.claimVisibleIfPending({
-        isPanelVisible: true,
-        hostId: `${svc.announcements.hostId}:${SURFACE_ID}`,
-      });
-      if (claim.shouldCelebrate) {
-        this.post({
-          type: "announcementUpdate",
-          announcement: claim.viewModel,
-          celebration: { effectId: claim.effectId, claimKey: claim.claimKey },
-        });
-      }
-    }
   }
 
   /**
@@ -282,21 +257,6 @@ class MonitorPanel {
         monitorService.refreshSessions();
         this.pushMonitorState();
         break;
-      case "refreshAnnouncement":
-        await monitorService.fetchAnnouncement({ manual: true });
-        break;
-      case "markAnnouncementRead":
-        monitorService.markAnnouncementRead(String(msg.claimKey || ""));
-        break;
-      case "openAnnouncementLink": {
-        const safeUrl = AnnouncementCore.validateHttpsUrl(msg.url);
-        if (!safeUrl) {
-          this.post({ type: "toast", kind: "warn", text: t("ann.invalidLink") });
-          break;
-        }
-        await vscode.env.openExternal(vscode.Uri.parse(safeUrl));
-        break;
-      }
       case "openSettings":
         this.deps.openSettings();
         break;
@@ -385,12 +345,30 @@ class MonitorPanel {
         break;
       }
       case "getAccountVault":
-      case "accountVaultAction":
-        // 切换账号只作用于桌面客户端的登录资料：IDE 面板明确回「此处不支持」，页面据此显示说明而不是可点按钮
-        this.post({ type: "accountVaultUpdate", action: msg.type === "getAccountVault" ? "status" : String(msg.action || ""),
-          vault: { supported: false, reason: "ideHost", saved: [], currentId: "", busy: false, last: null, backup: null },
-          result: msg.type === "getAccountVault" ? null : { ok: false, reason: "ideHost" } });
+      case "accountVaultAction": {
+        // 多账号切换：IDE 与客户端共用登录资料（agy 后台），由宿主注入的账号服务处理；未注入（旧宿主）时回「不支持」
+        const dep = this.deps.accountVault;
+        const action = msg.type === "getAccountVault" ? "status" : String(msg.action || "");
+        if (!dep) {
+          this.post({ type: "accountVaultUpdate", action, vault: { supported: false, reason: "ideHost", saved: [], currentId: "", busy: false, last: null, backup: null },
+            result: action === "status" ? null : { ok: false, reason: "ideHost" } });
+          break;
+        }
+        // 写操作只认白名单动作与 16 位短 ID，其余一律当作读状态
+        const write = ["save", "switch", "restore", "remove", "login", "loginCancel", "refresh", "refreshAuto"].includes(action);
+        const id = /^[a-f0-9]{16}$/.test(String(msg.id || "")) ? String(msg.id) : "";
+        let vault = null, result = null;
+        try {
+          if (write) { const out = await dep.action(action, id); vault = out.vault; result = out.result; }
+          else vault = await dep.status();
+        } catch { result = write ? { ok: false, reason: "internal" } : null; }
+        this.post({ type: "accountVaultUpdate", action: write ? action : "status", vault, result });
+        // 移除会同步改动档案：一并回推最新档案
+        if (write && action === "remove" && this.deps.getAccountArchive) {
+          try { this.post({ type: "accountArchiveUpdate", archive: this.deps.getAccountArchive() || [], ok: true }); } catch { /* 下次刷新再取 */ }
+        }
         break;
+      }
       case "savePrices":
         // 价目只写用户自定义项；校验由宿主 updateSummaryConfig 统一完成
         await this.saveConfig({ prices: msg.prices });

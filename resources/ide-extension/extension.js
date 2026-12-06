@@ -54,7 +54,7 @@ const { enableSidecar, disableSidecar, isSidecarEnabled } = require("./lib/sidec
 const { MonitorService } = require("./lib/monitorService");
 const { MonitorPanel } = require("./lib/monitorPanel");
 const { SummaryBridge } = require("./lib/summaryBridge");
-const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore, AccountArchive, AgentState } = require("./lib/monitorShared");
+const { SummaryDataMod, SummaryCore, SessionActivity, PriceSync, PromptOptimizerCore, AccountArchive, AccountVault, AccountService, AgentState } = require("./lib/monitorShared");
 const HttpClient = require("./lib/httpClient");
 const { buildUsageView } = require("./lib/usageView");
 
@@ -123,9 +123,8 @@ function activate(context) {
   let sidebar;
   /** @type {LogViewProvider | undefined} */
   let logView;
-  /** 会话监控与公开重置公告服务（宿主侧只读协调器，与日志流解耦） */
+  /** 会话监控服务（宿主侧只读协调器，与日志流解耦） */
   const monitorService = new MonitorService({
-    getProxy,
     getProxyHealth: () => ({
       proxy: getProxy(),
       reach: lastReach,
@@ -134,8 +133,6 @@ function activate(context) {
       patch: guard.check(),
       pendingRestart: isPendingRestart(),
     }),
-    t: tr,
-    log,
   });
   context.subscriptions.push({ dispose: () => monitorService.dispose() });
 
@@ -420,13 +417,15 @@ function activate(context) {
     // 当前面板只读本 IDE 来源，额度与会话绑定、历史用量统计独立。
     getHostMeta: () => {
       const meta = summaryBridge.readHostMeta("ide");
-      // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
-      try { const accs = AccountArchive.accountsFromMeta(meta); if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
+      // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）、后台补头像，并核验切换后是否切到了目标账号
+      accountService.record(meta);
       return meta;
     },
-    // 多账号档案：只读列表与清空；真正切换登录仍需在宿主重新登录
-    getAccountArchive: () => accountArchive.list(),
+    // 多账号档案：列表（带头像 data: 图片）与清空
+    getAccountArchive: () => accountService.archiveList(),
     clearAccountArchive: () => { accountArchive.clear(); },
+    // 多账号切换（IDE 与客户端共用登录资料）：状态与操作；切换成功后刷新 IDE 窗口让 agy 后台用新账号重新拉起
+    accountVault: accountVaultDep,
     getActivity: (id) => SessionActivity.readSessionActivity("ide", id),
     t: tr,
     lang: currentLang,
@@ -437,6 +436,52 @@ function activate(context) {
   const summaryData = new SummaryDataMod.SummaryData();
   // 多账号档案：只存白名单字段与脱敏邮箱；IDE 与桌面客户端共用同一份本地文件
   const accountArchive = AccountArchive.createAccountArchive({ file: path.join(require("os").homedir(), ".gemini", "antigravity-proxy", "account-archive.json") });
+  // 多账号切换保险库（IDE 宿主）：写入与客户端共用的登录资料后结束 agy 后台；客户端在运行时改去客户端切换
+  const programsDir = path.join(process.env.LOCALAPPDATA || path.join(require("os").homedir(), "AppData", "Local"), "Programs");
+  const clientInstall = () => findClientDirs({ ideInstallDir: info.installDir })[0] || path.join(programsDir, "antigravity");
+  const accountVault = AccountVault.createAccountVault({ host: "ide", getClientExe: () => {
+    const exe = path.join(clientInstall(), "Antigravity.exe");
+    return fs.existsSync(exe) ? exe : "";
+  } });
+  /** 本 IDE 当前登录账号的邮箱（聊天页同源 GetUserStatus 的观测）；多来源无法确定时为空 */
+  const ideEmail = () => {
+    try {
+      const m = summaryBridge.readHostMeta("ide");
+      return String(m?.account?.email || (Array.isArray(m?.accounts) && m.accounts.length === 1 ? m.accounts[0].email : "") || "");
+    } catch { return ""; }
+  };
+  // 账号服务：与桌面端同一份编排（档案 + 保险库 + 头像缓存 + 浏览器添加账号）；联网走插件代理设置
+  const accountService = AccountService.createAccountService({ archive: accountArchive, vault: accountVault, home: require("os").homedir(),
+    currentEmail: ideEmail, readMeta: () => summaryBridge.readHostMeta("ide"), request: HttpClient.request, getProxy,
+    // client secret 运行时从本 IDE 的 out/main.js 或客户端语言服务器读取，不写进插件
+    secretSources: () => ({ ideMain: [path.join(vscode.env.appRoot, "out", "main.js")], lsExe: [path.join(clientInstall(), "resources", "bin", "language_server.exe")] }),
+    // 账号额度刷新日志：与客户端写同一个文件（%LOCALAPPDATA%\antigravity-proxy\logs\account-refresh.log），行内标「IDE」
+    logFile: path.join(path.dirname(programsDir), "antigravity-proxy", "logs", "account-refresh.log"), logTag: "IDE" });
+  context.subscriptions.push({ dispose: () => accountService.dispose() });
+  /** 侧栏账号卡：当前账号（名字、套餐、头像、两项周限）+ 保险库状态；操作后回推最新视图 */
+  const accountSidebar = {
+    view: async () => {
+      const vault = await accountService.status();
+      const me = AccountService.currentCard(summaryBridge.readHostMeta("ide"));
+      return { me: me ? { ...me, avatar: vault.currentAvatar || "" } : null, vault };
+    },
+    action: async (/** @type {string} */ action, /** @type {string} */ id) => {
+      const out = await accountVaultDep.action(action, id);
+      return { ...(await accountSidebar.view()), result: out.result };
+    },
+  };
+  /** 账号页 / 侧栏共用的保险库入口；IDE 切换成功（资料已写入、agy 已结束）后稍等刷新窗口 */
+  const accountVaultDep = {
+    status: () => accountService.status(),
+    action: async (/** @type {string} */ action, /** @type {string} */ id) => {
+      const out = await accountService.action(action, id);
+      if (action === "switch" && out.result?.ok && out.result.reload) {
+        log("info", "账号切换：登录资料已写入，刷新窗口以重新拉起 agy 后台");
+        setTimeout(() => { void vscode.commands.executeCommand("workbench.action.reloadWindow"); }, 1500);
+      }
+      return out;
+    },
+  };
   // 模型价目同步：缓存放在插件全局存储；到期才联网（每天至多成功一次），只取官方价目；关闭 priceSync 后不联网，失败静默
   const priceSyncFile = path.join(context.globalStorageUri.fsPath, "price-sync.json");
   const syncPrices = async () => {
@@ -1023,7 +1068,6 @@ function activate(context) {
     openLogWindow: openLogsWindow,
     refreshIp: () => ipInfo.get({ force: true }),
     checkGemini: () => runGeminiCheck(false),
-    refreshAnnouncement: () => monitorService.fetchAnnouncement({ manual: true }),
     checkUpdate: () => updater.check({ manual: true }),
     applyUpdate: () => updater.downloadAndInstall(),
     updateClick,
@@ -1044,7 +1088,6 @@ function activate(context) {
       monitorPollSeconds: Number(cfg.get("monitor.pollIntervalSeconds", 5)),
       ...desktopHub.settings(),
       ...pwshSettings(),
-      announcementIntervalSeconds: Number(cfg.get("monitor.announcementIntervalSeconds", 900)),
       language: currentLang(),
       languagePref: cfg.get("language", "auto"),
     };
@@ -1062,6 +1105,8 @@ function activate(context) {
     getSettings,
     actions: sidebarActions,
     openActiveSession: (c) => openMonitor({ hostSource: c.hostSource, sessionId: c.sessionId, showRequests: true }),
+    // 侧栏顶部账号卡：个人信息、其他账号切换与浏览器添加账号
+    account: accountSidebar,
   });
   logView = new LogViewProvider({
     vscode,
@@ -1128,7 +1173,7 @@ function activate(context) {
       }
       if (e.affectsConfiguration(CONFIG_SECTION)) {
         // 按配置段触发：聊天页的摘要设置会逐项频繁写入，以前每改一项都会重启自更新（约 20 秒后请求一次 GitHub、侧栏闪「检查中」）
-        // 并重置出口 IP / Gemini / 公告定时器，导致这些检测被一直往后推
+        // 并重置出口 IP / Gemini / 会话轮询定时器，导致这些检测被一直往后推
         const hit = (/** @type {string} */ k) => e.affectsConfiguration(`${CONFIG_SECTION}.${k}`);
         if (["statusBar", "egress", "gemini", "monitor"].some(hit)) scheduleTimers();
         if (hit("update")) {
@@ -1158,11 +1203,8 @@ function activate(context) {
     egressTimer = s.egressIntervalSeconds > 0 ? setInterval(() => void ipInfo.get({ force: true }), Math.max(60, s.egressIntervalSeconds) * 1000) : undefined;
     // Gemini：默认 5 分钟，最小 60 秒；0 表示关闭定时检测（仍可手动）
     geminiTimer = s.geminiIntervalSeconds > 0 ? setInterval(() => void runGeminiCheck(), Math.max(60, s.geminiIntervalSeconds) * 1000) : undefined;
-    // 会话监控与公开重置公告轮询由 MonitorService 统一调度（面板隐藏时自动暂停会话轮询）
-    monitorService.configureTimers({
-      pollSeconds: s.monitorPollSeconds,
-      announcementSeconds: s.announcementIntervalSeconds,
-    });
+    // 会话监控轮询由 MonitorService 统一调度（面板隐藏时自动暂停会话轮询）
+    monitorService.configureTimers({ pollSeconds: s.monitorPollSeconds });
     for (const timer of [statusTimer, egressTimer, geminiTimer]) {
       if (timer && typeof timer.unref === "function") timer.unref();
     }
@@ -1259,12 +1301,6 @@ function activate(context) {
     setTimeout(() => void ipInfo.get(), 2500),
     setTimeout(() => void runGeminiCheck(), 4000),
     setTimeout(() => void syncPrices(), 6000),
-    // 公开重置公告：避开启动高峰；仅在未关闭定时公告检查时自动静默拉取，尊重用户 announcementIntervalSeconds=0 设置
-    setTimeout(() => {
-      if (getSettings().announcementIntervalSeconds > 0) {
-        void monitorService.fetchAnnouncement({ manual: false });
-      }
-    }, 7500),
     // 外部编辑器 ACP 检测放在最后：只读配置文件 + 有界目录扫描，发现未走代理的 Agent 时提示一次
     setTimeout(() => void maybeHintAcp({
       ...acpDeps(),

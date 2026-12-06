@@ -250,7 +250,8 @@ class SummaryBridge {
       if (action === "restart") return this.send(res, req, 200, { result: await this.deps.netDoctor.restart() });
       return this.send(res, req, 400, { error: "action" });
     }
-    // 多账号切换（仅桌面桥注入）：GET 读状态（不含任何令牌）；POST 只接受页面发起的 save / switch / restore / remove
+    // 多账号切换：GET 读状态（不含任何令牌，头像只有 data: 图片）；
+    // POST 只接受页面发起的 save / switch / restore / remove，以及浏览器添加账号 login / loginCancel
     if (url.pathname === "/v1/account-vault") {
       if (!this.deps.accountVault) return this.send(res, req, 404, { error: "vault" });
       if (req.method === "GET") return this.send(res, req, 200, { vault: await this.deps.accountVault.status() });
@@ -258,7 +259,7 @@ class SummaryBridge {
       if (!String(req.headers["content-type"] || "").startsWith("application/json")) return this.send(res, req, 415, { error: "type" });
       const body = /** @type {any} */ (await this.readJson(req));
       const action = String(body && body.action || "");
-      if (!["save", "switch", "restore", "remove"].includes(action)) return this.send(res, req, 400, { error: "action" });
+      if (!["save", "switch", "restore", "remove", "login", "loginCancel"].includes(action)) return this.send(res, req, 400, { error: "action" });
       const id = /^[a-f0-9]{16}$/.test(String(body && body.id || "")) ? String(body.id) : "";
       return this.send(res, req, 200, await this.deps.accountVault.action(action, id));
     }

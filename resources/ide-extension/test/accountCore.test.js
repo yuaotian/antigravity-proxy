@@ -54,7 +54,8 @@ function sample() {
 test("白名单：只保留约定字段，未知字段（密码、模型配置等）一律不透传", () => {
   const r = Account.normalizeUserStatus(sample());
   assert.equal(r.ok, true);
-  assert.deepEqual(Object.keys(r.account).sort(), ["credits", "email", "initial", "name", "plan", "profile"]);
+  assert.deepEqual(Object.keys(r.account).sort(), ["avatarUrl", "credits", "email", "initial", "name", "plan", "profile"]);
+  assert.equal(r.account.avatarUrl, "https://lh3.googleusercontent.com/a/demo", "头像地址进入白名单，只供后台下载缓存");
   assert.deepEqual(Object.keys(r.account.plan).sort(), ["id", "name", "tier", "upgradeText", "upgradeUrl"]);
   assert.deepEqual(r.account.credits, {
     prompt: { monthly: 50000, available: 500 },
@@ -69,7 +70,8 @@ test("白名单：只保留约定字段，未知字段（密码、模型配置�
   assert.equal(r.account.plan.upgradeText, "升级到 Ultra");
   assert.equal(r.account.plan.upgradeUrl, "https://antigravity.google/upgrade");
   assert.equal(r.account.profile, true);
-  const text = JSON.stringify(r.account);
+  // 头像地址是唯一允许保留的外部地址（谷歌 CDN 白名单，只供后台下载缓存）；其余字段仍一律不透传
+  const text = JSON.stringify({ ...r.account, avatarUrl: "" });
   assert.doesNotMatch(text, /omit-me|password|lh3\.googleusercontent|remainingFraction|responseContext/);
 });
 

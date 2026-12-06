@@ -104,7 +104,7 @@ test("账号观测：同一账号取最新、不同账号按账号返回、无�
   clean.observe("ide", { source: srcA, seq: 3, groups, account: acc("丙", "c@x.com", 0) });
   const kept = clean.read("ide", false);
   // 只保留白名单字段：hostObservations 再裁剪一次，页面多塞的字段不会进缓存
-  assert.deepEqual(Object.keys(kept.account).sort(), ["credits", "email", "initial", "name", "plan", "profile"]);
+  assert.deepEqual(Object.keys(kept.account).sort(), ["avatarUrl", "credits", "email", "initial", "name", "plan", "profile"]);
   assert.equal(kept.accounts[0].credits.prompt.available, 0);
 });
 
@@ -133,7 +133,7 @@ test("账号卡：有账号时显示名称、套餐与两项额度；多账号�
   const one = page();
   assert.match(one, /测试用户/);
   assert.match(one, /tester@example\.com/);
-  assert.match(one, /Pro/);
+  assert.match(one, /"g-account-badge","text":"PRO"/, "Pro 由头像右上角角标表达");
   assert.match(one, /已订阅/);
   assert.match(one, /提示词额度/);
   assert.match(one, /Flow 额度/);
@@ -165,7 +165,7 @@ test("账号卡：有账号时显示名称、套餐与两项额度；多账号�
   assert.match(many, /检测到多个账号的采样/);
   assert.match(many, /甲/);
   assert.match(many, /乙/);
-  assert.match(many, /Ultra/);
+  assert.match(many, /"g-account-badge","text":"ULTRA"/, "Ultra 由头像右上角角标表达");
   assert.match(many, /100,000 \/ 200,000/);
   assert.match(many, /剩余 50%/);
   // 第一条账号的 5 小时分组只出现在它自己的账号卡里

@@ -69,13 +69,17 @@ function mergeAccounts(prev, accounts, now) {
     const groups = sanitizeGroups(raw && raw.groups);
     const at = Number.isFinite(raw?.sampledAt) ? raw.sampledAt : now;
     if (old && Number(old.lastSeenAt) > at) continue;
+    const plan = { id: a.plan?.id || "", name: a.plan?.name || "", tier: a.plan?.tier || "" };
     byId.set(id, {
       id,
       name: a.name || "",
       email: AccountCore.maskEmail(a.email || ""),
-      plan: { id: a.plan?.id || "", name: a.plan?.name || "", tier: a.plan?.tier || "" },
+      // 宿主观测没带套餐时（如浏览器添加账号只有名字邮箱）保留已有套餐，不清空
+      plan: plan.id || plan.name || plan.tier ? plan : old?.plan || plan,
       lastSeenAt: at,
       groups: groups.length ? groups : old?.groups || [],
+      // 快照来源：host = 宿主采样；api = 插件后台用该账号保存的登录查询（account-refresh.js）
+      source: groups.length ? "host" : old?.source || "host",
     });
   }
   return Array.from(byId.values()).sort((a, b) => Number(b.lastSeenAt) - Number(a.lastSeenAt)).slice(0, MAX_ACCOUNTS);
@@ -98,6 +102,7 @@ function sanitizeArchive(value) {
       },
       lastSeenAt: Number.isFinite(a.lastSeenAt) ? a.lastSeenAt : 0,
       groups: sanitizeGroups(a.groups),
+      source: a.source === "api" ? "api" : "host",
     });
   }
   return { version: 1, accounts: clean };
@@ -146,6 +151,23 @@ function createAccountArchive(opts = {}) {
       return merged;
     },
     clear() { write({ version: 1, accounts: [] }); },
+    /**
+     * 按短 ID 写入后台查询结果（account-refresh.js）：套餐与额度分组；只在比已有快照新时覆盖，不存在的账号不新建。
+     * @param {string} id @param {{ plan?: any, groups?: any[], at: number }} patch
+     */
+    patch(id, patch) {
+      const previous = read().accounts;
+      const i = previous.findIndex((a) => a.id === id);
+      if (i < 0 || !Number.isFinite(patch?.at) || Number(previous[i].lastSeenAt) > patch.at) return previous;
+      const groups = sanitizeGroups(patch.groups);
+      const p = patch.plan || {};
+      const plan = { id: typeof p.id === "string" ? p.id.slice(0, 40) : "", name: typeof p.name === "string" ? p.name.slice(0, 40) : "", tier: typeof p.tier === "string" ? p.tier.slice(0, 40) : "" };
+      const next = previous.slice();
+      next[i] = { ...previous[i], plan: plan.id || plan.name ? plan : previous[i].plan, groups: groups.length ? groups : previous[i].groups,
+        lastSeenAt: groups.length ? patch.at : previous[i].lastSeenAt, source: groups.length ? "api" : previous[i].source || "host" };
+      write({ version: 1, accounts: next });
+      return next;
+    },
     /** 移除单个账号（账号卡「移除此账号」）；不存在时不写文件 @param {string} id */
     remove(id) {
       const previous = read().accounts;

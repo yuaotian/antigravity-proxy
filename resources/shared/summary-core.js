@@ -82,13 +82,20 @@
       accountFree: "Free", accountSubscribed: "已订阅", accountUpgrade: "升级",
       accountOpenPage: "打开账号页", accountSettings: "设置", accountSwitch: "切换账号",
       // 账号切换（仅客户端）：只列已保存登录资料的账号；切换会关闭并重新打开客户端，重启后核验账号
-      accountOthers: "其他账号", accountNoOthers: "还没有其他可切换的账号：在客户端退出并登录另一个账号后，回到这里点「保存当前登录」。", accountSaveCurrent: "保存当前登录",
+      accountOthers: "其他账号", accountBack: "返回当前账号", accountPick: "单击选择，双击直接切换", accountNoQuota: "额度未知", accountNoOthers: "还没有其他可切换的账号：在客户端退出并登录另一个账号后，回到这里点「保存当前登录」。", accountSaveCurrent: "保存当前登录",
       accountSwitchTo: "切换到 {name}", accountSwitchRestart: "切换并重启", accountCancel: "取消",
-      accountSwitchConfirm: "将关闭并重新打开 Antigravity 桌面版，正在生成的回复会中断，请先保存工作。登录资料在客户端完全退出后才写入，取消关闭则不做任何改动；共享登录资料的 IDE / agy 下次读取时也可能使用新账号。",
+      accountSwitchConfirm: "将关闭并重新打开 Antigravity 桌面版，正在生成的回复会中断，请先保存工作。登录资料在客户端完全退出后才写入，取消关闭则不做任何改动；IDE 的 agy 后台会同时重启并换成新账号（IDE 里进行中的回复也会中断）。",
       accountSwitching: "正在切换：客户端即将关闭并重新打开…", accountRestore: "恢复切换前登录", accountSwRestored: "已恢复切换前的登录。", accountSwVerified: "已切换到 {name}，重启后核验一致。",
       accountSwMismatch: "重启后的账号与目标不一致，可恢复切换前登录。", accountSwFailed: "切换未完成（{step}），可恢复切换前登录。", accountSwCancelled: "客户端没有关闭（可能取消了关闭确认），登录资料未改动。",
       accountSwVersion: "客户端 {v} 的登录资料格式尚未核验，暂不提供切换。", accountSwOff: "当前环境不支持账号切换（{reason}）。", accountSwErr: "操作未完成：{reason}",
       accountSwR_identityMismatch: "当前登录资料与显示的账号不一致，已停止", accountSwR_signedOut: "客户端当前没有登录", accountSwR_noIdentity: "无法确认当前登录属于哪个账号", accountSwR_busy: "上一次切换还在进行中", accountSwR_alreadyCurrent: "已经是当前账号",
+      // 浏览器添加账号（不退出客户端、不影响当前登录）
+      accountAdd: "添加账号", accountAddTip: "在系统浏览器里登录另一个 Google 账号并保存，不影响当前登录",
+      accountNoOthersAdd: "还没有其他可切换的账号：点「添加账号」在浏览器登录另一个 Google 账号，保存后即可一键切换。",
+      accountLoginWaiting: "已在浏览器打开 Google 登录页…", accountLoginSaving: "正在保存新账号…", accountLoginDone: "已添加 {email}", accountLoginFailed: "添加未完成：{reason}",
+      accountLoginR_denied: "取消了授权", accountLoginR_timeout: "5 分钟内没有完成登录", accountLoginR_noSecret: "本机没有找到已安装的 Antigravity",
+      accountLoginR_scopeMissing: "授权时取消勾选了必需的权限", accountLoginR_noRefresh: "Google 没有返回刷新令牌", accountLoginR_invalidGrant: "授权码已失效",
+      accountLoginR_network: "无法连接 Google（检查代理）", accountLoginR_listen: "无法开启本机回调端口",
       accountPromptCredits: "提示词额度", accountFlowCredits: "Flow 额度", accountLeft: "剩余 {p}%", accountFull: "剩余 {a} / {m}",
       accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Gemini 周限", accountClaudeWeek: "Claude 周限", accountReset: "重置：{time}", accountQuotaDisabled: "未启用", accountSharedQuota: "来自宿主的第三方共享分组，并非 Claude 独享额度。",
       accountSampled: "采样于 {time}", accountError: "暂时读不到账号信息", accountLoading: "正在读取账号信息…",
@@ -154,11 +161,17 @@
       accountOpenPage: "Open account page", accountSettings: "Settings", accountSwitch: "Switch account",
       accountOthers: "Other accounts", accountNoOthers: "No other switchable accounts yet: sign out in the client, sign in to another account, then come back and use Save current sign-in.", accountSaveCurrent: "Save current sign-in",
       accountSwitchTo: "Switch to {name}", accountSwitchRestart: "Switch & restart", accountCancel: "Cancel",
-      accountSwitchConfirm: "Antigravity Desktop will close and reopen; any reply being generated is interrupted, so save your work first. Sign-in data is written only after the client has fully exited, and nothing changes if the close is cancelled. An IDE or agy sharing these credentials may use the new account on its next read.",
+      accountSwitchConfirm: "Antigravity Desktop will close and reopen; any reply being generated is interrupted, so save your work first. Sign-in data is written only after the client has fully exited, and nothing changes if the close is cancelled. The IDE's agy backend is restarted on the new account as well (a reply running in the IDE is interrupted too).",
       accountSwitching: "Switching: the client will close and reopen…", accountRestore: "Restore previous sign-in", accountSwRestored: "The previous sign-in was restored.", accountSwVerified: "Switched to {name}; verified after restart.",
       accountSwMismatch: "The account after restart does not match the target. You can restore the previous sign-in.", accountSwFailed: "Switching did not complete ({step}). You can restore the previous sign-in.", accountSwCancelled: "The client did not close (the close may have been cancelled); sign-in data was not changed.",
       accountSwVersion: "The sign-in format of client {v} has not been verified yet, so switching is unavailable.", accountSwOff: "Account switching is unavailable here ({reason}).", accountSwErr: "Not completed: {reason}",
       accountSwR_identityMismatch: "the stored sign-in does not match the displayed account", accountSwR_signedOut: "the client is not signed in", accountSwR_noIdentity: "the current sign-in cannot be matched to an account", accountSwR_busy: "a previous switch is still in progress", accountSwR_alreadyCurrent: "this is already the current account",
+      accountAdd: "Add account", accountAddTip: "Sign in to another Google account in your browser and save it — the current sign-in stays as is",
+      accountNoOthersAdd: "No other switchable accounts yet: use Add account to sign in to another Google account in your browser, then switch in one click.",
+      accountLoginWaiting: "Google sign-in opened in your browser…", accountLoginSaving: "Saving the new account…", accountLoginDone: "Added {email}", accountLoginFailed: "Not added: {reason}",
+      accountLoginR_denied: "authorization was cancelled", accountLoginR_timeout: "sign-in was not finished within 5 minutes", accountLoginR_noSecret: "no installed Antigravity was found",
+      accountLoginR_scopeMissing: "required permissions were unchecked", accountLoginR_noRefresh: "Google returned no refresh token", accountLoginR_invalidGrant: "the authorization code expired",
+      accountLoginR_network: "cannot reach Google (check the proxy)", accountLoginR_listen: "could not open the local callback port",
       accountPromptCredits: "Prompt credits", accountFlowCredits: "Flow credits", accountLeft: "{p}% left", accountFull: "{a} / {m} left",
       accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Gemini weekly quota", accountClaudeWeek: "Claude weekly quota", accountReset: "Resets: {time}", accountQuotaDisabled: "Disabled", accountSharedQuota: "From the host's shared third-party group, not a Claude-exclusive quota.",
       accountSampled: "Sampled at {time}", accountError: "Account details are unavailable right now", accountLoading: "Loading account details…",
@@ -224,11 +237,17 @@
       accountOpenPage: "Открыть страницу аккаунта", accountSettings: "Настройки", accountSwitch: "Сменить аккаунт",
       accountOthers: "Другие аккаунты", accountNoOthers: "Других аккаунтов для смены пока нет: выйдите в клиенте, войдите в другой аккаунт и нажмите «Сохранить текущий вход».", accountSaveCurrent: "Сохранить текущий вход",
       accountSwitchTo: "Переключить на {name}", accountSwitchRestart: "Сменить и перезапустить", accountCancel: "Отмена",
-      accountSwitchConfirm: "Antigravity Desktop закроется и откроется снова; текущая генерация прервётся — сохраните работу. Данные входа записываются только после полного выхода клиента; при отмене закрытия ничего не меняется. IDE или agy с общими учётными данными могут перейти на новый аккаунт при следующем чтении.",
+      accountSwitchConfirm: "Antigravity Desktop закроется и откроется снова; текущая генерация прервётся — сохраните работу. Данные входа записываются только после полного выхода клиента; при отмене закрытия ничего не меняется. Фон IDE (agy) тоже перезапустится на новом аккаунте (текущая генерация в IDE прервётся).",
       accountSwitching: "Переключение: клиент закроется и откроется снова…", accountRestore: "Вернуть прежний вход", accountSwRestored: "Прежний вход восстановлен.", accountSwVerified: "Переключено на {name}; проверено после перезапуска.",
       accountSwMismatch: "После перезапуска аккаунт не совпал с целевым. Можно вернуть прежний вход.", accountSwFailed: "Переключение не завершено ({step}). Можно вернуть прежний вход.", accountSwCancelled: "Клиент не закрылся (возможно, закрытие отменено); данные входа не изменены.",
       accountSwVersion: "Формат входа клиента {v} ещё не проверен, смена недоступна.", accountSwOff: "Смена аккаунта здесь недоступна ({reason}).", accountSwErr: "Не выполнено: {reason}",
       accountSwR_identityMismatch: "сохранённый вход не совпадает с показанным аккаунтом", accountSwR_signedOut: "клиент не выполнил вход", accountSwR_noIdentity: "не удалось определить аккаунт текущего входа", accountSwR_busy: "предыдущее переключение ещё выполняется", accountSwR_alreadyCurrent: "это уже текущий аккаунт",
+      accountAdd: "Добавить аккаунт", accountAddTip: "Войдите в другой аккаунт Google в браузере и сохраните его — текущий вход не меняется",
+      accountNoOthersAdd: "Других аккаунтов пока нет: нажмите «Добавить аккаунт» и войдите в другой аккаунт Google в браузере — затем переключение в один клик.",
+      accountLoginWaiting: "Вход Google открыт в браузере…", accountLoginSaving: "Сохраняем новый аккаунт…", accountLoginDone: "Добавлен {email}", accountLoginFailed: "Не добавлено: {reason}",
+      accountLoginR_denied: "авторизация отменена", accountLoginR_timeout: "вход не завершён за 5 минут", accountLoginR_noSecret: "установленный Antigravity не найден",
+      accountLoginR_scopeMissing: "сняты обязательные разрешения", accountLoginR_noRefresh: "Google не выдал токен обновления", accountLoginR_invalidGrant: "код авторизации истёк",
+      accountLoginR_network: "нет связи с Google (проверьте прокси)", accountLoginR_listen: "не удалось открыть локальный порт",
       accountPromptCredits: "Кредиты промптов", accountFlowCredits: "Кредиты Flow", accountLeft: "Осталось {p}%", accountFull: "Осталось {a} / {m}",
       accountPro: "Pro", accountUltra: "Ultra", accountGeminiWeek: "Недельная квота Gemini", accountClaudeWeek: "Недельная квота Claude", accountReset: "Сброс: {time}", accountQuotaDisabled: "Не включено", accountSharedQuota: "Квота общей группы сторонних моделей хоста, а не отдельная квота Claude.",
       accountSampled: "Замер: {time}", accountError: "Сведения об аккаунте сейчас недоступны", accountLoading: "Загрузка сведений об аккаунте…",
@@ -695,9 +714,11 @@
         // 宿主有 protobuf 与扁平两种返回；缺值与真实的零额度保持区分。
         const rem = b.remaining && b.remaining.case === "remainingFraction" ? b.remaining.value : b.remainingFraction;
         const sec = b.resetTime && b.resetTime.seconds !== undefined ? Number(b.resetTime.seconds) : null;
+        // Cloud Code REST 接口（插件后台查询其他账号）返回 RFC3339 字符串形式的 resetTime
+        const iso = typeof b.resetTime === "string" ? Date.parse(b.resetTime) : NaN;
         const slot = {
           frac: isNum(rem) ? Math.max(0, Math.min(1, rem)) : null,
-          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : isNum(b.resetTimeMs) && b.resetTimeMs > 0 ? b.resetTimeMs : null,
+          resetMs: isNum(sec) && sec > 0 ? sec * 1000 : isNum(b.resetTimeMs) && b.resetTimeMs > 0 ? b.resetTimeMs : isNum(iso) && iso > 0 ? iso : null,
           disabled: Boolean(b.disabled),
         };
         if (m[2] === "5h") item.five = slot;

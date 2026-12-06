@@ -5,7 +5,7 @@
  * 职责：
  * - 注入 window.AGPMonitorHost，使共享前端 media/monitor.js 无需感知 VS Code 或 MCP App 差异；
  * - 完成 ui/initialize → ui/notifications/initialized 握手，接收 hostContext 主题/语言/样式变量；
- * - 将 UI 交互转为 app-only tools/call（严格限制并发 <= 4）与 ui/open-link（仅限 HTTPS）；
+ * - 将 UI 交互转为 app-only tools/call（严格限制并发 <= 4）；
  * - 遵循默认隔离策略：不依赖 localStorage/IndexedDB，不直连外网。
  */
 (function () {
@@ -171,22 +171,15 @@
         host: "desktop",
         lang: serverLang || (hostContext.locale ? uiLang : sc.lang || undefined),
         monitor: sc.monitor,
-        announcement: sc.announcement,
         proxyHealth: sc.proxyHealth,
-        celebration: sc.celebration || null,
+        // 打开视图时指定的页面（open_account_page → "ac"）；页面只认白名单内的页面键
+        page: typeof sc.page === "string" ? sc.page : undefined,
       });
       return;
     }
 
     if (sc.monitor) emitToApp({ type: "monitorUpdate", monitor: sc.monitor });
     if (sc.proxyHealth !== undefined) emitToApp({ type: "proxyHealthUpdate", proxyHealth: sc.proxyHealth });
-    if (sc.announcement !== undefined) {
-      emitToApp({
-        type: "announcementUpdate",
-        announcement: sc.announcement,
-        celebration: sc.celebration || null,
-      });
-    }
     if (sc.link !== undefined) {
       emitToApp({ type: "desktopLink", link: sc.link });
     }
@@ -205,7 +198,6 @@
         hostSource: activeSelection.hostSource || undefined,
         sessionId: activeSelection.sessionId || undefined,
         paused: activeSelection.paused,
-        visible: document.visibilityState !== "hidden",
       }, extraArgs || {});
       const sc = await callServerTool("monitor_get_snapshot", args);
       if (sc) dispatchStructuredResult(sc, isInitial);
@@ -458,23 +450,6 @@
         case "refreshSessions":
           void refreshSnapshot(false);
           break;
-        case "refreshAnnouncement":
-          void callServerTool("monitor_refresh_announcement", {
-            visible: document.visibilityState !== "hidden",
-          }).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
-        case "markAnnouncementRead":
-          void callServerTool("monitor_mark_announcement_read", {
-            claimKey: String(msg.claimKey || ""),
-          }).then((sc) => sc && dispatchStructuredResult(sc, false));
-          break;
-        case "openAnnouncementLink":
-          if (typeof msg.url === "string" && msg.url.startsWith("https://")) {
-            if (hostCapabilities.openLinks !== false) {
-              void rpcRequest("ui/open-link", { url: msg.url }).catch(() => {});
-            }
-          }
-          break;
         case "getLinkStatus":
           void callServerTool("monitor_link_status", {}).then((sc) => sc && dispatchStructuredResult(sc, false)).catch(() => emitToApp({ type: "desktopLink", link: null }));
           break;
@@ -490,7 +465,8 @@
         case "clearAccountArchive": void fetchAccountArchive(true); break;
         case "getAccountVault": void accountVault("status", ""); break;
         case "accountVaultAction":
-          if (["save", "switch", "restore", "remove"].includes(msg.action)) void accountVault(msg.action, /^[a-f0-9]{16}$/.test(String(msg.id || "")) ? String(msg.id) : "");
+          // login / loginCancel：浏览器添加账号
+          if (["save", "switch", "restore", "remove", "login", "loginCancel", "refresh", "refreshAuto"].includes(msg.action)) void accountVault(msg.action, /^[a-f0-9]{16}$/.test(String(msg.id || "")) ? String(msg.id) : "");
           break;
         case "getAgentState": void fetchAgentState(msg); break;
         case "getUpdateStatus": void fetchUpdateStatus(false); break;

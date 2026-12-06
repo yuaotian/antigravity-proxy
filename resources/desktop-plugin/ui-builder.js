@@ -8,7 +8,7 @@
  * - Antigravity 桌面端 MCP App 运行在独立隔离 iframe 中（默认阻止外部脚本/样式/fetch），
  *   必须交付自包含的单文件 HTML（上限 10 MiB，本产物约 ~50 KB）；
  * - 所有资源严格来自正式源码（media/ 与 shared/），绝不引用 .tmp/ 或远程字体/CDN；
- * - 零 style="" 内联属性，复用与 IDE 一致的方案 E 样式、三语字典、监控核心与 6 款 Canvas 动效。
+ * - 零 style="" 内联属性，复用与 IDE 一致的方案 E 样式、三语字典与监控核心。
  */
 
 const fs = require("fs");
@@ -140,10 +140,6 @@ function buildDesktopAppHtml(opts = {}) {
     path.join(baseDir, "shared", "monitor-core.js"),
     path.join(baseDir, "..", "shared", "monitor-core.js"),
   ]);
-  const celebrationJs = readAsset([
-    path.join(baseDir, "media", "celebration.js"),
-    path.join(baseDir, "..", "ide-extension", "media", "celebration.js"),
-  ]);
   // G 方案监控页的各页面渲染：与 monitor.js 同源共用，须在 monitor.js 之前加载
   const monitorPagesJs = readAsset([
     path.join(baseDir, "media", "monitor-pages.js"),
@@ -177,9 +173,6 @@ ${safeInlineScript(accountCoreJs)}
   </script>
   <script>
 ${safeInlineScript(monitorCoreJs)}
-  </script>
-  <script>
-${safeInlineScript(celebrationJs)}
   </script>
   <script>
 ${safeInlineScript(desktopBridgeJs)}

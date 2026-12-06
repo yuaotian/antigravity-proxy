@@ -291,12 +291,6 @@
           "minimum": 0,
           "description": "%config.monitorPollInterval%"
         },
-        "antigravityProxy.monitor.announcementIntervalSeconds": {
-          "type": "number",
-          "default": 900,
-          "minimum": 0,
-          "description": "%config.announcementInterval%"
-        },
         "antigravityProxy.update.enabled": {
           "type": "boolean",
           "default": true,

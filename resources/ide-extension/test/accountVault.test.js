@@ -23,6 +23,12 @@ function fakePs(state) {
   return async (script, input) => {
     state.calls.push(script);
     if (script.includes("VersionInfo.ProductVersion")) return { ok: true, out: state.version };
+    // IDE 宿主：判断客户端是否在运行；直接执行切换脚本时模拟脚本写出 applied 状态
+    if (script.includes("Get-Process -Name")) return { ok: true, out: state.clientRunning ? "1" : "0" };
+    if (script.endsWith("'apply'") && state.applyDir) {
+      fs.writeFileSync(path.join(state.applyDir, "switch-state.json"), JSON.stringify({ v: 1, kind: "switch", phase: state.applyPhase || "applied", step: "", targetId: state.applyTarget, fromId: "", at: 1_000_000 }));
+      return { ok: true, out: "" };
+    }
     if (script.includes("[AgpCred]::Read(")) return state.keyringFail ? { ok: false, out: "" } : { ok: true, out: state.keyring ? Buffer.from(state.keyring).toString("base64") : "" };
     if (script.includes("ProtectedData]::Protect(")) return { ok: true, out: Buffer.from("P:" + input).toString("base64") };
     if (script.includes("ProtectedData]::Unprotect(")) {
@@ -58,8 +64,8 @@ test("解析登录资料：只认 consumer + 刷新令牌；keyring 有令牌优
   assert.equal(Vault.majorMinor("2.38.0.0"), "2.38");
 });
 
-test("门禁：IDE 宿主、非 Windows、未核验版本均不支持，状态给出原因", async () => {
-  assert.equal((await setup({ host: "ide" }).vault.status()).reason, "ideHost");
+test("门禁：没有 agy 的 IDE、非 Windows、未核验版本均不支持，状态给出原因", async () => {
+  assert.equal((await setup({ host: "ide" }).vault.status()).reason, "noAgy", "IDE 切换依赖 agy 后台，没有时不提供");
   const other = setup({ version: "2.39.1.0" });
   const s = await other.vault.status();
   assert.equal(s.supported, false);
@@ -157,6 +163,73 @@ test("移除与失败路径：非法 ID、重启器拉不起来时记录失败�
   assert.equal(fs.existsSync(s.file(target + ".dat")), false);
   const failRead = setup({ keyringFail: true });
   assert.equal((await failRead.vault.saveCurrent("a@example.com")).reason, "readFailed");
+});
+
+/** 在临时主目录里放一个假的 agy 后台（只需文件存在与版本文件） */
+function fakeAgy(home, version = "1.5.25") {
+  const bin = path.join(home, ".gemini", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "agy.exe"), "");
+  fs.writeFileSync(path.join(bin, "agy.version.json"), JSON.stringify({ version }));
+}
+
+test("IDE 宿主：agy 版本门禁；客户端运行中拒绝；否则直接写入并要求刷新窗口，脚本带结束 agy 后台一步", async () => {
+  const s = setup({ host: "ide" });
+  fakeAgy(s.home, "1.6.0");
+  assert.equal((await s.vault.status()).reason, "unverifiedVersion");
+  const ok = setup({ host: "ide" });
+  fakeAgy(ok.home);
+  const st = await ok.vault.status("a@example.com");
+  assert.equal(st.supported, true);
+  assert.equal(st.version, "1.5.25", "IDE 显示 agy 后台版本");
+  const target = accountId("b@example.com");
+  fs.mkdirSync(ok.vault.dir, { recursive: true });
+  fs.writeFileSync(ok.file(target + ".dat"), Buffer.from("P:" + Buffer.from(token("b@example.com")).toString("base64")));
+  ok.state.clientRunning = true;
+  assert.equal((await ok.vault.switchTo(target, "a@example.com")).reason, "clientRunning", "客户端在运行时改去客户端切换");
+  ok.state.clientRunning = false;
+  Object.assign(ok.state, { applyDir: ok.vault.dir, applyTarget: target });
+  const r = await ok.vault.switchTo(target, "a@example.com");
+  assert.deepEqual(r, { ok: true, reload: true });
+  assert.equal(ok.state.relaunched.length, 0, "IDE 不走客户端重启器");
+  const script = fs.readFileSync(ok.file("switch.ps1"), "utf8");
+  assert.match(script, /\$step='agy'/);
+  assert.match(script, /CommandLine -match '--hub'/, "只结束带 --hub 的后台，终端里的 agy 命令行不动");
+  // 脚本没写出 applied（例如中途失败）时报告失败
+  const bad = setup({ host: "ide" });
+  fakeAgy(bad.home);
+  fs.mkdirSync(bad.vault.dir, { recursive: true });
+  fs.writeFileSync(bad.file(target + ".dat"), Buffer.from("P:" + Buffer.from(token("b@example.com")).toString("base64")));
+  Object.assign(bad.state, { applyDir: bad.vault.dir, applyTarget: target, applyPhase: "failed" });
+  assert.equal((await bad.vault.switchTo(target, "a@example.com")).reason, "applyFailed");
+});
+
+test("桌面切换也顺带结束 agy 后台（存在时）；没有 agy 时脚本不含这一步", async () => {
+  const with_ = setup();
+  fakeAgy(with_.home);
+  const target = accountId("b@example.com");
+  fs.mkdirSync(with_.vault.dir, { recursive: true });
+  fs.writeFileSync(with_.file(target + ".dat"), Buffer.from("P:" + Buffer.from(token("b@example.com")).toString("base64")));
+  assert.equal((await with_.vault.switchTo(target, "a@example.com")).ok, true);
+  assert.match(fs.readFileSync(with_.file("switch.ps1"), "utf8"), /\$step='agy'/);
+  const without = setup();
+  fs.mkdirSync(without.vault.dir, { recursive: true });
+  fs.writeFileSync(without.file(target + ".dat"), Buffer.from("P:" + Buffer.from(token("b@example.com")).toString("base64")));
+  assert.equal((await without.vault.switchTo(target, "a@example.com")).ok, true);
+  assert.doesNotMatch(fs.readFileSync(without.file("switch.ps1"), "utf8"), /\$step='agy'/);
+});
+
+test("保存浏览器登录的资料：格式校验、去 writer_id、加密落盘，不受客户端版本门禁限制", async () => {
+  const s = setup({ version: "2.99.0.0" });
+  assert.equal((await s.vault.saveStored({ token: { refresh_token: "" } })).reason, "noRefresh");
+  assert.equal((await s.vault.saveStored(JSON.parse(token("", { id_token_email: undefined })))).reason, "noIdentity");
+  const r = await s.vault.saveStored(JSON.parse(token("New@Example.com")));
+  assert.equal(r.ok, true);
+  assert.equal(r.id, accountId("new@example.com"));
+  const raw = fs.readFileSync(s.file(r.id + ".dat"));
+  assert.equal(raw.includes("RT-SECRET"), false);
+  assert.equal(JSON.parse(unfake(raw)).writer_id, undefined);
+  assert.equal(s.state.calls.some((c) => c.includes("[AgpCred]::Read(")), false, "新增账号不读取宿主当前登录");
 });
 
 test("重启器钩子：apply 在客户端退出后、重新打开前；cancel 在放弃重开时；无钩子时脚本不变", () => {

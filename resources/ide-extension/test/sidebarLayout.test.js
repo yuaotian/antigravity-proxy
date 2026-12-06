@@ -5,12 +5,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { AnnouncementStore } = require("../../shared/announcement-core");
 
 // 只实现本页用到的 DOM 操作；实际执行发布用脚本，不需要 Electron、浏览器或网络。
 class El {
   constructor(tag) {
-    this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {};
+    this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; this.style = {};
     this.events = {}; this.className = ""; this.hidden = false; this.disabled = false;
     this.classList = { toggle: (name, on) => {
       const classes = new Set(this.className.split(" ").filter(Boolean));
@@ -33,6 +32,8 @@ class El {
   replaceChildren(...els) { this.textContent = ""; this.append(...els); }
   click() { if (!this.disabled) this.events.click?.({ target: this }); }
   focus() {}
+  // 侧栏账号卡重建前判断焦点是否在卡内
+  contains(node) { return node === this || this.children.some((c) => c.contains(node)); }
   get childElementCount() { return this.children.length; }
   get lastElementChild() { return this.children.at(-1); }
   querySelector(query) {
@@ -74,56 +75,13 @@ function mount(page, saved = null, host = "ide") {
   return { app, messages, saved: () => saved, send: (data) => window.events.message({ data }), find: (s) => app.querySelector(s) };
 }
 
-const published = Date.UTC(2026, 10, 20);
-function announcement(ageMs, id = "first", trusted = true, publishedAtMs = published, offline = false) {
-  const store = new AnnouncementStore({ now: () => published + ageMs });
-  // 禁用认领存储读取，已检查时间故意设为「刚刚」，以暴露误用 lastCheckedAt 的行为。
-  store.isClaimed = () => false;
-  return store.buildViewModel({ cached: { trusted, claimKey: id, publishedAtMs }, lastCheckedAt: published + ageMs }, { offline });
-}
-const threeDays = 72 * 60 * 60 * 1000;
-
-test("公告折叠以可信发布时间严格超过 72h 为界，离线缓存规则相同", () => {
-  assert.equal(announcement(threeDays).defaultCollapsed, false);
-  assert.equal(announcement(threeDays + 1).defaultCollapsed, true);
-  assert.equal(announcement(threeDays + 1, "x", false).defaultCollapsed, false);
-  assert.equal(announcement(threeDays + 1, "x", true, 0).defaultCollapsed, false);
-  assert.equal(announcement(threeDays + 1, "x", true, published, true).defaultCollapsed, true);
-});
-
-for (const [page, toggle, update] of [["sidebar", "#sb-ann-toggle", "announcement"], ["monitor", "#ann-toggle", "announcementUpdate"]]) {
-  test(page + "：旧公告手动展开后跨刷新/语言/重建保留，切到另一条恢复独立默认值", () => {
-    let view = mount(page);
-    const old = announcement(threeDays + 1);
-    view.send({ type: "init", announcement: old });
-    const expanded = () => view.find(toggle).getAttribute("aria-expanded");
-    assert.equal(expanded(), "false");
-    view.find(toggle).click();
-    view.send({ type: update, announcement: old });
-    view.send({ type: "lang", lang: "ru" });
-    assert.equal(expanded(), "true");
-    view = mount(page, view.saved());
-    view.send({ type: "init", announcement: old });
-    assert.equal(expanded(), "true");
-    view.send({ type: update, announcement: announcement(threeDays + 1, "other") });
-    assert.equal(expanded(), "false");
-    view.send({ type: update, announcement: announcement(threeDays - 1, "fresh") });
-    assert.equal(expanded(), "true");
-  });
-}
-
-test("桌面完整监控继续只按既有手动偏好折叠，不采用 IDE 的历史公告规则", () => {
-  const view = mount("monitor", { annCollapsed: false }, "desktop");
-  view.send({ type: "init", announcement: announcement(threeDays + 1) });
-  assert.equal(view.find("#ann-toggle").getAttribute("aria-expanded"), "true");
-});
-
-test("侧栏：公告在摘要上方，八个按钮后才是日志；折叠不生成日志 DOM，展开可读新行", () => {
+test("侧栏：账号卡置顶、会话摘要卡其次，八个按钮后才是日志；折叠不生成日志 DOM，展开可读新行", () => {
   const view = mount("sidebar");
   view.send({ type: "init" });
   const cards = view.find(".sb-scroll").children;
-  assert.equal(cards[0], view.find("#sb-ann-card"));
+  assert.equal(cards[0], view.find(".sb-acc-card"));
   assert.equal(cards[1], view.find(".mon-sb-card"));
+  assert.ok(view.messages.some((m) => m.type === "getAccount"), "首帧后向宿主取账号");
   assert.equal(cards.at(-2), view.find(".actions"));
   assert.equal(cards.at(-2).children.length, 8);
   assert.equal(cards.at(-1), view.find(".logs-card"));
@@ -208,4 +166,32 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   // 终端方式下拉：默认插件内终端，点击时随动作回传方式
   assert.ok(view.find("#agy-mode-sel"));
   agy.click(); assert.equal(view.messages.at(-1).action, "openAgyTerminal"); assert.equal(view.messages.at(-1).mode, "internal");
+});
+
+test("侧栏账号卡：头像角标、两项周限、展开其他账号后二次确认再切换；添加账号发出 login", () => {
+  const view = mount("sidebar");
+  view.send({ type: "init" });
+  const A = "aaaaaaaaaaaaaaaa", B = "bbbbbbbbbbbbbbbb";
+  const vault = { supported: true, reason: "", saved: [{ id: A }, { id: B }], currentId: A, busy: false, last: null, backup: null, login: { phase: "idle" },
+    accounts: [{ id: A, name: "Me" }, { id: B, name: "Work", email: "wo***@e.com", plan: { id: "g1-ultra-tier" }, avatar: "" }] };
+  const me = { name: "Me", email: "me@e.com", initial: "M", tier: "pro", avatar: "javascript:alert(1)", weeks: [{ id: "gemini", p: 62 }, { id: "claude", p: 18 }] };
+  view.send({ type: "account", view: { me, vault } });
+  const card = view.find(".sb-acc-card");
+  assert.match(card.textContent, /Me/);
+  assert.equal(card.querySelector(".sb-acc-badge").textContent, "PRO");
+  assert.equal(card.querySelector("img"), null, "非 data: 位图的头像地址不渲染成图片");
+  const fills = card.querySelectorAll("rect").filter((r) => r.getAttribute("class") === "fill");
+  assert.deepEqual(fills.map((f) => f.getAttribute("width")), ["62%", "18%"], "周限宽度写在 SVG 属性里，不写 style");
+  const find = (f) => card.querySelectorAll("button").find((b) => b.dataset.f === f);
+  find("acc-open").click();
+  const choice = view.find(".sb-acc-card").querySelectorAll("button").find((b) => b.dataset.f === "acc-to-" + B);
+  assert.ok(choice, "其他已保存账号出现在列表里");
+  choice.click();
+  const go = view.find(".sb-acc-card").querySelectorAll("button").find((b) => b.dataset.f === "acc-go");
+  assert.ok(go, "点选后先二次确认，不直接切换");
+  go.click();
+  assert.deepEqual([view.messages.at(-1).type, view.messages.at(-1).action, view.messages.at(-1).id], ["accountAction", "switch", B]);
+  view.send({ type: "account", view: { me, vault } });
+  view.find(".sb-acc-card").querySelectorAll("button").find((b) => b.dataset.f === "acc-login").click();
+  assert.equal(view.messages.at(-1).action, "login");
 });

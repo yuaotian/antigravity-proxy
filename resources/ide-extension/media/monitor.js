@@ -4,11 +4,9 @@
  * 方案 E「静谧工坊·彩笺版」会话监控前端（IDE 单例标签页与桌面 MCP App 辅助栏共用）。
  *
  * 严格约束：
- * - 零内联脚本、零 style="" 属性（全部样式由 monitor.css 类控制，图表用 SVG 属性，动效用 Canvas）；
- * - 固定板块顺序（M1）：会话选择 → 4 格核心指标 → 可折叠公开公告 → 用量趋势 → 可展开近期请求；
- * - D2 规则：空参/未关联显示「选择会话」，不猜测当前窗口、不展示假数据；
- * - N1/N2/N3 规则：区分公告发布时间与上次检查时间；banked 提示查阅领取说明；
- *   预览动效与查看详情绝不修改通知认领记录；弹窗关闭时键盘焦点返回原触发按钮。
+ * - 零内联脚本、零 style="" 属性（全部样式由 monitor.css 类控制，图表用 SVG 属性）；
+ * - 固定板块顺序（M1）：会话选择 → 4 格核心指标 → 用量趋势 → 可展开近期请求；
+ * - D2 规则：空参/未关联显示「选择会话」，不猜测当前窗口、不展示假数据。
  */
 (function () {
   "use strict";
@@ -17,7 +15,6 @@
   const win = window;
   const I18n = win.AGPI18n;
   const Core = win.AGPMonitorCore;
-  const Celebration = win.AGPCelebration;
   const app = /** @type {HTMLElement} */ (document.getElementById("app"));
 
   /** 宿主通信适配器：优先采用桌面 MCP 桥接 (window.AGPMonitorHost)，否则使用 VS Code Webview API */
@@ -58,8 +55,6 @@
     /** @type {any} */
     monitor: { bindState: "unbound", paused: false, bound: null, snapshot: null, candidates: [] },
     /** @type {any} */
-    announcement: null,
-    /** @type {any} */
     proxyHealth: null,
     /** 桌面端只读代理/日志摘要面板 */
     desktopSubView: "monitor", // "monitor" | "proxy"
@@ -82,31 +77,17 @@
     /** @type {any} */
     desktopProxyInfo: null,
     desktopLink: null,
-    annCollapsed: false,
-    /** 仅 IDE 将手动选择关联到一条公告；桌面仍沿用宿主原有的折叠偏好。 */
-    annPreference: /** @type {{key:string,collapsed:boolean}|null} */ (null),
-    modalOpen: false,
-    /** 键盘无障碍：打开公告详情前的原触发元素 */
-    /** @type {HTMLElement | null} */
-    modalReturnFocusEl: null,
     activeTrendIdx: -1,
     expandedRequestId: "",
-    previewEffectId: "ribbons",
-    /** 公告动态播报条（存语义键而非定死翻译，切换语言时实时重译） */
-    liveNotice: { kind: "", effectId: "" },
     toastText: "",
     toastKind: "info",
   };
 
-  // 恢复面板 UI 折叠偏好（不含任何认领游标）
+  // 恢复面板 UI 偏好
   const persisted = hostBridge.getState ? hostBridge.getState() : null;
   if (persisted && typeof persisted === "object") {
     // 只恢复页面选择，不持久化实时额度、账号明文或会话正文。
     if (["ov", "rq", "ac", "pr", "st", "mo", "sm", "tk", "sa", "sd"].includes(persisted.page)) state.page = persisted.page;
-    if (HOST_TYPE !== "ide") state.annCollapsed = Boolean(persisted.annCollapsed);
-    else if (typeof persisted.annPreference?.key === "string" && typeof persisted.annPreference.collapsed === "boolean") {
-      state.annPreference = persisted.annPreference;
-    }
   }
 
   const post = (msg) => hostBridge.postMessage(msg);
@@ -158,9 +139,6 @@
     refresh: ["M13 8a5 5 0 1 1-1.3-3.4", "M13 2.8v2.8h-2.8"],
     "debug-pause": ["M5.5 3.5v9", "M10.5 3.5v9"],
     "debug-continue": ["M5 3.5l7 4.5-7 4.5Z"],
-    bell: ["M8 2.2a3.6 3.6 0 0 0-3.6 3.6v2.6L3 10.5h10l-1.4-2.1V5.8A3.6 3.6 0 0 0 8 2.2Z", "M6.5 12.5a1.6 1.6 0 0 0 3 0"],
-    sparkle: ["M8 2l1.4 4.1L13.5 7.5 9.4 8.9 8 13 6.6 8.9 2.5 7.5 6.6 6.1Z"],
-    "link-external": ["M9.5 2.5h4v4", "M13.5 2.5L7.5 8.5", "M12 9v4H3V4h4"],
     "chevron-right": ["M6 3.5L10.5 8 6 12.5"],
     "chevron-down": ["M3.5 6L8 10.5 12.5 6"],
   };
@@ -176,16 +154,6 @@
       paths.map((d) => svgEl("path", { d })),
     );
   };
-
-  /** 根据当前语言动态生成公告动态播报条文案 */
-  function getLiveNoticeText() {
-    if (!state.liveNotice || !state.liveNotice.kind) return "";
-    if (state.liveNotice.kind === "sync") return T("ann.syncToast");
-    if (state.liveNotice.kind === "preview") {
-      return T("ann.previewStatus", { name: effectName(state.liveNotice.effectId) });
-    }
-    return "";
-  }
 
   /** @param {number | string | null | undefined} value */
   function formatDateTime(value) {
@@ -207,53 +175,13 @@
     return s || "—";
   }
 
-  /** 依据当前语言提取公告摘要 */
-  function localizedAnnouncementText(item) {
-    if (!item || typeof item !== "object") return "";
-    const sum = item.summary || {};
-    const i18n = item.textI18n || {};
-    if (LANG.startsWith("zh")) return sum["zh-CN"] || i18n["zh-CN"] || sum.en || item.quoteText || "";
-    if (LANG.startsWith("ru")) return sum.ru || i18n.ru || sum.en || item.quoteText || "";
-    return sum.en || item.quoteText || "";
-  }
-
-  /** @param {string} effectId */
-  function effectName(effectId) {
-    const map = {
-      ribbons: "ann.eggRibbons",
-      stars: "ann.eggStars",
-      planes: "ann.eggPlanes",
-      prism: "ann.eggPrism",
-      origami: "ann.eggOrigami",
-      burst: "ann.eggBurst",
-    };
-    return T(map[effectId] || "ann.eggRibbons");
-  }
-
-  /** 若后台轮询恰逢 0.8s 动效播放期间到达，延后至动效结束后再整页重绘，避免中断 Canvas 帧 */
-  let pendingBackgroundRender = false;
+  /**
+   * 后台数据回推（轮询、宿主事件）触发的整页重绘。
+   * 原先为避开公告庆祝动效播放而延后重绘，动效已随公开公告功能移除，现直接重绘。
+   */
   function scheduleBackgroundRender() {
-    if (celebrationPlayer.isPlaying && celebrationPlayer.isPlaying()) {
-      pendingBackgroundRender = true;
-      return;
-    }
     render();
   }
-
-  /** 局部公告动效播放器（挂载在公告卡片内部，绝不遮挡输入也不抢焦点） */
-  const celebrationPlayer = Celebration
-    ? Celebration.createCelebrationPlayer({
-        cardEl: () => document.getElementById("ann-card"),
-        canvasEl: () => /** @type {HTMLCanvasElement | null} */ (document.getElementById("ann-canvas")),
-        liveEl: () => document.getElementById("ann-live-region"),
-        onEnd: () => {
-          if (pendingBackgroundRender) {
-            pendingBackgroundRender = false;
-            render();
-          }
-        },
-      })
-    : { play: () => ({}), stop: () => {}, isPlaying: () => false };
 
   let toastTimer = 0;
   function showToast(kind, text) {
@@ -372,7 +300,8 @@
           type: "button",
           class: "btn sm",
           title: T("mon.refreshAll"),
-          on: { click: () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); } },
+          // 只刷新会话（公开公告已移除）
+          on: { click: () => post({ type: "refreshSessions" }) },
         }, icon("refresh"), h("span", { text: T("mon.refresh") })),
         HOST_TYPE === "ide"
           ? h("button", { type: "button", class: "btn sm", on: { click: () => post({ type: "openSettings" }) } }, icon("settings-gear"), h("span", { text: T("mon.navSettings") }))
@@ -548,152 +477,6 @@
         h("div", { class: "stat-k", text: T("mon.proxyStatus") }),
         h("div", { class: "stat-v stat-v-sm mono", title: proxyVal, text: proxyVal }),
         h("div", { class: "stat-sub", title: proxySub, text: proxySub }),
-      ),
-    );
-  }
-
-  // ============================================================
-  // 3) 会话中置公开公告卡（严格位于指标与趋势之间，可折叠）
-  // ============================================================
-  function buildAnnouncementCard() {
-    const ann = state.announcement;
-    const latest = ann && ann.latest ? ann.latest : null;
-    const hasTrusted = Boolean(ann && ann.hasAnnouncement && latest);
-    const isBanked = Boolean(latest && latest.type === "banked");
-    const key = hasTrusted ? latest.claimKey : "";
-    if (HOST_TYPE === "ide") {
-      // 忽略旧版无公告标识的布尔值，避免把上一条公告的手动选择带给新公告。
-      state.annCollapsed = state.annPreference && state.annPreference.key === key
-        ? state.annPreference.collapsed : Boolean(ann?.defaultCollapsed);
-    }
-
-    const previewBtn = h("button", {
-      type: "button",
-      class: "btn sm fest",
-      id: "ann-preview-btn",
-      title: T("ann.previewTip"),
-      on: {
-        click: () => {
-          // 预览动效：纯前端演示，绝不通知宿主修改已读或认领状态
-          state.previewEffectId = Celebration
-            ? Celebration.nextPreviewEffect(state.previewEffectId)
-            : "ribbons";
-          state.liveNotice = { kind: "preview", effectId: state.previewEffectId };
-          const liveText = getLiveNoticeText();
-          const banner = document.getElementById("ann-live-banner");
-          if (banner) {
-            banner.hidden = false;
-            banner.textContent = liveText;
-          }
-          celebrationPlayer.play({
-            effectId: state.previewEffectId,
-            announceText: liveText,
-          });
-        },
-      },
-    }, icon("sparkle"), h("span", { text: T("ann.previewEffect") }));
-
-    const detailBtn = h("button", {
-      type: "button",
-      class: "btn sm",
-      id: "ann-detail-btn",
-      disabled: !hasTrusted,
-      on: {
-        click: (ev) => {
-          state.modalReturnFocusEl = /** @type {HTMLElement} */ (ev.currentTarget);
-          state.modalOpen = true;
-          // 查看详情仅记录已读态，不改认领记录
-          if (latest && latest.claimKey && !latest.isRead) {
-            post({ type: "markAnnouncementRead", claimKey: latest.claimKey });
-          }
-          render();
-          const closeBtn = document.getElementById("ann-modal-close");
-          if (closeBtn) closeBtn.focus();
-        },
-      },
-    }, h("span", { text: T("ui.details") }));
-
-    const collapseBtn = h("button", {
-      type: "button",
-      id: "ann-toggle",
-      class: "btn sm",
-      "aria-expanded": state.annCollapsed ? "false" : "true",
-      on: {
-        click: () => {
-          state.annCollapsed = !state.annCollapsed;
-          if (HOST_TYPE === "ide") {
-            state.annPreference = { key, collapsed: state.annCollapsed };
-            if (key) persistUi({ annPreference: state.annPreference });
-          } else {
-            persistUi({ annCollapsed: state.annCollapsed });
-          }
-          render();
-          if (HOST_TYPE === "ide") document.getElementById("ann-toggle")?.focus();
-        },
-      },
-    }, h("span", { text: state.annCollapsed ? T("ui.expand") : T("ui.collapse") }));
-
-    const summaryText = hasTrusted
-      ? (localizedAnnouncementText(latest) || T("ann.defaultSummary"))
-      : T("ann.empty");
-
-    const liveText = getLiveNoticeText();
-
-    return h("section", { class: "ann-card", id: "ann-card", "aria-label": T("ann.sectionTitle") },
-      h("canvas", { class: "ann-canvas", id: "ann-canvas", "aria-hidden": "true", hidden: true }),
-      h("div", { class: "sr-only", id: "ann-live-region", role: "status", "aria-live": "polite", text: liveText }),
-      h("div", { class: "ann-inner" },
-        h("div", { class: "ann-hd" },
-          h("div", { class: "ann-title-grp" },
-            icon("bell"),
-            h("strong", { text: T("ann.sectionTitle") }),
-            h("span", { class: "badge primary", text: T("ann.publicIndexTag") }),
-            hasTrusted && isBanked ? h("span", { class: "badge warn", text: T("ann.typeBanked") }) : null,
-            hasTrusted && !isBanked ? h("span", { class: "badge ok", text: T("ann.typeRegular") }) : null,
-            hasTrusted && !latest.isRead ? h("span", { class: "badge fest", text: T("ann.unreadTag") }) : null,
-          ),
-          h("div", { class: "ann-actions" },
-            previewBtn,
-            detailBtn,
-            collapseBtn,
-          ),
-        ),
-        h("div", {
-          class: "ann-live-banner",
-          id: "ann-live-banner",
-          hidden: !liveText,
-          text: liveText,
-        }),
-        state.annCollapsed
-          ? null
-          : h("div", { class: "ann-body-wrap" },
-              ann && ann.offline
-                ? h("div", { class: "ann-offline", text: T("ann.offlineHint") })
-                : null,
-              h("p", { class: "ann-summary", text: summaryText }),
-              isBanked
-                ? h("div", { class: "ann-banked", text: T("ann.bankedNotice") })
-                : null,
-              ann && ann.upcoming
-                ? h("div", { class: "ann-banked", text: T("ann.upcomingHint") })
-                : null,
-              h("div", { class: "ann-times nums" },
-                h("span", { text: `${T("ann.publishedAt")}: ${hasTrusted ? formatDateTime(latest.publishedAtMs || latest.publishedAt) : "—"}` }),
-                h("span", { text: `${T("ann.checkedAt")}: ${ann && ann.lastCheckedAt ? formatDateTime(ann.lastCheckedAt) : "—"}` }),
-                hasTrusted && latest.url
-                  ? h("button", {
-                      type: "button",
-                      class: "btn sm",
-                      on: { click: () => post({ type: "openAnnouncementLink", url: latest.url }) },
-                    }, icon("link-external"), h("span", { text: T("ann.openSource") }))
-                  : null,
-              ),
-              h("div", { class: "ann-boundary" },
-                h("strong", { text: T("ann.scopeTitle") }),
-                " ",
-                T("ann.scopeDesc"),
-              ),
-            ),
       ),
     );
   }
@@ -938,72 +721,6 @@
   }
 
   // ============================================================
-  // 公告详情弹窗（Esc/关闭自动恢复原焦点）
-  // ============================================================
-  function closeModal() {
-    state.modalOpen = false;
-    const returnEl = state.modalReturnFocusEl;
-    state.modalReturnFocusEl = null;
-    render();
-    if (returnEl && typeof returnEl.focus === "function" && document.contains(returnEl)) {
-      returnEl.focus();
-    } else {
-      const fallback = document.getElementById("ann-detail-btn");
-      if (fallback) fallback.focus();
-    }
-  }
-
-  function buildAnnouncementModal() {
-    if (!state.modalOpen) return null;
-    const ann = state.announcement;
-    const latest = ann?.latest;
-    if (!latest) return null;
-
-    return h("div", {
-      class: "modal-backdrop",
-      on: {
-        click: (ev) => {
-          if (ev.target === ev.currentTarget) closeModal();
-        },
-      },
-    },
-      h("div", { class: "modal-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "ann-modal-title" },
-        h("div", { class: "modal-hd" },
-          h("h2", { class: "modal-title", id: "ann-modal-title", text: T("ann.modalTitle") }),
-          h("button", { type: "button", class: "btn sm", id: "ann-modal-close", on: { click: closeModal } }, T("common.close")),
-        ),
-        h("div", { class: "modal-compare" },
-          h("div", { class: "modal-col scope-public" },
-            h("strong", { text: T("ann.publicIndexTag") }),
-            h("p", { text: localizedAnnouncementText(latest) || T("ann.defaultSummary") }),
-            h("div", { class: "card-sub nums", text: `${T("ann.publishedAt")}: ${formatDateTime(latest.publishedAtMs || latest.publishedAt)}` }),
-            h("div", { class: "card-sub nums", text: `${T("ann.checkedAt")}: ${formatDateTime(ann.lastCheckedAt)}` }),
-            latest.authorHandle ? h("div", { class: "card-sub mono", text: `${latest.authorName || ""} (${latest.authorHandle})` }) : null,
-          ),
-          h("div", { class: "modal-col scope-warn" },
-            h("strong", { text: T("ann.scopeTitle") }),
-            h("p", { text: T("ann.scopeDetail") }),
-            latest.type === "banked" ? h("p", { text: T("ann.bankedNotice") }) : null,
-          ),
-        ),
-        h("div", { class: "modal-ft" },
-          h("span", { class: "card-sub mono", text: `${latest.source} · ${latest.id}` }),
-          h("div", { class: "ann-actions" },
-            latest.url
-              ? h("button", {
-                  type: "button",
-                  class: "btn sm",
-                  on: { click: () => post({ type: "openAnnouncementLink", url: latest.url }) },
-                }, icon("link-external"), h("span", { text: T("ann.openSource") }))
-              : null,
-            h("button", { type: "button", class: "btn sm primary", on: { click: closeModal } }, T("ann.gotIt")),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ============================================================
   // 整体渲染
   // ============================================================
   // ============================================================
@@ -1025,7 +742,9 @@
 
   /** 各页面渲染（monitor-pages.js）；t 用包装函数，语言切换后自动取最新的 T */
   const Pages = win.AGPMonitorPages
-    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render(), openSession, selectSubagent })
+    // persist / persisted：账号页的排序与筛选条件跨次打开保留（只存选择，不存账号数据）
+    ? win.AGPMonitorPages.create({ h, svgEl, t: (k, p) => T(k, p), state, post, Core, host: HOST_TYPE, rerender: () => render(), openSession, selectSubagent,
+      persist: persistUi, persisted: persisted && typeof persisted === "object" ? persisted : {} })
     : null;
   const gIcon = (name) => (Pages ? Pages.ic(name) : null);
 
@@ -1104,7 +823,12 @@
     state.desktopSubView = "monitor";
     if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" });
     if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" });
-    if (state.page === "ac") { post({ type: "getAccountArchive" }); post({ type: "getAccountVault" }); }
+    if (state.page === "ac") {
+      post({ type: "getAccountArchive" }); post({ type: "getAccountVault" });
+      // 进入账号页：后台按 10 分钟节流刷新已保存账号的额度 / 套餐 / 头像；「当前」选中动画重新播一次
+      post({ type: "accountVaultAction", action: "refreshAuto" });
+      Pages?.accountEnter?.();
+    }
     requestMeta(true);
     requestActivity(true);
     if (id === "st" && HOST_TYPE === "desktop" && !state.selfCheck && !state.checkBusy) post({ type: "inspectCheck" });
@@ -1148,7 +872,7 @@
       state.page === "ac" || (state.page === "rq" && Pages?.requestsAll()) ? null : h("span", { class: `badge ${st.cls}`, text: st.text }),
       h("span", { class: "g-sp" }),
       inProxy ? btn("grid", T("mon.navMonitor"), () => { state.desktopSubView = "monitor"; render(); }) : null,
-      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); post({ type: "refreshAnnouncement" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" }); if (state.page === "rq") Pages?.reloadRequests(); requestMeta(true); }),
+      btn("refresh", T("mon.refresh"), () => { post({ type: "refreshSessions" }); if (["ov", "pr", "st", "mo", "sm"].includes(state.page)) post({ type: "getUsage" }); if (state.page === "st" && HOST_TYPE === "desktop") post({ type: "getUpdateStatus" }); if (state.page === "rq") Pages?.reloadRequests(); requestMeta(true); }),
       HOST_TYPE === "ide"
         ? btn("gear", T("mon.navSettings"), () => post({ type: "openSettings" }))
         : btn("gear", T("mon.desktopProxyBtn"), () => { state.desktopSubView = "proxy"; post({ type: "getProxyInfo" }); render(); }),
@@ -1158,12 +882,11 @@
     );
   }
 
-  /** 原有的会话监控板块（会话选择、核心指标、公告、趋势、近期请求）；尚未登记新页面的入口暂时回落到这里，保证不丢功能 */
+  /** 原有的会话监控板块（会话选择、核心指标、趋势、近期请求）；尚未登记新页面的入口暂时回落到这里，保证不丢功能 */
   function buildGLegacy() {
     return h("div", { class: "g-legacy" },
       buildSessionCard(),
       buildStatStrip(),
-      buildAnnouncementCard(),
       buildTrendCard(),
       buildRequestsCard(),
     );
@@ -1185,9 +908,8 @@
     if (HOST_TYPE === "desktop" && state.desktopSubView === "proxy") return buildDesktopProxyView();
     const builder = Pages && Pages.builders[state.page];
     if (!builder) return buildGLegacy();
-    // 概览页顶部保留公开公告卡（庆祝动效挂载在 #ann-card 上）；与会话相关的页面顶部放会话选择条，否则没法关联会话
+    // 与会话相关的页面顶部放会话选择条，否则没法关联会话（概览页原有的公开公告卡已移除，不再有页头）
     const head = [];
-    if (state.page === "ov") head.push(buildAnnouncementCard());
     if (["mo", "tk", "sa"].includes(state.page) || (state.page === "rq" && !Pages?.requestsAll())) head.push(buildSessionCard());
     return [head.length ? h("div", { class: "g-head" }, head) : null, builder()];
   }
@@ -1216,8 +938,6 @@
       // 顶部细进度条：数据桥在服务端调用超过 400ms 时给 <html> 置 data-agp-busy 才显示（monitor.css）
       h("div", { class: "g-busybar", "aria-hidden": "true" }, h("i")),
       buildGLayout(),
-      // 弹窗没打开时返回 null：不能直接传给 append，否则页面底部会多出一个文本节点“null”
-      ...[buildAnnouncementModal()].filter(Boolean),
       h("div", {
         class: `toast ${state.toastKind}`,
         id: "mon-toast",
@@ -1243,26 +963,6 @@
     }
   }
 
-  // Esc 关闭公告详情弹窗并返回原焦点
-  window.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && state.modalOpen) {
-      ev.preventDefault();
-      closeModal();
-    }
-  });
-
-  /** 收到真实合格公告认领事件时播放一次轻庆祝（仅在窗口收到宿主下发的 celebration 时触发） */
-  function handleCelebration(celebration) {
-    if (!celebration || !celebration.effectId) return;
-    state.previewEffectId = celebration.effectId;
-    state.liveNotice = { kind: "sync", effectId: celebration.effectId };
-    render();
-    celebrationPlayer.play({
-      effectId: celebration.effectId,
-      announceText: getLiveNoticeText(),
-    });
-  }
-
   hostBridge.onMessage((msg) => {
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
@@ -1278,10 +978,10 @@
         T = I18n ? I18n.createT(LANG) : T;
         state.initialized = true;
         receiveMonitor(msg.monitor, msg.detailKey);
-        if (msg.announcement !== undefined) state.announcement = msg.announcement;
         if (msg.proxyHealth !== undefined) state.proxyHealth = msg.proxyHealth;
+        // 由「打开账号页」等入口指定的页面：直接切过去（同时记住，下次打开也停在这里）
+        if (typeof msg.page === "string" && G_NAV.some((n) => n[0] === msg.page)) { gotoPage(msg.page); break; }
         render();
-        if (msg.celebration) handleCelebration(msg.celebration);
         break;
       case "monitorUpdate":
         state.initialized = true;
@@ -1318,14 +1018,6 @@
         render();
         break;
       case "selfCheckDelivery": state.checkDelivery = msg.ok === true; render(); break;
-      case "announcementUpdate":
-        state.announcement = msg.announcement || null;
-        if (msg.celebration) {
-          handleCelebration(msg.celebration);
-        } else {
-          scheduleBackgroundRender();
-        }
-        break;
       case "proxyHealthUpdate":
         state.proxyHealth = msg.proxyHealth || null;
         scheduleBackgroundRender();
@@ -1393,7 +1085,8 @@
         // 切换状态取不到（旧版服务端）时保留上一份；回执只保留最近一次操作的
         if (msg.vault && typeof msg.vault === "object") state.accountVault = msg.vault;
         else if (state.accountVault === undefined) state.accountVault = null;
-        if (msg.result) state.accountVaultResult = { action: String(msg.action || ""), ok: msg.result.ok === true, reason: String(msg.result.reason || "") };
+        // reload：IDE 切换已写入资料，宿主即将刷新窗口（账号页显示「正在刷新」）
+        if (msg.result) state.accountVaultResult = { action: String(msg.action || ""), ok: msg.result.ok === true, reason: String(msg.result.reason || ""), reload: msg.result.reload === true };
         Pages?.onAccountVault?.(msg);
         scheduleBackgroundRender();
         break;

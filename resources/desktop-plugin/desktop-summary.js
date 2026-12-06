@@ -19,6 +19,10 @@ const { readSessionActivity } = shared("session-activity.js", "../shared");
 const AccountArchive = shared("account-archive.js", "../shared");
 // 多账号切换保险库：保存 / 切换 / 恢复登录资料（仅 Windows 桌面客户端，资料用 DPAPI 加密）
 const AccountVault = shared("account-vault.js", "../shared");
+// 账号服务：档案 + 保险库 + 头像缓存 + 浏览器添加账号的统一编排（与 IDE 共用）
+const AccountService = shared("account-service.js", "../shared");
+// 浏览器打开（ShellExecute → 系统默认浏览器）：添加账号与礼物链接共用
+const AccountLogin = shared("account-login.js", "../shared");
 // 语言服务器会话内容：用户输入与助手最终回复（本地库没有助手正文）
 const AgentState = shared("agent-state.js", "../shared");
 const PriceSync = shared("price-sync.js", "../shared");
@@ -159,35 +163,23 @@ function createDesktopSummary(opts = {}) {
       return String(m?.account?.email || (Array.isArray(m?.accounts) && m.accounts.length === 1 ? m.accounts[0].email : "") || "");
     } catch { return ""; }
   };
-  /** 保险库状态：先用当前账号核验上一次切换（重启后首次读到账号时完成） */
-  const vaultStatus = async () => {
-    const email = currentEmail();
-    try { accountVault.verify(email); } catch { /* 核验失败下次再试 */ }
-    const st = await accountVault.status(email);
-    // 浮层要显示其他账号的名称 / 脱敏邮箱 / 套餐：按短 ID 与账号档案合并（档案本身只存白名单字段）
-    let archive = [];
-    try { archive = accountArchive.list(); } catch { /* 档案读不到时只给短 ID */ }
-    const byId = new Map(archive.map((a) => [a.id, a]));
-    return { ...st, accounts: st.saved.map((s) => { const a = byId.get(s.id); return { id: s.id, savedAt: s.savedAt, name: a?.name || "", email: a?.email || "", plan: a?.plan || null }; }) };
-  };
+  // 账号服务（与 IDE 共用）：状态合并档案与头像、保存 / 切换 / 恢复 / 移除、浏览器添加账号（联网走 server.js 注入的 fetcher 与代理）
+  const accountService = AccountService.createAccountService({ archive: accountArchive, vault: accountVault, currentEmail, home,
+    request: opts.fetcher, getProxy: opts.getProxy, openUrl: opts.openUrl,
+    // 读状态时顺带记录当前账号（档案 + 头像），只开左下角浮层也能拿到头像
+    readMeta: () => (bridge ? bridge.readHostMeta("desktop") : null),
+    // client secret 运行时从本机已安装的 IDE main.js / 客户端语言服务器读取，不写进插件
+    secretSources: () => ({ ideMain: [path.join(programsDir(), "Antigravity IDE", "resources", "app", "out", "main.js")],
+      lsExe: [path.join(clientInstallDir(), "resources", "bin", "language_server.exe")] }),
+    // 账号额度刷新日志：与插件其它日志同目录（%LOCALAPPDATA%\antigravity-proxy\logs），只有短 ID / 状态码 / 分组结构，不含令牌与邮箱
+    logFile: path.join(path.dirname(programsDir()), "antigravity-proxy", "logs", "account-refresh.log"), logTag: "客户端" });
+  /** 保险库状态（含已保存账号的名称、套餐、头像与登录进度） */
+  const vaultStatus = () => accountService.status();
   /**
-   * 保险库操作（摘要桥与 MCP 工具共用）：save 保存当前登录、switch 切换并重启、restore 恢复切换前登录、remove 移除账号
+   * 保险库操作（摘要桥与 MCP 工具共用）：save / switch / restore / remove / login / loginCancel
    * @param {string} action @param {string} [id]
    */
-  const vaultAction = async (action, id = "") => {
-    const email = currentEmail();
-    let result;
-    if (action === "save") result = await accountVault.saveCurrent(email);
-    else if (action === "switch") result = await accountVault.switchTo(id, email);
-    else if (action === "restore") result = await accountVault.restore();
-    else if (action === "remove") {
-      // 当前登录的账号不能移除（移除后无法切回，也会让账号页与实际登录不一致）
-      const current = email ? AccountArchive.accountId(email.trim().toLowerCase()) : "";
-      result = id && id === current ? { ok: false, reason: "isCurrent" } : accountVault.remove(id);
-      if (result.ok) { try { accountArchive.remove(id); } catch { /* 档案写失败不影响保险库 */ } }
-    } else result = { ok: false, reason: "action" };
-    return { result, vault: await vaultStatus() };
-  };
+  const vaultAction = (action, id = "") => accountService.action(action, id);
   function read() {
     // 仅 ENOENT 触发一次性迁移。现有文件损坏时保留现场，不覆盖用户设置。
     let text;
@@ -271,12 +263,9 @@ function createDesktopSummary(opts = {}) {
       child.on("error", () => {});
       child.unref();
     },
-    // 礼物活动的领取链接（服务层已校验为 https）：交给 explorer.exe 用默认浏览器打开
-    openUrl: (url) => {
-      const child = require("child_process").spawn(path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe"), [url], { detached: true, stdio: "ignore", windowsHide: false });
-      child.on("error", () => {});
-      child.unref();
-    },
+    // 礼物活动的领取链接（服务层已校验为 https）：与添加账号同一种打开方式（ShellExecute → 默认浏览器）。
+    // 不再用 explorer.exe <地址>：带参数的长地址会被 explorer 误解析（实测打开了任务管理器）
+    openUrl: (url) => AccountLogin.openInBrowser(url),
   });
   // 摘要桥状态（仅枚举，不含路径或进程号）：pending / running / ownerUnproven / unsupportedPlatform / startFailed
   let bridgeState = "pending";
@@ -284,14 +273,12 @@ function createDesktopSummary(opts = {}) {
   return { dataDir, getUsage, getConfig, saveConfig, getBridgeState: () => bridgeState, getHostMeta: (id) => {
     if (!bridge) return { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null };
     const meta = bridge.readHostMeta("desktop", id);
-    // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）
-    try { const accs = AccountArchive.accountsFromMeta(meta); if (accs.length) accountArchive.record(accs); } catch { /* 档案写失败不影响面板 */ }
-    // 切换重启后首次读到账号：核验是否切到了目标账号
-    try { accountVault.verify(currentEmail()); } catch { /* 下次再核验 */ }
+    // 读到账号即写入多账号档案（只存白名单字段与脱敏邮箱）、后台补头像，并核验切换重启后是否切到了目标账号
+    accountService.record(meta);
     return meta;
   },
-    // 多账号档案：只读列表与清空（切换登录见下方保险库）
-    getAccountArchive: () => { try { return accountArchive.list(); } catch { return []; } },
+    // 多账号档案：列表（带头像 data: 图片）与清空（切换登录见下方保险库）
+    getAccountArchive: () => accountService.archiveList(),
     clearAccountArchive: () => accountArchive.clear(),
     // 多账号切换保险库：状态与操作（账号页经 MCP 工具调用）
     getAccountVault: vaultStatus,
@@ -344,7 +331,8 @@ function createDesktopSummary(opts = {}) {
       }).catch((e) => { start = null; bridgeState = "startFailed"; throw e; });
       return start;
     },
-    dispose() { closed = true; clearInterval(refresh); clearInterval(priceTimer); if (bridge?.server) bridge.dispose(); },
+    // 退出时一并关闭进行中的浏览器登录回调端口
+    dispose() { closed = true; clearInterval(refresh); clearInterval(priceTimer); accountService.dispose(); if (bridge?.server) bridge.dispose(); },
   };
 }
 

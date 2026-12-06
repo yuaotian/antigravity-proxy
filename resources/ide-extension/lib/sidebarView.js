@@ -9,14 +9,13 @@
  * - WebviewView 仍是 IDE 原生视图：view/title 菜单、拖动、快捷键与主题变量都保持不变。
  *
  * 消息协议（webview → host）：
- *   ready | action{action} | copy{text} | openAnnouncementLink{url} | markAnnouncementRead{claimKey}
+ *   ready | action{action} | copy{text}
  * 消息协议（host → webview）：
- *   init{lang, model, logs, settings, monitorSummary, announcement} | model{model} | lang{lang}
- *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | announcement{announcement, celebration?} | settings{settings} | toast{kind, text}
+ *   init{lang, model, logs, settings, monitorSummary} | model{model} | lang{lang}
+ *   logsAppend{lines} | logsReset{snapshot} | monitorSummary{summary} | settings{settings} | toast{kind, text}
  */
 
 const { renderWebviewHtml } = require("./webviewHtml");
-const { AnnouncementCore } = require("./monitorShared");
 
 const SIDEBAR_SURFACE_ID = "ide-sidebar";
 
@@ -33,7 +32,9 @@ class ProxySidebarProvider {
    *   getSettings: () => Record<string, any>,
    *   openActiveSession?: (candidate:any) => void,
    *   actions: Record<string, (shown?:string, targetRevision?:number) => any>,
+   *   account?: { view: () => Promise<any>, action: (action: string, id: string) => Promise<any> },
    * }} deps
+   * account：侧栏顶部账号卡（当前账号 + 保险库状态）；视图与操作结果都不含令牌
    */
   constructor(deps) {
     this.deps = deps;
@@ -48,17 +49,12 @@ class ProxySidebarProvider {
       else if (event.type === "file") this.post({ type: "logsFile", file: event.file });
       else this.post({ type: "logsReset", snapshot: event.snapshot });
     });
-    // 监控摘要与公开公告走独立订阅通道，不与 logsAppend / logsReset 混用
+    // 监控摘要走独立订阅通道，不与 logsAppend / logsReset 混用
     this.unsubscribeMonitor = deps.monitorService
       ? deps.monitorService.subscribe((event) => {
           if (!this.view || !event) return;
           if (event.type === "sessions") {
             this.post({ type: "monitorSummary", summary: this.buildMonitorSummary() });
-          } else if (event.type === "announcement") {
-            const celebration = event.celebration && event.celebration.targetSurfaceId === SIDEBAR_SURFACE_ID
-              ? { effectId: event.celebration.effectId, claimKey: event.celebration.claimKey }
-              : null;
-            this.post({ type: "announcement", announcement: event.announcement, celebration });
           }
         })
       : () => {};
@@ -100,7 +96,7 @@ class ProxySidebarProvider {
         version: this.deps.version,
       },
       styles: ["codicons/codicon.css", "sidebar.css"],
-      scripts: ["i18n.js", "celebration.js", "sidebar.js"],
+      scripts: ["i18n.js", "sidebar.js"],
       bodyClass: "sidebar-body",
     });
     const sub = webviewView.webview.onDidReceiveMessage((msg) => void this.onMessage(msg));
@@ -140,7 +136,6 @@ class ProxySidebarProvider {
       logs: this.deps.logService.snapshot(),
       settings: this.deps.getSettings(),
       monitorSummary: this.buildMonitorSummary(),
-      announcement: svc ? svc.getAnnouncementViewModel() : null,
     });
   }
 
@@ -164,13 +159,24 @@ class ProxySidebarProvider {
       void this.deps.actions.refreshDesktopMonitor?.();
       return;
     }
+    // 账号卡：读视图 / 白名单动作（保存、切换、添加账号等），ID 只认 16 位短 ID；出错时回空视图，卡片显示「暂不可用」
+    if (type === "getAccount" || type === "accountAction") {
+      const dep = this.deps.account;
+      if (!dep) { this.post({ type: "account", view: null }); return; }
+      const action = String(msg.action || "");
+      const write = type === "accountAction" && ["save", "switch", "restore", "remove", "login", "loginCancel", "refresh", "refreshAuto"].includes(action);
+      const id = /^[a-f0-9]{16}$/.test(String(msg.id || "")) ? String(msg.id) : "";
+      try {
+        const view = write ? await dep.action(action, id) : await dep.view();
+        this.post({ type: "account", view, action: write ? action : "status" });
+      } catch {
+        this.post({ type: "account", view: null, action: write ? action : "status", result: { ok: false, reason: "internal" } });
+      }
+      return;
+    }
     if (type === "copy") {
       await this.vscode.env.clipboard.writeText(String(msg.text ?? ""));
       this.toast("info", this.deps.t("host.copied"));
-      return;
-    }
-    if (type === "markAnnouncementRead") {
-      this.deps.monitorService?.markAnnouncementRead(String(msg.claimKey || ""));
       return;
     }
     if (type === "openActiveSession") {
@@ -178,15 +184,6 @@ class ProxySidebarProvider {
       const candidate = this.deps.monitorService?.candidates.find((c) => c.status === "active" && c.hostSource === msg.hostSource && c.sessionId === msg.sessionId);
       if (candidate) this.deps.openActiveSession?.(candidate);
       else this.toast("info", this.deps.t("mon.g.sdChanged"));
-      return;
-    }
-    if (type === "openAnnouncementLink") {
-      const safeUrl = AnnouncementCore.validateHttpsUrl(msg.url);
-      if (!safeUrl) {
-        this.toast("warn", this.deps.t("ann.invalidLink"));
-        return;
-      }
-      await this.vscode.env.openExternal(this.vscode.Uri.parse(safeUrl));
       return;
     }
     if (type === "action") {

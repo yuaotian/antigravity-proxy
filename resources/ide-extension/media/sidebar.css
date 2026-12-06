@@ -477,6 +477,60 @@ mark {
 /* Gemini 卡片内的「查看 / 更改账号关联地区」入口：占满一行，与提示行留出间距 */
 .act.gem-fix { width: 100%; margin-top: 6px; }
 
+/* ---------- 账号卡（个人信息 + 切换）：头像环与角标配色与客户端左下角账号条一致，其余全部取主题变量 ---------- */
+.sb-acc-me { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 2px 0 6px; }
+.sb-acc-card .sb-acc-me .sb-acc-ava[data-tier="pro"] ~ .sb-acc-id,
+.sb-acc-card .sb-acc-me .sb-acc-ava[data-tier="ultra"] ~ .sb-acc-id { padding-left: 8px; }
+.sb-acc-ava { position: relative; display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; }
+.sb-acc-ava[data-size="sm"] { width: 22px; height: 22px; }
+.sb-acc-face { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; overflow: hidden; color: var(--vscode-textLink-foreground); background: color-mix(in srgb, var(--vscode-textLink-foreground) 18%, var(--vscode-sideBar-background, var(--vscode-editor-background, #1e1e1e))); font-size: 13px; font-weight: 600; user-select: none; }
+.sb-acc-ava[data-size="sm"] .sb-acc-face { font-size: 10.5px; }
+.sb-acc-ava[data-tier="pro"], .sb-acc-ava[data-tier="ultra"] { padding: 2px; }
+.sb-acc-ava[data-tier="pro"] { background: linear-gradient(135deg, #a5c8ff, #3b82f6 48%, #1d4ed8); }
+.sb-acc-ava[data-tier="ultra"] { background: conic-gradient(from 200deg, #fff3c9, #f5c451 22%, #c9850c 48%, #ffe08a 72%, #fff3c9); box-shadow: 0 0 8px rgba(245, 196, 81, .35); }
+.sb-acc-ava[data-tier="pro"] .sb-acc-face, .sb-acc-ava[data-tier="ultra"] .sb-acc-face { box-shadow: 0 0 0 1.5px var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+.sb-acc-badge { position: absolute; top: -5px; right: -13px; z-index: 1; height: 13px; padding: 0 4px; border-radius: 7px; font-size: 8px; font-weight: 700; line-height: 13px; letter-spacing: .05em; white-space: nowrap; pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+.sb-acc-ava[data-tier="pro"] .sb-acc-badge { color: #fff; background: linear-gradient(135deg, #60a5fa, #2563eb); }
+.sb-acc-ava[data-tier="ultra"] .sb-acc-badge { color: #3b2300; background: linear-gradient(135deg, #ffeaa8, #f5c451 45%, #cf8f10); }
+.sb-acc-id { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
+.sb-acc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sb-acc-mail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+/* 两项周限：标签 + 百分比一行，下面是细进度条（两端圆头） */
+.sb-acc-week { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 3px 0; font-size: 11px; }
+.sb-acc-wl { color: var(--muted); }
+.sb-acc-wp { font-variant-numeric: tabular-nums; }
+.sb-acc-track { grid-column: 1 / -1; display: block; width: 100%; height: 5px; }
+.sb-acc-track rect { rx: 2.5px; }
+.sb-acc-track .trk { fill: color-mix(in srgb, var(--vscode-foreground) 14%, transparent); }
+.sb-acc-track .fill { fill: var(--vscode-charts-blue, #3794ff); }
+.sb-acc-week[data-family="claude"] .sb-acc-track .fill { fill: var(--vscode-charts-purple, #b180d7); }
+.sb-acc-week[data-tone="low"] .sb-acc-track .fill { fill: var(--warn); }
+.sb-acc-week[data-tone="crit"] .sb-acc-track .fill { fill: var(--err); }
+.sb-acc-acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.sb-acc-acts .act > span { flex: 1; }
+.sb-acc-acts .act:disabled, .sb-acc-list button:disabled { opacity: .5; cursor: default; }
+.sb-acc-list { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.sb-acc-choice { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 5px 6px; border: none; border-radius: var(--radius); background: transparent; color: var(--vscode-foreground); font: inherit; text-align: left; cursor: pointer; }
+.sb-acc-choice:hover:not(:disabled) { background: var(--hover); }
+.sb-acc-plan { flex: none; padding: 0 5px; border-radius: 6px; font-size: 10px; font-weight: 600; }
+.sb-acc-plan[data-tier="pro"] { color: #fff; background: #2563eb; }
+.sb-acc-plan[data-tier="ultra"] { color: #3b2300; background: #f5c451; }
+.sb-acc-save { width: 100%; }
+.sb-acc-confirm { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--vscode-focusBorder); border-radius: var(--radius); }
+/* 切换说明要完整可读：不沿用 .meta 的单行省略 */
+.sb-acc-confirm .meta, .sb-acc-list > .meta { white-space: normal; overflow: visible; text-overflow: clip; }
+.sb-acc-confirm-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.sb-acc-go { border-color: var(--vscode-button-background); background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.sb-acc-go:hover { background: var(--vscode-button-hoverBackground); }
+.sb-acc-banner { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.sb-acc-banner > span { flex: 1; min-width: 0; }
+.sb-acc-banner[data-tone="ok"] { color: var(--ok); }
+.sb-acc-banner[data-tone="err"] { color: var(--err); }
+.sb-acc-banner[data-tone="run"]::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--vscode-progressBar-background, #0e70c0); animation: sb-acc-pulse 1.4s ease-in-out infinite; }
+@keyframes sb-acc-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .sb-acc-banner[data-tone="run"]::before { animation: none; } }
+
 /* ---------- Toast ---------- */
 .toast {
   position: fixed;
@@ -536,16 +590,7 @@ mark {
   cursor: not-allowed;
 }
 
-/* ---------- 会话监控摘要与公开公告轻卡（方案 E 窄侧栏适配） ---------- */
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
+/* ---------- 会话监控摘要卡（方案 E 窄侧栏适配） ---------- */
 .mon-sb-summary {
   font-size: 12px;
   font-weight: 600;
@@ -568,63 +613,10 @@ mark {
   color: var(--vscode-button-foreground);
 }
 
-.sb-ann-card {
-  position: relative;
-  overflow: hidden;
-  border-top: 2px solid var(--vscode-textLink-foreground, #2563EB);
-}
-
-.sb-ann-card.is-celebrating {
-  border-color: var(--vscode-textLink-foreground, #2563EB);
-}
-
-.sb-ann-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.sb-ann-body {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.sb-ann-text {
-  font-size: 11.5px;
-  line-height: 1.4;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-}
-
-.sb-ann-scope {
-  font-size: 10px;
-  color: var(--warn);
-}
-
-.sb-ann-foot {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-
 /* 极窄侧栏：隐藏标签文字，保留状态点与值，避免换行 */
 @media (max-width: 240px) {
   .kv-key { display: none; }
   .act span { display: none; }
   .i18n-sb-card .act span { display: block; }
   .act { justify-content: center; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sb-ann-canvas { display: none !important; }
 }

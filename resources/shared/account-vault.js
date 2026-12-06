@@ -17,7 +17,11 @@
  *   客户端完全退出后才备份当前两处资料并写入目标，然后重新打开客户端；用户取消关闭时不改任何资料。
  *   不在客户端运行时写：运行中的语言服务器会在读状态时吸收外部变更，或把旧账号的刷新令牌写回。
  * - 核验：重启后首次读到账号即比对短 ID；不一致时保留备份，可「恢复切换前登录」。
- * 状态与备份说明文件只存短 ID、阶段和时间，不含任何令牌；本库不改 agy 命令行与 IDE 的登录。
+ * - IDE（2.9 起由 ~/.gemini/bin/agy.exe --hub 当后台，与客户端用同一套凭据库）：
+ *   写入同样两处资料后结束本会话里带 --hub 的 agy 后台（终端里的 agy 命令行不动），由 IDE 刷新窗口重新拉起；
+ *   客户端在运行时不从 IDE 切换（客户端会把旧账号写回），提示到客户端里切。
+ *   客户端切换时也顺带结束 agy 后台，防止 IDE 后台刷新令牌时把旧账号写回。
+ * 状态与备份说明文件只存短 ID、阶段和时间，不含任何令牌。
  */
 
 const fs = require("fs");
@@ -33,6 +37,8 @@ const FALLBACK_FILE = "jetski-standalone-oauth-token";
 const MAX_BLOB = 2560;
 /** 已核验存储格式的客户端版本（主.次）；新版本核验后再加入，未核验版本不提供切换 */
 const VERIFIED_VERSIONS = ["2.38"];
+/** 已核验的 agy 后台版本（IDE 宿主按它判断；与客户端 2.38 同一套凭据库） */
+const VERIFIED_AGY_VERSIONS = ["1.5"];
 /** 切换进行中（等待客户端退出）的保护期：期间拒绝再次切换 */
 const BUSY_MS = 90 * 1000;
 /** 切换结果在界面上提示的时长；核验只认这段时间内的切换 */
@@ -111,7 +117,8 @@ const majorMinor = (v) => (/^(\d+)\.(\d+)/.exec(String(v || "")) || []).slice(1,
 /**
  * 重启器在客户端退出后执行的脚本（不含任何令牌，只含路径与短 ID）。
  * mode=cancel：客户端没能在限时内关闭（例如用户在关闭确认框里取消），只记录「已取消」。
- * @param {{ dir: string, kind: "switch"|"restore", targetId: string, fromId: string, keyringSrc: string, fileSrc: string, backup: boolean, target: string, user: string, fallbackFile: string }} o
+ * agyExe 非空时，写完资料再结束本会话里该路径、命令行带 --hub 的 agy 后台（失败不影响切换结果）。
+ * @param {{ dir: string, kind: "switch"|"restore", targetId: string, fromId: string, keyringSrc: string, fileSrc: string, backup: boolean, target: string, user: string, fallbackFile: string, agyExe?: string }} o
  */
 function applyScript(o) {
   return [
@@ -143,6 +150,11 @@ function applyScript(o) {
     // 回退文件先写临时文件再替换，宿主不会读到半截内容
     `  if ($fSrc) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); $tmp=$file + '.agp-' + [Guid]::NewGuid().ToString('N') + '.tmp'; [IO.File]::WriteAllBytes($tmp, ${UNPROTECT("[IO.File]::ReadAllBytes($fSrc)")}); Move-Item -LiteralPath $tmp -Destination $file -Force }`,
     "  else { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }",
+    // IDE 的 agy 后台与客户端共用登录：结束它，让 IDE 用新资料重新拉起（只认同一会话、同一路径、带 --hub 的进程）
+    o.agyExe ? [
+      "  $step='agy'",
+      `  try { $sid=(Get-Process -Id $PID).SessionId; Get-CimInstance Win32_Process -Filter "Name='agy.exe'" | Where-Object { $_.ExecutablePath -eq ${psLit(o.agyExe)} -and $_.CommandLine -match '--hub' -and $_.SessionId -eq $sid } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch { }`,
+    ].join("\n") : "",
     "  Save-State 'applied' ''",
     "} catch { Save-State 'failed' $step }",
     "finally { Get-ChildItem -LiteralPath $dir -Filter 'restore-*.dat' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }",
@@ -175,7 +187,10 @@ function runPowerShell(script, input) {
  *   relaunch?: (exe: string, hooks: { apply: string, cancel: string }) => Promise<{ ok: boolean, reason?: string }>,
  *   platform?: string,
  *   target?: string, user?: string, fallbackFile?: string,
+ *   agyExe?: string,
  * }} [opts]
+ * host=desktop：getClientExe / relaunch 由桌面插件注入（两跳重启器）；
+ * host=ide：getClientExe 只用来判断客户端是否在运行，切换在本进程直接写入并结束 agy 后台，调用方随后刷新 IDE 窗口。
  */
 function createAccountVault(opts = {}) {
   const home = opts.home || os.homedir();
@@ -191,6 +206,9 @@ function createAccountVault(opts = {}) {
   const backupFile = path.join(dir, "backup.json");
   const scriptFile = path.join(dir, "switch.ps1");
   const entry = (/** @type {string} */ id) => path.join(dir, id + ".dat");
+  // IDE 2.9 起的 agy 后台（与客户端共用登录）；不存在时两端都跳过结束后台这一步
+  const agyExe = opts.agyExe || path.join(home, ".gemini", "bin", "agy.exe");
+  const agyIfPresent = () => (fs.existsSync(agyExe) ? agyExe : "");
   /** 客户端版本只在本进程读一次（版本变化必然伴随客户端重启，本进程也会重建） */
   let versionCache = null;
 
@@ -232,14 +250,34 @@ function createAccountVault(opts = {}) {
     return versionCache;
   }
 
+  /** agy 后台版本（agy 自己维护的 agy.version.json）；读不到为空串 */
+  function agyVersion() {
+    const j = readJson(path.join(path.dirname(agyExe), "agy.version.json"));
+    return j && typeof j.version === "string" ? j.version.slice(0, 40) : "";
+  }
+
   /** 不支持时的原因（空串表示可用） */
   async function unsupported() {
-    if (host !== "desktop") return "ideHost";
     if (platform !== "win32") return "platform";
+    if (host === "ide") {
+      // IDE 切换依赖 agy 后台与客户端共用登录；没有 agy 或版本未核验时不提供
+      if (!fs.existsSync(agyExe)) return "noAgy";
+      const v = majorMinor(agyVersion());
+      if (!v) return "noVersion";
+      return VERIFIED_AGY_VERSIONS.includes(v) ? "" : "unverifiedVersion";
+    }
     if (!opts.getClientExe || !opts.getClientExe()) return "noClient";
     const v = majorMinor(await clientVersion());
     if (!v) return "noVersion";
     return VERIFIED_VERSIONS.includes(v) ? "" : "unverifiedVersion";
+  }
+
+  /** 客户端主程序是否在本会话运行（IDE 宿主用：运行中时改去客户端切换） */
+  async function clientRunning() {
+    const exe = opts.getClientExe ? opts.getClientExe() : "";
+    if (!exe) return false;
+    const r = await runPs(`$ProgressPreference='SilentlyContinue'; $sid=(Get-Process -Id $PID).SessionId; [Console]::Out.Write(@(Get-Process -Name ${psLit(path.basename(exe, ".exe"))} -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ${psLit(exe)} -and $_.SessionId -eq $sid }).Count)`);
+    return r.ok && Number(r.out) > 0;
   }
 
   function savedList() {
@@ -284,14 +322,27 @@ function createAccountVault(opts = {}) {
     return { ok: true, id };
   }
 
-  /** 生成重启器钩子：写入执行脚本文件，返回在重启器里执行它的两段语句 @param {any} o */
+  /** 生成重启器钩子：写入执行脚本文件，返回在重启器里执行它的两段语句；两端切换都顺带结束 agy 后台（存在时） @param {any} o */
   function hooks(o) {
-    writeAtomic(scriptFile, "\uFEFF" + applyScript({ ...o, dir, target, user, fallbackFile }));
+    writeAtomic(scriptFile, "\uFEFF" + applyScript({ ...o, dir, target, user, fallbackFile, agyExe: agyIfPresent() }));
     const run = `& ([ScriptBlock]::Create([IO.File]::ReadAllText(${psLit(scriptFile)})))`;
     return { apply: run + " 'apply'", cancel: run + " 'cancel'" };
   }
 
   async function launch(/** @type {any} */ o) {
+    if (host === "ide") {
+      // 客户端运行中：它的语言服务器会把旧账号写回，必须由客户端那边带重启地切换
+      if (await clientRunning()) return { ok: false, reason: "clientRunning" };
+      writeState({ kind: o.kind, phase: "pending", step: "", targetId: o.targetId, fromId: o.fromId });
+      const r = await runPs(hooks(o).apply);
+      const s = lastState();
+      if (!r.ok || !s || s.phase !== "applied") {
+        if (!s || s.phase === "pending") writeState({ kind: o.kind, phase: "failed", step: "run", targetId: o.targetId, fromId: o.fromId });
+        return { ok: false, reason: "applyFailed" };
+      }
+      // 资料已写入、agy 后台已结束：由调用方刷新 IDE 窗口，agy 扩展用新资料重新拉起后台
+      return { ok: true, reload: true };
+    }
     const exe = opts.getClientExe ? opts.getClientExe() : "";
     if (!exe || !opts.relaunch) return { ok: false, reason: "noClient" };
     writeState({ kind: o.kind, phase: "pending", step: "", targetId: o.targetId, fromId: o.fromId });
@@ -313,12 +364,29 @@ function createAccountVault(opts = {}) {
       const currentId = currentEmail ? accountId(String(currentEmail).trim().toLowerCase()) : "";
       const backup = readJson(backupFile);
       return {
-        supported: !reason, reason, version: platform === "win32" && host === "desktop" ? await clientVersion() : "",
+        // 版本：桌面端是客户端主程序版本，IDE 端是 agy 后台版本（界面在「未核验版本」时显示）
+        supported: !reason, reason, version: platform !== "win32" ? "" : host === "ide" ? agyVersion() : await clientVersion(),
         saved: savedList(), currentId, busy: busy(), last: lastState(),
         backup: backup && backup.v === 1 && Number.isFinite(backup.at) ? { fromId: ID_RE.test(String(backup.fromId)) ? backup.fromId : "", at: backup.at } : null,
       };
     },
     saveCurrent,
+    /**
+     * 保存浏览器登录得到的资料（新增账号，不碰宿主当前登录）：与「保存当前登录」同样加密落盘，切换时再写入宿主。
+     * 只校验格式与大小，不受客户端版本门禁限制（切换时才需要）。
+     * @param {any} json StoredToken 形状
+     */
+    async saveStored(json) {
+      if (platform !== "win32") return { ok: false, reason: "platform" };
+      const parsed = parseStoredToken(JSON.stringify(json || null));
+      if (!parsed.ok) return { ok: false, reason: parsed.reason };
+      if (!parsed.email) return { ok: false, reason: "noIdentity" };
+      const payload = Buffer.from(withoutWriter(parsed.json), "utf8");
+      if (payload.length > MAX_BLOB) return { ok: false, reason: "tooLarge" };
+      const id = accountId(parsed.email);
+      try { writeAtomic(entry(id), await protect(payload)); } catch { return { ok: false, reason: "protectFailed" }; }
+      return { ok: true, id };
+    },
     /**
      * 切换到已保存的账号并重启客户端。
      * @param {string} id @param {string} [currentEmail]
@@ -358,6 +426,22 @@ function createAccountVault(opts = {}) {
       } catch { return { ok: false, reason: "backupUnreadable" }; }
       return launch({ kind: "restore", targetId: ID_RE.test(String(b.fromId)) ? b.fromId : "0".repeat(16), fromId: "", keyringSrc, fileSrc, backup: false });
     },
+    /**
+     * 临时使用某个已保存账号的登录资料（后台查询额度 / 头像用）：解密后只交给 fn，在内存里用完即弃；
+     * 本函数不返回、不记录、不落盘任何令牌，fn 的返回值原样透传（调用方保证其中不含令牌）。
+     * @template T @param {string} id @param {(stored: any) => Promise<T>} fn
+     * @returns {Promise<T | { ok: false, reason: string }>}
+     */
+    async useStored(id, fn) {
+      if (platform !== "win32") return { ok: false, reason: "platform" };
+      if (!ID_RE.test(String(id))) return { ok: false, reason: "badId" };
+      let raw;
+      try { raw = fs.readFileSync(entry(id)); } catch { return { ok: false, reason: "notSaved" }; }
+      let parsed;
+      try { parsed = parseStoredToken((await unprotect(raw)).toString("utf8")); } catch { return { ok: false, reason: "unprotect" }; }
+      if (!parsed.ok) return { ok: false, reason: parsed.reason };
+      return fn(parsed.json);
+    },
     /** 删除某个账号的已保存登录资料（不影响宿主当前登录） @param {string} id */
     remove(id) {
       if (!ID_RE.test(String(id))) return { ok: false, reason: "badId" };
@@ -379,4 +463,4 @@ function createAccountVault(opts = {}) {
   };
 }
 
-module.exports = { createAccountVault, parseStoredToken, pickCurrent, withoutWriter, applyScript, majorMinor, CRED_TARGET, CRED_USER, FALLBACK_FILE, VERIFIED_VERSIONS, MAX_BLOB, CRED_CS, PS_HEAD };
+module.exports = { createAccountVault, parseStoredToken, pickCurrent, withoutWriter, applyScript, majorMinor, CRED_TARGET, CRED_USER, FALLBACK_FILE, VERIFIED_VERSIONS, VERIFIED_AGY_VERSIONS, MAX_BLOB, CRED_CS, PS_HEAD };

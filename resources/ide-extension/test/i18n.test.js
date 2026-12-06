@@ -40,7 +40,6 @@ test("源码中引用的词条 key 全部存在", () => {
     "media/monitor.js",
     // G 方案监控页各页面渲染，同样使用共享词条，必须纳入校验
     "media/monitor-pages.js",
-    "media/celebration.js",
     ...fs.readdirSync(path.join(root, "lib")).map((f) => `lib/${f}`),
   ];
   const missing = [];

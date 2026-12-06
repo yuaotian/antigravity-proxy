@@ -36,7 +36,9 @@
   // 版本 23：客户端左下角新增账号条（同源只读 GetUserStatus：显示名、套餐与两项额度），观测随额度一起上报账号白名单字段。
   // 版本 24：方案 A 账号周额度、独立切号入口及带模型筛选的速度折线面板。
   // 版本 25：账号浮层可切换已保存账号（经数据桥 /v1/account-vault）；速度侧栏切会话即重取、缺测耗时标「≥」。
-  const VERSION = "25"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 26：账号条与浮层显示头像（数据桥缓存的 data: 图片）、Pro 蓝环 / Ultra 金环与右上角套餐角标；浮层可在浏览器里添加账号（不影响当前登录）。
+  // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
+  const VERSION = "27"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -92,6 +94,8 @@
     cached: "M482-160q-134 0-228-93t-94-227v-7l-64 64-56-56 160-160 160 160-56 56-64-64v7q0 100 70.5 170T482-240q26 0 51-6t49-18l60 60q-38 22-78 33t-82 11Zm278-161L600-481l56-56 64 64v-7q0-100-70.5-170T478-720q-26 0-51 6t-49 18l-60-60q38-22 78-33t82-11q134 0 228 93t94 227v7l64-64 56 56-160 160Z",
     tune: "M440-120v-240h80v80h320v80H520v80h-80Zm-320-80v-80h240v80H120Zm160-160v-80H120v-80h160v-80h80v240h-80Zm160-80v-80h400v80H440Zm160-160v-240h80v80h160v80H680v80h-80Zm-480-80v-80h400v80H120Z",
     close: "m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224-224 224Z",
+    // 账号浮层「添加账号」（Material Symbols add）
+    add: "M440-440H200v-80h240v-240h80v240h240v80H520v240h-80v-240Z",
     refresh: "M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z",
     open: "M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h280v80H200v560h560v-280h80v280q0 33-23.5 56.5T760-120H200Zm188-212-56-56 372-372H560v-80h280v280h-80v-144L388-332Z",
     chart: "M120-120v-80h720v80H120Zm40-120v-280h120v280H160Zm200 0v-480h120v480H360Zm200 0v-360h120v360H560Zm200 0v-600h120v600H760Z",
@@ -575,22 +579,43 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-slot.agp-k-rail .agp-rail-btn{margin-left:0}
 .agp-nav{display:flex;flex-direction:column;gap:6px}
 /* 客户端左下角账号条：外层用宿主按钮类名，这里只补内部布局与两段小进度条 */
-.agp-acc{display:flex;align-items:center;gap:8px;min-width:0;width:100%}
-.agp-acc-ava{flex:0 0 auto;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:color-mix(in srgb,var(--agp-accent) 22%,transparent);color:var(--agp-accent);font-size:11px;font-weight:600;line-height:1}
+.agp-acc{display:flex;align-items:center;gap:9px;min-width:0;width:100%}
+/* 头像：后台缓存的谷歌头像（data: 图片）或首字母；Pro 蓝色渐变环、Ultra 金色渐变环，右上角挂套餐角标 */
+.agp-acc-ava{position:relative;flex:0 0 auto;display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;line-height:1}
+.agp-acc-face{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;object-fit:cover;overflow:hidden;background:color-mix(in srgb,var(--agp-accent) 22%,var(--agp-bg));color:var(--agp-accent);font-size:11.5px;font-weight:600;user-select:none}
+/* 上一条：首字底色与背景混成不透明色，否则半透明底会透出外圈渐变、首字看不清。下一条：浮层头部已有角标，名字旁不再重复 Pro / Ultra */
+.agp-acc-pop-h .agp-acc-plan[data-tier="pro"],.agp-acc-pop-h .agp-acc-plan[data-tier="ultra"]{display:none}
+.agp-acc-ava[data-tier="pro"],.agp-acc-ava[data-tier="ultra"]{padding:2px}
+.agp-acc-ava[data-tier="pro"]{background:linear-gradient(135deg,#a5c8ff,#3b82f6 48%,#1d4ed8)}
+.agp-acc-ava[data-tier="ultra"]{background:conic-gradient(from 200deg,#fff3c9,#f5c451 22%,#c9850c 48%,#ffe08a 72%,#fff3c9);box-shadow:0 0 0 1px rgba(201,133,12,.35),0 0 8px rgba(245,196,81,.35)}
+.agp-acc-ava[data-tier="pro"] .agp-acc-face,.agp-acc-ava[data-tier="ultra"] .agp-acc-face{box-shadow:0 0 0 1.5px var(--agp-bg)}
+.agp-acc-badge{position:absolute;top:-5px;right:-12px;z-index:1;height:12px;padding:0 4px;border-radius:6px;font:700 7.5px/12px var(--font-sans,"Segoe UI",system-ui,sans-serif);letter-spacing:.05em;white-space:nowrap;box-shadow:0 0 0 1.5px var(--agp-bg);pointer-events:none}
+.agp-acc-ava[data-tier="pro"] .agp-acc-badge{background:linear-gradient(135deg,#60a5fa,#2563eb);color:#fff}
+.agp-acc-ava[data-tier="ultra"] .agp-acc-badge{background:linear-gradient(135deg,#ffeaa8,#f5c451 45%,#cf8f10);color:#3b2300}
+.agp-acc-ava[data-size="lg"]{width:42px;height:42px}.agp-acc-ava[data-size="lg"] .agp-acc-face{font-size:16px}
+.agp-acc-ava[data-size="lg"][data-tier="pro"],.agp-acc-ava[data-size="lg"][data-tier="ultra"]{padding:2.5px}
+.agp-acc-ava[data-size="lg"] .agp-acc-badge{top:-4px;right:-15px;height:14px;padding:0 5px;border-radius:7px;font-size:8.5px;line-height:14px}
+.agp-acc-ava[data-size="sm"]{width:24px;height:24px}.agp-acc-ava[data-size="sm"] .agp-acc-face{font-size:11px}
+/* 有角标时给名字留出位置；角标已表达套餐，第二行不再重复显示套餐文字 */
+.agp-acc[data-tier="pro"],.agp-acc[data-tier="ultra"]{gap:15px}
+.agp-acc[data-tier="pro"] .agp-acc-sub .agp-acc-plan,.agp-acc[data-tier="ultra"] .agp-acc-sub .agp-acc-plan{display:none}
+.agp-acc .agp-acc-ava{transition:box-shadow .2s ease,filter .2s ease}
+.agp-acc:hover .agp-acc-ava[data-tier="ultra"]{box-shadow:0 0 0 1px rgba(201,133,12,.55),0 0 12px rgba(245,196,81,.6)}
+.agp-acc:hover .agp-acc-ava[data-tier="pro"]{box-shadow:0 0 10px rgba(59,130,246,.5)}
+@media (prefers-reduced-motion:reduce){.agp-acc .agp-acc-ava{transition:none}}
 .agp-acc-txt{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:14px;text-align:start}
 .agp-acc-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--agp-fg)}
 .agp-acc-sub{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--agp-fg3)}
 .agp-acc-plan{padding:0 6px;border-radius:999px;background:var(--agp-track);color:var(--agp-fg2);white-space:nowrap}
 .agp-acc-bars{display:inline-flex;align-items:center;gap:3px}
-.agp-acc-bar{display:inline-block;width:26px;height:4px;border-radius:2px;background:var(--agp-track);overflow:hidden}
+.agp-acc-bar{display:inline-block;width:30px;height:4px;border-radius:2px;background:var(--agp-track);overflow:hidden}
 .agp-acc-bar>i{display:block;width:0;height:100%;border-radius:2px;background:var(--agp-q)}
 .agp-acc-bar[data-tone="low"]>i{background:var(--agp-warn)}
 .agp-acc-bar[data-tone="crit"]>i{background:var(--agp-crit)}
 .agp-acc-pct{font-variant-numeric:tabular-nums}
 .agp-acc-pop{position:fixed;z-index:2147483002;display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--agp-line);border-radius:12px;background:var(--agp-bg);box-shadow:var(--agp-shadow);color:var(--agp-fg);font-size:12px;line-height:1.5;animation:agp-net-in .16s ease-out}
 .agp-acc-pop:focus{outline:none}
-.agp-acc-pop-h{display:flex;align-items:center;gap:10px;min-width:0}
-.agp-acc-pop-h .agp-acc-ava{width:32px;height:32px;font-size:14px}
+.agp-acc-pop-h{display:flex;align-items:center;gap:18px;min-width:0;padding-top:4px}
 .agp-acc-pop-id{display:flex;flex-direction:column;gap:2px;min-width:0}
 .agp-acc-pop-id b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}
 .agp-acc-mail{font:11px var(--font-mono,ui-monospace,Consolas,monospace);color:var(--agp-fg2);overflow-wrap:anywhere}
@@ -614,9 +639,23 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-acc-f .agp-btn:disabled{opacity:.45;cursor:default}
 .agp-acc-sw{display:flex;flex-direction:column;gap:4px;padding-top:9px;border-top:1px solid var(--agp-line)}
 .agp-acc-sw-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--agp-fg3)}
-.agp-acc-choice{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px;border:0;border-radius:8px;background:transparent;color:var(--agp-fg);font:inherit;text-align:start;cursor:pointer}
-.agp-acc-choice:hover:not(:disabled){background:var(--agp-track)}.agp-acc-choice:disabled{opacity:.5;cursor:default}
-.agp-acc-choice .agp-acc-txt{flex:1}.agp-acc-choice .agp-acc-plan{flex:none;font-size:10.5px}
+.agp-acc-sw-act{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}.agp-acc-sw-act .agp-btn{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+/* 顶部箭头：收起当前账号信息、展开其他账号列表；再点一次返回当前账号 */
+.agp-acc-more{display:flex;align-items:center;gap:6px;width:100%;padding:5px 8px;border:1px solid var(--agp-line);border-radius:8px;background:var(--agp-track);color:var(--agp-fg2);font:inherit;font-size:11.5px;cursor:pointer;text-align:start}
+.agp-acc-more:hover{color:var(--agp-fg)}
+.agp-acc-more .agp-ic{flex:none;opacity:.85}
+.agp-acc-more-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agp-acc-count{flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:color-mix(in srgb,var(--agp-accent) 16%,transparent);color:var(--agp-accent);font:600 10.5px/18px var(--font-sans,"Segoe UI",system-ui,sans-serif);text-align:center}
+/* 其他账号列表：头像 + 名称 + 一行额度，可滚动；单击选中（强调描边），双击直接二次确认 */
+.agp-acc-list{display:flex;flex-direction:column;gap:2px;max-height:238px;overflow-y:auto;overscroll-behavior:contain;margin:0 -2px;padding:2px}
+.agp-acc-item{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--agp-fg);font:inherit;text-align:start;cursor:pointer}
+.agp-acc-item:hover:not(:disabled){background:var(--agp-track)}
+.agp-acc-item[data-pick="true"]{background:color-mix(in srgb,var(--agp-accent) 10%,transparent);border-color:color-mix(in srgb,var(--agp-accent) 40%,transparent)}
+.agp-acc-item:disabled{opacity:.5;cursor:default}
+.agp-acc-item .agp-acc-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.agp-acc-quota{font-size:10.5px;color:var(--agp-fg3);font-variant-numeric:tabular-nums}
+.agp-acc-quota[data-tone="low"]{color:var(--agp-warn)}
+.agp-acc-quota[data-tone="crit"]{color:var(--agp-crit)}
 .agp-acc-confirm b{font-size:12.5px}.agp-acc-confirm .agp-note{margin:0}
 .agp-acc-banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11.5px;color:var(--agp-fg2)}
 .agp-acc-banner[data-tone="ok"]{color:var(--agp-s-cache)}.agp-acc-banner[data-tone="crit"]{color:var(--agp-crit)}
@@ -3521,11 +3560,33 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return { tier, label: L({ ultra: "accountUltra", pro: "accountPro", free: "accountFree", unknown: "unknown" }[tier]) };
   }
 
+  /** 头像只接受数据桥给的位图 data: 地址（后台缓存的谷歌头像），页面不直接访问外部图片域名 */
+  const AVATAR_DATA_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  /**
+   * 头像组件：图片或首字母；Pro / Ultra 外圈渐变环（CSS 按 data-tier 区分），badge 为真时右上角挂套餐角标。
+   * @param {string} src @param {string} initial @param {string} tier @param {""|"sm"|"lg"} size @param {boolean} badge @param {string} [key] data-agp-acc 标记（账号条原位替换用）
+   */
+  function accountAvatar(src, initial, tier, size, badge, key) {
+    const fallback = () => h("span", { class: "agp-acc-face", text: initial || "?" });
+    const face = typeof src === "string" && AVATAR_DATA_RE.test(src)
+      // 缓存图片损坏时退回首字母，不显示破图
+      ? h("img", { class: "agp-acc-face", src, alt: "", draggable: "false", onerror: (e) => e.currentTarget.replaceWith(fallback()) })
+      : fallback();
+    const tag = badge && (tier === "pro" || tier === "ultra") ? h("span", { class: "agp-acc-badge", text: tier === "ultra" ? "ULTRA" : "PRO" }) : null;
+    return h("span", { class: "agp-acc-ava", "data-tier": tier, "data-size": size || null, "data-agp-acc": key || null, "aria-hidden": "true" }, face, tag);
+  }
+  /** 当前账号头像：保险库状态里的 currentAvatar（数据桥按当前登录账号给出） */
+  const currentAvatar = () => (typeof accSw.vault?.currentAvatar === "string" ? accSw.vault.currentAvatar : "");
+
   // ---- 账号切换（仅客户端）：经本机数据桥读写保险库；登录资料只在客户端完全退出后由重启器写入 ----
   /** 同一次切换结果只自动提示一次（记住已提示的结果时间） */
   const ACC_SEEN_LS = "agp-acc-switch-seen";
-  /** vault：保险库状态（只含短 ID / 阶段 / 时间）；open：浮层里是否展开账号列表；confirmId：确认中的目标；pending：等回执的操作 */
-  const accSw = { vault: /** @type {any} */ (null), forKey: "", open: false, confirmId: "", pending: "", error: "", poll: 0 };
+  /**
+   * vault：保险库状态（只含短 ID / 阶段 / 时间与头像 data: 图片）；list：是否展开「其他账号」列表（顶部箭头切换）；
+   * pick：列表里选中的账号（单击选中，点「切换账号」二次确认）；click：上次点击的账号与时间（判断双击）；
+   * confirmId：确认中的目标；pending：等回执的操作；avatarTry：{ key: 账号键, n: 已自动补取次数 }（当前账号头像还在后台下载时补取，每个账号最多两次）
+   */
+  const accSw = { vault: /** @type {any} */ (null), forKey: "", list: false, pick: "", click: { id: "", at: 0 }, confirmId: "", pending: "", error: "", poll: 0, avatarTry: { key: "", n: 0 } };
 
   /** 读保险库状态：只走当前唯一的数据桥（多桥无法确定归属） */
   async function loadAccountVault() {
@@ -3536,12 +3597,28 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     afterAccountVault();
   }
 
-  /** 状态到达后：进行中 / 等待核验时 3 秒后再取；重启后首次拿到最终结果时自动展开一次浮层告知 */
+  /** 状态到达后：进行中 / 等待核验 / 后台补头像时 3 秒后再取；重启后首次拿到最终结果时自动展开一次浮层告知 */
   function afterAccountVault() {
     const v = accSw.vault;
     clearTimeout(accSw.poll);
     const phase = v?.last?.phase || "";
-    if (v && (v.busy || phase === "pending" || phase === "applied")) accSw.poll = window.setTimeout(() => { if (!state.destroyed) void loadAccountVault(); }, 3000);
+    // 浏览器添加账号进行中（等待授权 / 正在保存）也每 3 秒取一次，完成后列表自动出现新账号
+    const logging = ["waiting", "exchanging"].includes(v?.login?.phase || "");
+    // 后台查询已保存账号的额度 / 套餐 / 头像：结束时头像也已写入缓存，再取一次就能显示
+    const refreshing = Boolean(v?.refresh?.running);
+    if (v && (v.busy || phase === "pending" || phase === "applied" || logging || refreshing)) accSw.poll = window.setTimeout(() => { if (!state.destroyed) void loadAccountVault(); }, 3000);
+    else if (v && !v.currentAvatar && v.currentId) {
+      // 当前账号已保存登录、却还没有头像：第一次取状态本身才会启动后台补头像，所以这里补取（不再要求宿主给出头像地址；
+      // 宿主从不提供那个地址，之前的补取条件因此永远不成立）。每个账号最多补两次，避免一直空转
+      if (accSw.avatarTry.key !== v.currentId) accSw.avatarTry = { key: v.currentId, n: 0 };
+      if (accSw.avatarTry.n < 2) {
+        accSw.avatarTry.n += 1;
+        accSw.poll = window.setTimeout(() => { if (!state.destroyed) void loadAccountVault(); }, 6000);
+      }
+    }
+    // 头像 / 套餐可能随状态更新：让账号条重新比对一次
+    accountChipKey = "";
+    updateAccountChip();
     if (v?.last && ["verified", "mismatch", "failed", "cancelled"].includes(phase)) {
       let seen = 0;
       try { seen = Number(localStorage.getItem(ACC_SEEN_LS)) || 0; } catch { /* 存储不可用时每次都提示 */ }
@@ -3574,6 +3651,14 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return ["identityMismatch", "signedOut", "noIdentity", "busy", "alreadyCurrent"].includes(r) ? L("accountSwR_" + r) : r || "—";
   }
 
+  /** 浏览器添加账号的失败原因：常见原因给可读文案，其余显示原因码 */
+  function accountLoginReason(reason) {
+    const r = String(reason || "");
+    return ["denied", "timeout", "noSecret", "scopeMissing", "noRefresh", "invalidGrant", "network", "listen"].includes(r) ? L("accountLoginR_" + r) : r || "—";
+  }
+  /** 添加账号的结果只在完成后 2 分钟内提示，避免旧结果一直挂在浮层上 */
+  const LOGIN_NOTE_MS = 120000;
+
   /** 结果里只有短 ID：用保险库里合并的档案名称还原 */
   function accountVaultName(id) {
     const a = (accSw.vault?.accounts || []).find((x) => x.id === id);
@@ -3585,11 +3670,22 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const v = accSw.vault;
     if (!v) return null;
     const line = (tone, text, extra) => h("div", { class: "agp-acc-banner", role: "status", "data-tone": tone }, h("span", { text }), extra || null);
-    if (!v.supported) return accSw.open ? line("", v.reason === "unverifiedVersion" ? L("accountSwVersion", { v: v.version || "—" }) : L("accountSwOff", { reason: v.reason || "—" })) : null;
+    if (!v.supported) return accSw.list ? line("", v.reason === "unverifiedVersion" ? L("accountSwVersion", { v: v.version || "—" }) : L("accountSwOff", { reason: v.reason || "—" })) : null;
     const restore = v.backup ? h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-restore", disabled: Boolean(accSw.pending) || v.busy }, L("accountRestore")) : null;
     restore?.addEventListener("click", () => void accountVaultAct("restore"));
     const last = v.last;
     if (accSw.error) return line("crit", L("accountSwErr", { reason: accountSwitchReason(accSw.error) }));
+    // 浏览器添加账号：等待授权时给「取消」，完成 / 失败短时提示（不影响当前登录）
+    const lg = v.login;
+    if (lg?.phase === "waiting") {
+      const stop = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-login-cancel" }, L("accountCancel"));
+      stop.addEventListener("click", () => void accountVaultAct("loginCancel"));
+      return line("run", L("accountLoginWaiting"), stop);
+    }
+    if (lg?.phase === "exchanging" || accSw.pending === "login") return line("run", L("accountLoginSaving"));
+    const fresh = lg && Date.now() - Number(lg.at || 0) < LOGIN_NOTE_MS;
+    if (fresh && lg.phase === "done") return line("ok", L("accountLoginDone", { email: lg.email || "—" }));
+    if (fresh && lg.phase === "failed") return line("crit", L("accountLoginFailed", { reason: accountLoginReason(lg.reason) }));
     if (accSw.pending === "switch" || accSw.pending === "restore" || v.busy) return line("run", L("accountSwitching"));
     if (accSw.pending === "save") return line("run", L("loading"));
     if (last?.phase === "verified") return line("ok", last.kind === "restore" ? L("accountSwRestored") : L("accountSwVerified", { name: accountVaultName(last.targetId) }));
@@ -3599,45 +3695,98 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return null;
   }
 
-  /** 展开的账号列表 / 二次确认：只列已保存登录资料的其他账号（可切换的才出现） */
-  function accountSwitchView() {
+  /** 其他账号的两项周限（保险库状态里的档案快照：宿主采样或接口实测）；没有数据为 null @param {string} id */
+  function accountQuotaOf(id) {
+    const x = (accSw.vault?.accounts || []).find((a) => a.id === id) ||
+      (Array.isArray(state.accountArchive) ? state.accountArchive : []).find((a) => a.id === id);
+    const groups = x && Array.isArray(x.groups) ? x.groups : [];
+    const pct = (g) => (g && g.week && !g.week.disabled && isNum(g.week.frac) ? Math.round(g.week.frac * 100) : null);
+    return { gemini: pct(groups.find((g) => g.id === "gemini")), claude: pct(groups.find((g) => g.id === "3p" || g.id === "claude")) };
+  }
+  /** 排序键：两项周限里较低的一项；没有数据的排最后（-1） @param {string} id */
+  function accountQuotaRank(id) {
+    const q = accountQuotaOf(id);
+    const ps = [q.gemini, q.claude].filter((p) => p !== null);
+    return ps.length ? Math.min(...ps) : -1;
+  }
+
+  /**
+   * 单击选中、双击直接进入二次确认：双击的第二下在整层重建后照样能判断（比较同一账号与 450ms 内的上一次点击）。
+   * @param {string} id
+   */
+  function pickAccount(id) {
+    const at = Date.now();
+    const dbl = accSw.click.id === id && at - accSw.click.at < 450;
+    accSw.click = { id, at };
+    accSw.pick = id;
+    accSw.confirmId = dbl ? id : "";
+    openAccountPop();
+    if (dbl) accountPop?.querySelector('[data-fkey="acc-go"]')?.focus({ preventScroll: true });
+  }
+
+  /** 二次确认：说明会重启客户端，确认后切换并重启 */
+  function accountConfirmView(target) {
     const v = accSw.vault;
-    if (!accSw.open || !v?.supported) return null;
-    const busy = v.busy || Boolean(accSw.pending);
-    const others = (v.accounts || []).filter((a) => a.id !== v.currentId);
-    const target = accSw.confirmId ? others.find((a) => a.id === accSw.confirmId) : null;
-    if (target) {
-      const cancel = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-cancel" }, L("accountCancel"));
-      const go = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-go", disabled: busy }, L("accountSwitchRestart"));
-      cancel.addEventListener("click", () => { accSw.confirmId = ""; openAccountPop(); });
-      go.addEventListener("click", () => void accountVaultAct("switch", target.id));
-      return h("div", { class: "agp-acc-sw agp-acc-confirm", role: "group", "aria-label": L("accountSwitchRestart") },
-        h("b", { text: L("accountSwitchTo", { name: target.name || target.email || target.id }) }),
-        h("p", { class: "agp-note", text: L("accountSwitchConfirm") }), h("div", { class: "agp-acc-f" }, cancel, go));
-    }
+    const busy = Boolean(v?.busy) || Boolean(accSw.pending);
+    const cancel = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-cancel" }, L("accountCancel"));
+    const go = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-go", disabled: busy }, L("accountSwitchRestart"));
+    cancel.addEventListener("click", () => { accSw.confirmId = ""; openAccountPop(); });
+    go.addEventListener("click", () => void accountVaultAct("switch", target.id));
+    return h("div", { class: "agp-acc-sw agp-acc-confirm", role: "group", "aria-label": L("accountSwitchRestart") },
+      h("b", { text: L("accountSwitchTo", { name: target.name || target.email || target.id }) }),
+      h("p", { class: "agp-note", text: L("accountSwitchConfirm") }), h("div", { class: "agp-acc-f" }, cancel, go));
+  }
+
+  /**
+   * 「其他账号」列表：头像 + 名称 + 一行额度，按额度从多到少排，可滚动。
+   * 只列已保存登录资料的其他账号（没保存登录的无法切换）；单击选中，双击直接确认。
+   */
+  function accountListView(others) {
+    const v = accSw.vault;
+    const busy = Boolean(v?.busy) || Boolean(accSw.pending);
+    const row = (x) => {
+      const plan = accountPlan(x.plan);
+      const label = x.name || x.email || x.id;
+      const q = accountQuotaOf(x.id);
+      const nums = [q.gemini === null ? "" : `Gemini ${q.gemini}%`, q.claude === null ? "" : `Claude ${q.claude}%`].filter(Boolean);
+      const rank = accountQuotaRank(x.id);
+      const tone = rank < 0 ? "" : rank < 20 ? "crit" : rank < 50 ? "low" : "ok";
+      const picked = accSw.pick === x.id;
+      const btn = h("button", { type: "button", class: "agp-acc-item", "data-fkey": "acc-to-" + x.id, "data-id": x.id, "data-pick": String(picked),
+        role: "option", "aria-selected": String(picked), disabled: busy, title: L("accountSwitchTo", { name: label }) },
+        accountAvatar(x.avatar, (Array.from(label)[0] || "?").toUpperCase(), plan.tier, "sm", false),
+        h("span", { class: "agp-acc-txt" },
+          h("span", { class: "agp-acc-name", text: label }),
+          h("span", { class: "agp-acc-quota", "data-tone": tone, text: nums.length ? nums.join(" · ") : L("accountNoQuota") })),
+        plan.tier !== "unknown" ? h("span", { class: "agp-acc-plan", "data-tier": plan.tier, text: plan.label }) : null);
+      btn.addEventListener("click", () => pickAccount(x.id));
+      return btn;
+    };
+    return h("div", { class: "agp-acc-list", role: "listbox", "aria-label": L("accountOthers") },
+      others.length ? others.map(row) : h("p", { class: "agp-note", text: L(v?.login ? "accountNoOthersAdd" : "accountNoOthers") }));
+  }
+
+  /** 列表顶部的操作行：保存当前登录 / 添加账号 */
+  function accountListActions() {
+    const v = accSw.vault;
+    if (!v?.supported) return null;
+    const busy = Boolean(v.busy) || Boolean(accSw.pending);
     const currentSaved = Boolean(v.currentId && (v.saved || []).some((s) => s.id === v.currentId));
     const save = v.currentId && !currentSaved ? h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-save", disabled: busy, title: L("accountNoOthers") }, L("accountSaveCurrent")) : null;
     save?.addEventListener("click", () => void accountVaultAct("save"));
-    const choice = (a) => {
-      const plan = accountPlan(a.plan);
-      const label = a.name || a.email || a.id;
-      const btn = h("button", { type: "button", class: "agp-acc-choice", "data-fkey": "acc-to-" + a.id, disabled: busy, title: L("accountSwitchTo", { name: label }) },
-        h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: (Array.from(label)[0] || "?").toUpperCase() }),
-        h("span", { class: "agp-acc-txt" }, h("span", { class: "agp-acc-name", text: label }), a.email && a.name ? h("span", { class: "agp-acc-mail", text: a.email }) : null),
-        plan.tier !== "unknown" ? h("span", { class: "agp-acc-plan", "data-tier": plan.tier, text: plan.label }) : null);
-      btn.addEventListener("click", () => { accSw.confirmId = a.id; openAccountPop(); accountPop?.querySelector('[data-fkey="acc-go"]')?.focus({ preventScroll: true }); });
-      return btn;
-    };
-    return h("div", { class: "agp-acc-sw", role: "group", "aria-label": L("accountOthers") },
-      h("div", { class: "agp-acc-sw-h" }, h("span", { text: L("accountOthers") }), save),
-      others.length ? others.map(choice) : h("p", { class: "agp-note", text: L("accountNoOthers") }));
+    // 添加账号：在系统浏览器里登录另一个谷歌账号并保存，不退出、不影响客户端当前登录（宿主不支持联网时不显示）
+    const logging = ["waiting", "exchanging"].includes(v.login?.phase || "");
+    const add = v.login ? h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-login", disabled: busy || logging, title: L("accountAddTip") }, icon("add", 13), L("accountAdd")) : null;
+    add?.addEventListener("click", () => void accountVaultAct("login"));
+    return save || add ? h("div", { class: "agp-acc-sw-act" }, save, add) : null;
   }
 
   /** 外层沿用宿主按钮，内部只展示身份与两组周限，不添加第二套导航。 */
   function buildAccountChip(hostBtn) {
-    const chip = h("button", { type: "button", class: hostBtn.className + " agp-acc", "data-agp": "account", "data-lang": state.lang,
+    // agp-scope：让账号条拿到本插件的主题变量（之前缺少时两段小进度条的底色与填充色都取不到，看不见）
+    const chip = h("button", { type: "button", class: hostBtn.className + " agp-scope agp-acc", "data-agp": "account", "data-lang": state.lang,
       title: L("accountTitle"), "aria-haspopup": "dialog", "aria-expanded": "false" },
-      h("span", { class: "agp-acc-ava", "aria-hidden": "true", "data-agp-acc": "ava" }),
+      accountAvatar("", "", "unknown", "", true, "ava"),
       h("span", { class: "agp-acc-txt" },
         h("span", { class: "agp-acc-name", "data-agp-acc": "name" }),
         h("span", { class: "agp-acc-sub" },
@@ -3656,12 +3805,19 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const name = a?.name || L("accountTitle");
     const plan = accountPlan(a?.plan);
     const weeks = accountWeeks();
-    const key = JSON.stringify([state.lang, name, plan, a?.email, a?.initial, weeks, state.quotaAt, state.quotaError]);
+    const src = currentAvatar();
+    const light = isLight();
+    // 头像只比对长度与末尾，避免把整段 data: 图片放进比较键
+    const key = JSON.stringify([state.lang, name, plan, a?.email, a?.initial, weeks, state.quotaAt, state.quotaError, src.length, src.slice(-24), light]);
     if (key === accountChipKey) return;
     accountChipKey = key;
     const field = (id) => accountChip.querySelector('[data-agp-acc="' + id + '"]');
     const put = (id, text) => { const el = field(id); if (el && el.textContent !== text) el.textContent = text; };
-    put("ava", a?.initial || "?"); put("name", name); put("plan", plan.label);
+    // 头像整块替换（图片 / 首字母、环与角标都随套餐变化）；账号条跟随宿主深浅色
+    field("ava")?.replaceWith(accountAvatar(src, a?.initial || "?", plan.tier, "", true, "ava"));
+    accountChip.setAttribute("data-tier", plan.tier);
+    accountChip.classList.toggle("agp-light", light);
+    put("name", name); put("plan", plan.label);
     field("plan")?.setAttribute("data-tier", plan.tier);
     const labels = [];
     for (const w of weeks) {
@@ -3754,25 +3910,54 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         h("div", { class: "agp-acc-meta", text: L("accountReset", { time: reset }) }));
     };
     const head = h("div", { class: "agp-acc-pop-h" },
-      h("span", { class: "agp-acc-ava", "aria-hidden": "true", text: a?.initial || "?" }),
+      accountAvatar(currentAvatar(), a?.initial || "?", plan.tier, "lg", true),
       h("div", { class: "agp-acc-pop-id" },
         h("div", { class: "agp-acc-name-line" }, h("b", { text: a?.name || L("accountTitle") }), h("span", { class: "agp-acc-plan", "data-tier": plan.tier, text: plan.label })),
         h("span", { class: "agp-acc-mail", text: a?.email || L("accountUnknown") })));
     const openBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-open" }, icon("dashboard", 14), L("accountOpenPage"));
-    openBtn.addEventListener("click", () => { closeAccountPop(false); openNavView(NAV_VIEWS[1].tool); });
-    // 「切换账号」展开 / 收起已保存账号列表；状态未到时先展开并去取（不支持的环境展开后只显示原因）
-    const switchBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-switch", "aria-expanded": String(accSw.open) }, L("accountSwitch"));
-    switchBtn.addEventListener("click", () => {
-      accSw.open = !accSw.open; accSw.confirmId = ""; accSw.error = "";
-      if (accSw.open && !accSw.vault) void loadAccountVault();
+    // 直达「账号」页：专用视图工具 open_account_page（结果带 page:"ac"），不再落到监控页上次记住的页面
+    openBtn.addEventListener("click", () => { closeAccountPop(false); openNavView("open_account_page"); });
+    // 打开浮层时总是重新取一次状态：上次取状态时后台可能还在下载头像，浮层不该一直显示首字母
+    if (!wasOpen && !accSw.vault?.refresh?.running) {
+      void loadAccountVault();
+    }
+    const v = accSw.vault;
+    // 其他账号：按额度从多到少排（两项周限里较低的一项），没有额度数据的排最后
+    const others = v?.supported ? (v.accounts || []).filter((x) => x.id !== v.currentId).slice()
+      .sort((x, y) => accountQuotaRank(y.id) - accountQuotaRank(x.id)) : [];
+    const target = accSw.confirmId ? others.find((x) => x.id === accSw.confirmId) : null;
+    // 顶部箭头：收起当前账号信息、展开其他账号（再点一次返回）。图标用宿主的 Material Symbols 箭头
+    const bar = h("button", { type: "button", class: "agp-acc-more", "data-fkey": "acc-toggle", "aria-expanded": String(accSw.list),
+      title: accSw.list ? L("accountBack") : L("accountOthers") },
+      icon(accSw.list ? "chevDown" : "chevUp", 14),
+      h("span", { class: "agp-acc-more-t", text: accSw.list ? L("accountBack") : L("accountOthers") }),
+      !accSw.list && others.length ? h("span", { class: "agp-acc-count", text: String(others.length) }) : null);
+    bar.addEventListener("click", () => {
+      accSw.list = !accSw.list; accSw.confirmId = ""; accSw.error = ""; accSw.pick = "";
+      if (accSw.list && !accSw.vault) void loadAccountVault();
       openAccountPop();
     });
+    // 列表模式的底部：选中的账号点「切换账号」进入二次确认（双击列表项也可以直接到这一步）
+    const switchBtn = h("button", { type: "button", class: "agp-btn agp-primary", "data-fkey": "acc-switch", disabled: !accSw.pick || !v?.supported || v?.busy },
+      icon("refresh", 13), L("accountSwitch"));
+    switchBtn.addEventListener("click", () => {
+      if (!accSw.pick) return;
+      accSw.confirmId = accSw.pick;
+      openAccountPop();
+      accountPop?.querySelector('[data-fkey="acc-go"]')?.focus({ preventScroll: true });
+    });
+    // 当前账号模式下的入口：展开其他账号（不再在原地展开，避免浮层越拉越长）
+    const listBtn = h("button", { type: "button", class: "agp-btn", "data-fkey": "acc-switch", "aria-expanded": "false" }, L("accountSwitch"));
+    listBtn.addEventListener("click", () => { accSw.list = true; accSw.confirmId = ""; accSw.pick = ""; if (!accSw.vault) void loadAccountVault(); openAccountPop(); });
     const at = state.quotaAt || state.accountAt;
     const stamp = h("div", { class: "agp-acc-meta", text: state.quotaError ? L("quotaUnavailable") : at ? L("accountSampled", { time: new Date(at).toLocaleString(state.lang === "zh" ? "zh-CN" : state.lang) }) : L("accountLoading") });
-    accountPop = h("div", { class: "agp-scope agp-acc-pop" + (isLight() ? " agp-light" : ""), role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
-      head, stamp, h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") }, accountWeeks().map(row)),
-      accountSwitchView(), accountSwitchBanner(),
-      h("div", { class: "agp-acc-f" }, openBtn, switchBtn));
+    // 两种视图共用顶部箭头与状态行；列表模式替换掉当前账号的身份与额度区
+    const body = accSw.list
+      ? (target ? accountConfirmView(target) : [accountListActions(), accountListView(others)])
+      : [head, stamp, h("div", { class: "agp-acc-rows", role: "group", "aria-label": L("accountCredits") }, accountWeeks().map(row))];
+    const foot = accSw.list ? (target ? null : h("div", { class: "agp-acc-f" }, switchBtn)) : h("div", { class: "agp-acc-f" }, openBtn, listBtn);
+    accountPop = h("div", { class: "agp-scope agp-acc-pop" + (isLight() ? " agp-light" : "") + (accSw.list ? " agp-acc-pop-list" : ""), role: "dialog", "aria-modal": "false", tabindex: "-1", translate: "no", "aria-label": L("accountTitle") },
+      bar, body, accountSwitchBanner(), foot);
     // 已打开时的重建（新采样、点选账号、切换中轮询）不重播入场动画，避免浮层反复闪烁
     if (wasOpen) accountPop.style.animation = "none";
     accountPop.addEventListener("click", (e) => e.stopPropagation());

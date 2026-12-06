@@ -247,6 +247,11 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-svg-trk { fill: var(--g-line); }
 .g-svg-block { display: block; width: 100%; height: auto; }
 .g-meter-svg { display: block; width: 100%; height: 10px; }
+/* 条形圆角用 CSS 像素（SVG2 几何属性 rx），取条高一半：两端是标准半圆胶囊，不随宽度拉伸成尖头 */
+.g-meter-svg rect { rx: 5px; }
+/* 堆叠条分段是直角矩形，整体按胶囊形裁剪，首尾两段自然圆头 */
+.g-stack-svg { clip-path: inset(0 round 5px); }
+.g-stack-svg rect:not(.g-svg-trk) { rx: 0; }
 .g-meter-svg .fill { fill: var(--g-ok); }
 .g-meter-svg[data-t='low'] .fill, .g-meter-svg[data-t='high'] .fill { fill: var(--g-low); }
 .g-meter-svg[data-t='crit'] .fill { fill: var(--g-crit); }
@@ -347,7 +352,7 @@ body.host-desktop .g-layout { --g-accent: #6D4AFF; --g-accent-soft: #ECE7FF; --g
 .g-hour-bin { min-width: 0; padding: 0; border: 0; border-radius: 3px 3px 0 0; background: transparent; cursor: pointer; }
 .g-hour-bin:is(:hover, :focus-visible, [aria-pressed="true"]) { background: var(--g-accent-soft); }
 .g-hour-bin svg { display: block; width: 100%; height: 48px; pointer-events: none; }
-.g-hr-bar { fill: var(--g-accent); }
+.g-hr-bar { fill: var(--g-accent); rx: 2px; }
 .g-hour-readout { color: var(--g-ink2); font-size: 12px; font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
   .g-hour-bars { grid-template-columns: repeat(24, minmax(24px, 1fr)); }
@@ -515,14 +520,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
 }
 
 /* ---------- 顶层双栏工作台（不写死 760/780px 最小高度，适应 580/640px 矮窗） ---------- */
@@ -739,7 +736,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 .badge.ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
 .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
 .badge.err { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
-.badge.fest { background: var(--e-violet-soft); color: var(--e-violet); border-color: var(--e-violet-border); }
 
 .btn {
   display: inline-flex;
@@ -769,12 +765,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 
 .btn.primary:hover:not(:disabled) {
   filter: brightness(0.94);
-}
-
-.btn.fest {
-  background: var(--e-violet-soft);
-  border-color: var(--e-violet-border);
-  color: var(--e-violet);
 }
 
 .btn.sm {
@@ -889,125 +879,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* ---------- 3) 会话中置公开公告卡（位于指标与趋势之间） ---------- */
-.ann-card {
-  position: relative;
-  overflow: hidden;
-  background: var(--surface);
-  border: 1px solid var(--primary-border);
-  border-radius: var(--radius-md);
-}
-
-.ann-card::before {
-  content: "";
-  display: block;
-  height: 3px;
-  width: 100%;
-  background: linear-gradient(90deg, #2563EB 0%, #0EA5E9 26%, #059669 54%, #D97706 78%, #7C3AED 100%);
-}
-
-.ann-card.is-celebrating {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--primary-soft);
-}
-
-.ann-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.ann-inner {
-  position: relative;
-  z-index: 1;
-  padding: 11px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ann-hd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ann-title-grp {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ann-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.ann-summary {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--text);
-  word-break: break-word;
-}
-
-.ann-times {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  font-size: 11px;
-  color: var(--text-2);
-}
-
-.ann-boundary {
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  font-size: 11.5px;
-  color: var(--text);
-}
-
-.ann-boundary strong {
-  color: var(--warn);
-}
-
-.ann-banked {
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--primary-soft);
-  border: 1px solid var(--primary-border);
-  font-size: 11.5px;
-  color: var(--text);
-}
-
-.ann-offline {
-  padding: 5px 9px;
-  border-radius: var(--radius-sm);
-  background: var(--err-soft);
-  border: 1px solid var(--err-border);
-  font-size: 11px;
-  color: var(--err);
-}
-
-.ann-live-banner {
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--ok-soft);
-  border: 1px solid var(--ok-border);
-  color: var(--ok);
-  font-size: 11.5px;
-  font-weight: 600;
 }
 
 /* ---------- 4) 用量趋势 SVG 图表（零 style 属性） ---------- */
@@ -1147,78 +1018,6 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   font-size: 12px;
 }
 
-/* ---------- 公告详情弹窗 ---------- */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  background: rgba(15, 23, 42, 0.44);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-}
-
-.modal-dialog {
-  width: min(560px, 100%);
-  max-height: calc(100vh - 28px);
-  overflow-y: auto;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.modal-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.modal-compare {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.modal-col {
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-sub);
-  font-size: 12px;
-}
-
-.modal-col.scope-public {
-  background: var(--primary-soft);
-  border-color: var(--primary-border);
-}
-
-.modal-col.scope-warn {
-  background: var(--warn-soft);
-  border-color: var(--warn-border);
-}
-
-.modal-ft {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-soft);
-}
-
 /* ---------- 桌面只读代理信息抽屉 ---------- */
 .desktop-info-list {
   display: flex;
@@ -1296,20 +1095,12 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   .req-detail {
     padding-left: 12px;
   }
-  .modal-compare {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 340px) {
   .stat-strip {
     grid-template-columns: 1fr;
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ann-canvas { display: none !important; }
-  .ann-card.is-celebrating { box-shadow: none; }
 }
 
 /* 桌面联动卡：代理与日志子视图内的纵向堆叠与按钮行（无内联 style） */
@@ -1434,10 +1225,41 @@ html[data-agp-busy] .g-busybar { display: block; }
 .g-account-note { display: flex; gap: 6px; align-items: center; min-width: 0; }
 .g-account-note .g-ic, .g-account-status .g-ic { width: 14px; height: 14px; }
 .g-account-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-.g-account-card { width: calc(50% - 6px); padding: 14px; border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 10px; }
-.g-account-card[data-current="true"] { border-color: color-mix(in srgb, var(--g-accent) 40%, var(--g-line)); }
+.g-account-card { position: relative; width: calc(50% - 6px); padding: 14px; border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 10px; }
+/* 当前使用中的账号：强调色描边 + 柔和外光 + 轻微抬升（选中动画由 monitor-pages.js playSelect 播一次后停在这个静态样式） */
+.g-account-card[data-current="true"] { border-color: transparent; box-shadow: 0 0 0 1.5px var(--g-accent), 0 10px 28px color-mix(in srgb, var(--g-accent) 16%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--g-accent) 5%, transparent), transparent 120px), var(--g-card); }
+/* 右上角「当前使用」实心徽标 */
+.g-account-now { position: absolute; top: 12px; right: 12px; display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 8px 0 6px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--g-accent), var(--g-accent2)); box-shadow: 0 2px 8px color-mix(in srgb, var(--g-accent) 35%, transparent); }
+.g-account-now .g-ic { width: 12px; height: 12px; stroke-width: 2.6; }
+.g-account-card[data-current="true"] .g-account-head { padding-right: 86px; }
+/* 快照来源：接口实测用强调色图标，与宿主实时采样（绿勾）、旧快照（时钟）区分 */
+.g-account-status[data-source="api"] .g-ic { color: var(--g-accent); }
+.g-account-status[data-source="live"] .g-ic { color: var(--g-ok); }
+/* 后台查询失败 / 查不到额度的原因 */
+.g-account-why { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; color: var(--g-low); }
+.g-account-why[data-ok="true"] { color: var(--g-ink2); }
+.g-account-why .g-ic { flex: none; width: 14px; height: 14px; margin-top: 1px; }
+/* 排序与筛选条：窄屏换行，分段按钮紧凑 */
+.g-account-filters { margin: 0; gap: 8px; flex-wrap: wrap; }
+.g-account-filters .g-sp { flex: 1; }
+.g-account-filters .g-seg button { padding: 4px 11px; font-size: 12px; }
+.g-account-nomatch { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .g-account-head, .g-account-name-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.g-account-avatar { display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border-radius: 50%; color: var(--g-accent); background: var(--g-accent-soft); font-size: 14px; font-weight: 600; }
+/* 头像：后台缓存的谷歌头像（data: 图片）或首字；Pro 蓝色渐变环、Ultra 金色渐变环，右上角挂套餐角标（与客户端左下角账号条同一视觉） */
+.g-account-avatar { position: relative; display: inline-grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 50%; }
+/* 首字底色叠在不透明卡面上：半透明底会透出外圈渐变，首字看不清 */
+.g-account-face { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; overflow: hidden; color: var(--g-accent); background: linear-gradient(var(--g-accent-soft), var(--g-accent-soft)), var(--surface); font-size: 15px; font-weight: 600; user-select: none; }
+.g-account-avatar[data-tier="pro"], .g-account-avatar[data-tier="ultra"] { padding: 2.5px; }
+.g-account-avatar[data-tier="pro"] { background: linear-gradient(135deg, #a5c8ff, #3b82f6 48%, #1d4ed8); }
+.g-account-avatar[data-tier="ultra"] { background: conic-gradient(from 200deg, #fff3c9, #f5c451 22%, #c9850c 48%, #ffe08a 72%, #fff3c9); box-shadow: 0 0 0 1px rgba(201, 133, 12, .3), 0 0 10px rgba(245, 196, 81, .35); }
+.g-account-avatar[data-tier="pro"] .g-account-face, .g-account-avatar[data-tier="ultra"] .g-account-face { box-shadow: 0 0 0 2px var(--surface); }
+.g-account-badge { position: absolute; top: -5px; right: -14px; z-index: 1; height: 14px; padding: 0 5px; border-radius: 7px; font-size: 8.5px; font-weight: 700; line-height: 14px; letter-spacing: .05em; white-space: nowrap; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.g-account-avatar[data-tier="pro"] .g-account-badge { color: #fff; background: linear-gradient(135deg, #60a5fa, #2563eb); }
+.g-account-avatar[data-tier="ultra"] .g-account-badge { color: #3b2300; background: linear-gradient(135deg, #ffeaa8, #f5c451 45%, #cf8f10); }
+/* 有角标时给名字留出位置 */
+.g-account-card[data-tier="pro"] .g-account-head, .g-account-card[data-tier="ultra"] .g-account-head { gap: 18px; }
 .g-account-identity { min-width: 0; flex: 1; }
 .g-account-name-row h2 { margin: 0; min-width: 0; font-size: 13px; font-weight: 600; }
 .g-account-plan { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 6px; color: var(--g-ink2); background: var(--surface-sub); font-weight: 600; user-select: none; }
@@ -1450,7 +1272,8 @@ html[data-agp-busy] .g-busybar { display: block; }
 .g-account-week .g-qrow { margin: 0; padding: 7px 0; }
 .g-account-week .g-qhead { align-items: baseline; gap: 8px; }
 .g-account-week .g-qhead b { font-size: 12px; }
-.g-account-week .g-meter-svg { height: 5px; margin: 5px 0; }
+.g-account-week .g-meter-svg { height: 6px; margin: 5px 0; }
+.g-account-week .g-meter-svg rect { rx: 3px; }
 .g-account-week .g-s { font-size: 11px; }
 .g-account-week[data-family="gemini"] .g-meter-svg[data-t="ok"] .fill { fill: var(--e-primary); }
 .g-account-week[data-family="claude"] .g-meter-svg[data-t="ok"] .fill { fill: var(--e-violet); }
@@ -1475,6 +1298,13 @@ html[data-agp-busy] .g-busybar { display: block; }
 .g-account-banner .g-ic { width: 14px; height: 14px; flex: none; }
 .g-account-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--primary); animation: g-spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .g-account-spin { animation: none; } }
+/* 账号卡的「只刷新这个账号」：跟在状态行末尾，查询中显示转圈与文字，不挤占额度区 */
+.g-account-status .g-account-ref { margin-left: auto; flex: none; height: 22px; padding: 0 8px; gap: 4px; font-size: 11px; }
+.g-account-status .g-account-ref .g-ic { width: 12px; height: 12px; }
+.g-account-ref[disabled] { opacity: .75; }
+/* 共用项目说明：两项周限下方的单行注解（同一项目的账号在服务端拿到同一份周限） */
+.g-account-shared { display: flex; align-items: flex-start; gap: 5px; font-size: 11.5px; color: var(--g-ink2); }
+.g-account-shared .g-ic { flex: none; width: 14px; height: 14px; margin-top: 1px; }
 .g-account-banner[data-tone="ok"] { color: var(--g-ok); }
 .g-account-banner[data-tone="crit"] { color: var(--g-crit); }
 .g-account-banner .g-btn { padding: 2px 10px; font-size: 12px; }

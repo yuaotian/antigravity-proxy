@@ -34,7 +34,6 @@
   "config.egressInterval": "How often to refresh the proxy egress IP, in seconds (0 = manual refresh only; minimum 60 when enabled).",
   "config.geminiInterval": "How often to check Gemini/Antigravity availability, in seconds (0 disables the periodic check; minimum 60 when enabled).",
   "config.monitorPollInterval": "How often to refresh session telemetry while the monitor view is visible, in seconds (0 = manual refresh only; minimum 2 when enabled).",
-  "config.announcementInterval": "How often to check public quota reset announcements from Antigravity Resets, in seconds (0 = manual refresh only; minimum 120 when enabled).",
   "config.updateEnabled": "Check GitHub Releases for a newer version of this extension. Downloads are verified against SHA256SUMS.txt before install.",
   "config.updateMode": "What to do when a new version is found: notify only, or download and install automatically.",
   "config.updateMode.notify": "Notify only",

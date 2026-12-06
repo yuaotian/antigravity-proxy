@@ -65,6 +65,18 @@
     return /^https:\/\//i.test(s) ? s : "";
   }
 
+  /**
+   * 头像地址：只接受谷歌头像 CDN（https://*.googleusercontent.com，无端口 / 账号信息），其余一律视为没有头像。
+   * 地址只交给插件后台下载缓存（account-avatar.js），页面始终只显示 data: 图片，不直接访问外部域名。
+   */
+  function avatarUrl(value) {
+    if (typeof value !== "string" || !value.trim() || value.length > 1024) return "";
+    let u;
+    try { u = new URL(value.trim()); } catch (e) { return ""; }
+    if (u.protocol !== "https:" || u.username || u.password || u.port || !/(^|\.)googleusercontent\.com$/i.test(u.hostname)) return "";
+    return u.toString();
+  }
+
   /** 首字母：优先取显示名首字（中文即首字），否则取邮箱首字母大写；都没有则为空串 */
   function initialOf(name, email) {
     const n = Array.from(name || "");
@@ -114,13 +126,14 @@
         available: firstNum([own(nflow, "available"), own(status, "availableFlowCredits")]),
       },
     };
-    // 头像只记录「有没有」，不保存图片地址：页面不会因此向外部域名发请求
-    const profile = own(u, "profile") === true || text(own(u, "profilePictureUrl"), LIMITS.upgradeUrl) !== "";
+    // 头像地址（谷歌 CDN 白名单）：只用于插件后台下载缓存；页面显示的是后台给的 data: 图片，不会因此访问外部域名
+    const avatar = avatarUrl(own(u, "profilePictureUrl")) || avatarUrl(own(u, "avatarUrl"));
+    const profile = own(u, "profile") === true || avatar !== "" || text(own(u, "profilePictureUrl"), LIMITS.upgradeUrl) !== "";
     // 一项可识别信息都没有时当作未取到，界面继续显示「账号」占位
     const known = Boolean(name || email || plan.id || plan.name || profile)
       || [credits.prompt.monthly, credits.prompt.available, credits.flow.monthly, credits.flow.available].some((n) => n !== null);
     if (!known) return { ok: false, reason: "empty" };
-    return { ok: true, account: { name, email, initial: initialOf(name, email), plan, credits, profile } };
+    return { ok: true, account: { name, email, initial: initialOf(name, email), plan, credits, profile, avatarUrl: avatar } };
   }
 
   /** 账号分组键：小写邮箱；没有邮箱时为空串（无法区分来源时不参与分组） */
@@ -181,5 +194,5 @@
     return s.slice(0, at).slice(0, 2) + "***" + s.slice(at);
   }
 
-  return Object.freeze({ LIMITS, normalizeUserStatus, accountKey, planTier, accountViews, accountTone, maskEmail });
+  return Object.freeze({ LIMITS, normalizeUserStatus, accountKey, planTier, accountViews, accountTone, maskEmail, avatarUrl });
 });

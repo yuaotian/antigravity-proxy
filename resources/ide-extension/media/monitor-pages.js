@@ -101,25 +101,27 @@
     const heatLevel = (v, max) => (!v || max <= 0 ? 0 : Math.min(5, Math.max(1, Math.ceil((v / max) * 5))));
 
     // ---- SVG 小件：宽度与弧长全部走 SVG 属性 ----
+    // 条形不用「viewBox + preserveAspectRatio=none」拉伸：那样 rx 会随宽高比被横向放大，
+    // 长条两端变成细长的椭圆尖头。改为百分比宽高（坐标即 CSS 像素），圆角交给 CSS 的 rx（见 monitor.css .g-meter-svg）。
     /** 进度条：p 为 0-100，tn 为 ok / low / high / crit */
     function meter(p, tn, label) {
       const w = Math.max(0, Math.min(100, Number(p) || 0));
-      return svgEl("svg", { class: "g-meter-svg", viewBox: "0 0 100 10", preserveAspectRatio: "none", role: "img", "aria-label": label, "data-t": tn },
-        svgEl("rect", { class: "g-svg-trk", x: 0, y: 0, width: 100, height: 10, rx: 5 }),
-        svgEl("rect", { class: "fill", x: 0, y: 0, width: w, height: 10, rx: 5 }));
+      return svgEl("svg", { class: "g-meter-svg", role: "img", "aria-label": label, "data-t": tn },
+        svgEl("rect", { class: "g-svg-trk", x: 0, y: 0, width: "100%", height: "100%" }),
+        svgEl("rect", { class: "fill", x: 0, y: 0, width: `${w}%`, height: "100%" }));
     }
-    /** 堆叠条：parts 为 [{ cls, v }]，按占比横向排布；总量为 0 时只显示底轨 */
+    /** 堆叠条：parts 为 [{ cls, v }]，按占比横向排布；总量为 0 时只显示底轨。分段不带圆角，外轮廓由裁剪成胶囊形的底轨决定 */
     function stackBar(parts, label) {
       const total = parts.reduce((s, p) => s + (p.v || 0), 0);
       let x = 0;
       const rects = parts.map((p) => {
         const w = total > 0 ? ((p.v || 0) / total) * 100 : 0;
-        const r = svgEl("rect", { class: p.cls, x: x.toFixed(2), y: 0, width: w.toFixed(2), height: 10 });
+        const r = svgEl("rect", { class: p.cls, x: `${x.toFixed(2)}%`, y: 0, width: `${w.toFixed(2)}%`, height: "100%" });
         x += w;
         return r;
       });
-      return svgEl("svg", { class: "g-meter-svg", viewBox: "0 0 100 10", preserveAspectRatio: "none", role: "img", "aria-label": label },
-        svgEl("rect", { class: "g-svg-trk", x: 0, y: 0, width: 100, height: 10, rx: 5 }), rects);
+      return svgEl("svg", { class: "g-meter-svg g-stack-svg", role: "img", "aria-label": label },
+        svgEl("rect", { class: "g-svg-trk", x: 0, y: 0, width: "100%", height: "100%" }), rects);
     }
     /** 环形进度：p 为 0-100 或 null（null 显示空环与「—」），用 stroke-dasharray 属性表达弧长 */
     function ring(p, label) {
@@ -238,8 +240,9 @@
               const to = { ArrowLeft: Math.max(0, i - 1), ArrowRight: Math.min(23, i + 1), Home: 0, End: 23 }[e.key];
               if (to !== undefined) { e.preventDefault(); buttons[to].focus(); }
             },
-          } }, svgEl("svg", { viewBox: "0 0 10 40", preserveAspectRatio: "none", "aria-hidden": "true" },
-            Number.isFinite(count) ? svgEl("rect", { class: "g-hr-bar", x: 1, width: 8, y: 40 - 38 * count / max, height: 38 * count / max, rx: 1 }) : null));
+          } }, svgEl("svg", { "aria-hidden": "true" },
+            // 同进度条：百分比定位 + CSS 像素圆角，柱顶不再被拉伸成椭圆
+            Number.isFinite(count) ? svgEl("rect", { class: "g-hr-bar", x: "10%", width: "80%", y: `${(100 - 95 * count / max).toFixed(2)}%`, height: `${(95 * count / max).toFixed(2)}%` }) : null));
       });
       return h("div", { class: "g-day-hours" }, h("b", { text: t("mon.g.dayHours") }),
         h("div", { class: "g-hour-scroll" }, h("div", { class: "g-hour-bars", role: "group", "aria-label": t("mon.g.dayHoursAria"),
@@ -1503,10 +1506,14 @@
       return d > 0 ? t("mon.g.acResetD", { d, h: hh }) : t("mon.g.acResetH", { h: hh, m: min % 60 });
     }
 
-    /** 单条额度：档位文字加图标加进度条，不只靠颜色 */
-    function quotaRow(label, q) {
+    /**
+     * 单条额度：档位文字加图标加进度条，不只靠颜色。
+     * empty：没有数据时显示的文字与说明（如接口查询的账号「服务端未返回」），不传时显示「—」。
+     * @param {string} label @param {any} q @param {{ text: string, tip: string }} [empty]
+     */
+    function quotaRow(label, q, empty) {
       if (!q || q.disabled || !Number.isFinite(q.p)) return h("div", { class: "g-qrow" },
-        h("div", { class: "g-qhead" }, h("b", { text: label }), h("span", { class: "g-s", text: q?.disabled ? t("mon.g.acDisabled") : "—" })));
+        h("div", { class: "g-qhead" }, h("b", { text: label }), h("span", { class: "g-s", text: q?.disabled ? t("mon.g.acDisabled") : empty ? empty.text : "—", title: !q?.disabled && empty ? empty.tip : undefined })));
       const tn = quotaTone(q.p);
       const remain = t("mon.g.acRemain", { p: q.p });
       return h("div", { class: "g-qrow" },
@@ -1548,6 +1555,62 @@
      * 方案 A：每账号一个表面，身份在上、模型周限在下；月度积分和短周期额度按需展开。
      * 实时与归档共用稳定账号 ID，避免同一账号在两个区块重复出现。
      */
+    /** 头像只接受宿主给的位图 data: 地址（后台缓存的谷歌头像）；页面不直接访问外部图片域名 */
+    const AVATAR_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+    /** 本次渲染的头像索引（账号 ID → data: 图片），由 buildAccount 从档案与保险库状态汇总 */
+    let avatarById = new Map();
+    /**
+     * 账号页的排序与筛选（跨次打开保留，只存选择）：
+     * sort：recent 当前优先 + 最近采样 / gemini、claude 该项周限剩余多到少 / name 名称；
+     * st：all / saved 可切换（已保存登录）/ unsaved 未保存登录；q：all / ok ≥50% / low 20–50% / crit <20%（两项周限里较低的一项）。
+     * animatedFor：已播过「当前」选中动画的账号 ID（进入账号页时清空）。
+     */
+    const ACC_SORTS = ["recent", "gemini", "claude", "name"], ACC_STS = ["all", "saved", "unsaved"], ACC_QS = ["all", "ok", "low", "crit"];
+    const ACC_LABELS = { recent: "mon.g.acSort_recent", gemini: "mon.g.acSort_gemini", claude: "mon.g.acSort_claude", name: "mon.g.acSort_name",
+      "st:all": "mon.g.acSt_all", "st:saved": "mon.g.acSt_saved", "st:unsaved": "mon.g.acSt_unsaved",
+      "q:all": "mon.g.acQ_all", "q:ok": "mon.g.acQ_ok", "q:low": "mon.g.acQ_low", "q:crit": "mon.g.acQ_crit" };
+    const savedView = ctx.persisted && ctx.persisted.accountView || {};
+    const uiAcc = {
+      sort: ACC_SORTS.includes(savedView.sort) ? savedView.sort : "recent",
+      st: ACC_STS.includes(savedView.st) ? savedView.st : "all",
+      q: ACC_QS.includes(savedView.q) ? savedView.q : "all",
+      animatedFor: "",
+      animStart: 0,
+    };
+    /** 「当前」选中动画时长（毫秒） */
+    const SELECT_MS = 1400;
+    /** 改排序 / 筛选：记住选择并重绘，焦点还给刚点的控件 @param {"sort"|"st"|"q"} key @param {string} val */
+    function setAccView(key, val) {
+      act(() => { uiAcc[key] = val; }, `acv:${key}:${val}`);
+      if (typeof ctx.persist === "function") ctx.persist({ accountView: { sort: uiAcc.sort, st: uiAcc.st, q: uiAcc.q } });
+    }
+    /** 某项周限剩余百分比（0–100）；没有数据为 null @param {any} a @param {"gemini"|"claude"} fam */
+    function weekPct(a, fam) {
+      const g = (Array.isArray(a.groups) ? a.groups : []).find((x) => (fam === "gemini" ? x.id === "gemini" : x.id === "3p" || x.id === "claude"));
+      const w = g && g.week;
+      return w && !w.disabled && Number.isFinite(w.frac) ? Math.round(w.frac * 100) : null;
+    }
+    /** 额度档：两项周限里较低的一项；都没有数据为空串 @param {any} a */
+    function quotaBand(a) {
+      const ps = [weekPct(a, "gemini"), weekPct(a, "claude")].filter((p) => p !== null);
+      if (!ps.length) return "";
+      const p = Math.min(...ps);
+      return p >= 50 ? "ok" : p >= 20 ? "low" : "crit";
+    }
+    /**
+     * 头像：图片或首字母；Pro 蓝环 / Ultra 金环 + 右上角套餐角标（与客户端左下角账号条同一视觉，颜色写在 monitor.css）。
+     * @param {string} src @param {string} initial @param {string} tier
+     */
+    function accountAvatar(src, initial, tier) {
+      const fallback = () => h("span", { class: "g-account-face", text: initial || "?" });
+      const face = typeof src === "string" && AVATAR_RE.test(src)
+        // 缓存图片损坏时退回首字母，不显示破图
+        ? h("img", { class: "g-account-face", src, alt: "", draggable: "false", on: { error: (e) => e.currentTarget.replaceWith(fallback()) } })
+        : fallback();
+      return h("span", { class: "g-account-avatar", "data-tier": tier, "aria-hidden": "true" }, face,
+        tier === "pro" || tier === "ultra" ? h("span", { class: "g-account-badge", text: tier === "ultra" ? "ULTRA" : "PRO" }) : null);
+    }
+
     function accountCard(a) {
       const plan = a.plan || {};
       const name = a.name || a.email || t("mon.g.acUnknown");
@@ -1557,18 +1620,46 @@
       const tier = AccountCore?.planTier ? AccountCore.planTier(plan) : /ultra/i.test(plan.id || "") ? "ultra" : /pro/i.test(plan.id || "") ? "pro" : "unknown";
       const gemini = groups.find((g) => g.id === "gemini");
       const claude = groups.find((g) => g.id === "3p" || g.id === "claude");
-      const week = (family, label, group) => h("div", { class: "g-account-week", "data-family": family, title: family === "claude" && group?.id === "3p" ? t("mon.g.acSharedQuota") : undefined }, quotaRow(label, realSlot(group?.week)));
+      // 快照来源：宿主实时采样 / 插件后台用该账号登录查询（接口实测）/ 旧快照
+      const api = a.status !== "live" && a.source === "api";
+      // 接口查询的账号缺某项周限：如实写「服务端未返回」并说明（实测额度接口不返回 Gemini 周限），不只显示「—」
+      const missing = api ? { text: t("mon.g.acNotReturned"), tip: t("mon.g.acNotReturnedTip") } : undefined;
+      const week = (family, label, group) => h("div", { class: "g-account-week", "data-family": family, title: family === "claude" && group?.id === "3p" ? t("mon.g.acSharedQuota") : undefined }, quotaRow(label, realSlot(group?.week), missing));
       const credits = a.credits;
-      return h("article", { class: "g-card g-account-card", "data-account-id": a.id || "", "data-current": String(Boolean(a.current)) },
-        h("div", { class: "g-account-head" }, h("span", { class: "g-account-avatar", "aria-hidden": "true", text: initial }),
+      const badged = tier === "pro" || tier === "ultra";
+      const statusText = !stamp ? t("mon.g.acAccountOnly") : a.status === "live" ? t("mon.g.acLive", { time: stamp }) : api ? t("mon.g.acApi", { time: stamp }) : t("mon.g.acStale", { time: stamp });
+      // 后台查询这个账号失败或查不到额度时的原因（登录失效、从未用过 Antigravity 等）
+      const v = state.accountVault;
+      const rr = v?.refresh?.results?.[a.id];
+      const why = rr && rr.reason ? refreshReason(rr.reason) : "";
+      // 与其他已保存账号是同一个项目：服务端对它们返回同一份周限（只给短 ID，按保险库 / 档案里的名称还原）
+      const shared = Array.isArray(rr?.sharedWith) && rr.sharedWith.length
+        ? rr.sharedWith.map((id) => {
+          const x = (v?.accounts || []).find((s) => s.id === id) || (Array.isArray(state.accountArchive) ? state.accountArchive : []).find((s) => s.id === id);
+          return x?.name || x?.email || id;
+        }).join("、") : "";
+      // 单卡刷新：已保存登录的其他账号（当前账号的额度来自宿主采样，用顶部「刷新」）；查询中显示转圈
+      const canRefreshOne = Boolean(v?.supported && v.refresh && !a.current && (v.saved || []).some((s) => s.id === a.id));
+      const refreshingOne = canRefreshOne && (v.refresh.active === a.id || (v.refresh.queued || []).includes(a.id) || uiVault.pending === "refresh:" + a.id);
+      const refreshOne = canRefreshOne ? h("button", { type: "button", class: "g-btn g-account-ref", "data-f": "ac:refresh1:" + a.id, disabled: refreshingOne,
+        title: t("mon.g.acRefreshOne"), "aria-label": t("mon.g.acRefreshOne"), on: { click: () => vaultAct("refresh", a.id) } },
+        refreshingOne ? [h("span", { class: "g-account-spin", "aria-hidden": "true" }), h("span", { text: t("mon.g.acRefreshingOne") })] : ic("refresh")) : null;
+      // 「当前」选中动画：进入账号页 / 当前账号变化时起算，只播一次（见 playSelect）
+      if (a.current && uiAcc.animatedFor !== a.id) { uiAcc.animatedFor = a.id; uiAcc.animStart = Date.now(); }
+      const el = h("article", { class: "g-card g-account-card", "data-account-id": a.id || "", "data-current": String(Boolean(a.current)), "data-tier": tier },
+        // 当前使用中的账号：卡片右上角实心徽标（读屏用文字，不只靠颜色）
+        a.current ? h("span", { class: "g-account-now", role: "note" }, ic("check"), t("mon.g.acCurrentNow")) : null,
+        h("div", { class: "g-account-head" }, accountAvatar(a.avatar || avatarById.get(a.id) || "", initial, tier),
           h("div", { class: "g-account-identity" }, h("div", { class: "g-account-name-row" }, h("h2", { class: "g-trunc", text: name, title: name }),
-            h("span", { class: "g-account-plan", "data-tier": tier, text: planTier(plan) })),
+            // Pro / Ultra 已由头像角标表达，名字旁只给 Free / 未知等无角标的档位留文字
+            badged ? null : h("span", { class: "g-account-plan", "data-tier": tier, text: planTier(plan) })),
             h("div", { class: "g-account-mail g-trunc", text: a.email || "—", title: a.email || "" }))),
-        h("div", { class: "g-account-status g-s" },
-          ic(a.status === "live" ? "check" : "history"),
-          a.current ? h("span", { class: "g-account-current", text: t("mon.g.acCurrent") }) : null,
-          h("span", { text: stamp ? t(a.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp }) : t("mon.g.acAccountOnly") })),
-        h("div", { class: "g-account-quotas" }, week("gemini", t("mon.g.acGeminiWeek"), gemini), week("claude", t("mon.g.acClaudeWeek"), claude)),
+        h("div", { class: "g-account-status g-s", "data-source": a.status === "live" ? "live" : api ? "api" : "stale" },
+          ic(a.status === "live" || api ? "check" : "history"),
+          h("span", { text: statusText }), refreshOne),
+        why && !(rr.ok && rr.reason === "") ? h("div", { class: "g-account-why g-s", "data-ok": String(Boolean(rr.ok)) }, ic(rr.ok ? "info" : "alert"), why) : null,
+        h("div", { class: "g-account-quotas" }, week("gemini", t("mon.g.acGeminiWeek"), gemini), week("claude", t("mon.g.acClaudeWeek"), claude),
+          shared ? h("div", { class: "g-account-shared g-s" }, ic("info"), h("span", { text: t("mon.g.acSharedWith", { name: shared }) })) : null),
         groups.length || credits ? h("details", { class: "g-account-details" }, h("summary", { text: t("mon.g.acQuotaDetails") }),
           h("p", { class: "g-s", text: t(tier === "pro" || tier === "ultra" ? "mon.g.acSubscribed" : tier === "free" ? "mon.g.acFreeStatus" : "mon.g.acUnknown") }),
           groups.map((g) => h("div", { class: "g-qrow" }, h("b", { text: quotaGroupName(g.id) }),
@@ -1578,28 +1669,63 @@
           plan.upgradeText ? h("p", { class: "g-s", text: t("mon.g.acUpgrade", { text: plan.upgradeText }) }) : null) : null,
         // 账号切换操作放在卡片最底部，与身份 / 额度分区（不支持时不占位）
         accountFoot(a, state.accountVault));
+      if (a.current) playSelect(el);
+      return el;
+    }
+
+    /**
+     * 当前账号卡的「选中」动画：外圈光环从无到有放大再收拢到静态描边（约 1.4 秒，只播一次）。
+     * 页面每收到一条消息都会整页重建 DOM：用 Web Animations 的负 delay 从已播进度接着播，重建不会让动画重来或中断；
+     * 不写任何 style 属性（CSP 约束），减少动画模式下不播。
+     * @param {HTMLElement} el
+     */
+    function playSelect(el) {
+      const elapsed = Date.now() - uiAcc.animStart;
+      if (!(elapsed < SELECT_MS) || typeof el.animate !== "function") return;
+      if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      el.animate([
+        { boxShadow: "0 0 0 0 color-mix(in srgb, var(--g-accent) 0%, transparent)", transform: "scale(0.985)" },
+        { boxShadow: "0 0 0 7px color-mix(in srgb, var(--g-accent) 22%, transparent)", transform: "scale(1.006)", offset: 0.45 },
+        { boxShadow: "0 0 0 1.5px var(--g-accent), 0 10px 28px color-mix(in srgb, var(--g-accent) 16%, transparent)", transform: "scale(1)" },
+      ], { duration: SELECT_MS, delay: -elapsed, easing: "cubic-bezier(.2,.8,.2,1)" });
     }
 
     // ---- 账号切换（仅桌面客户端；IDE 面板回 supported=false 只显示说明）----
     // confirmId：哪张卡在内联确认；removeId：哪张卡的「移除」已按过一次；pending：已发出、等回执的操作
-    const uiVault = { asked: false, confirmId: "", removeId: "", pending: "", poll: 0 };
+    // loginSeen：已据以刷新档案的「添加账号完成」时间（只刷新一次）
+    // refreshSeen：已据以重读档案的「后台刷新完成」时间
+    const uiVault = { asked: false, confirmId: "", removeId: "", pending: "", poll: 0, loginSeen: 0, refreshSeen: 0 };
 
     /** 宿主回执：操作结束后清掉确认态；切换进行中每 3 秒刷新一次状态，直到客户端关闭或出结果 */
     function onAccountVault(msg) {
-      if (msg.action && msg.action !== "status") {
+      // 后台刷新（refresh / refreshAuto）只是启动查询，不应清掉用户正在进行的确认态
+      if (msg.action && msg.action !== "status" && !/^refresh/.test(msg.action)) {
         uiVault.pending = "";
         if (msg.result?.ok) { uiVault.confirmId = ""; uiVault.removeId = ""; }
       }
+      if (/^refresh/.test(msg.action || "")) uiVault.pending = "";
       if (typeof setTimeout !== "function") return;
       clearTimeout(uiVault.poll);
       const v = state.accountVault;
-      if (v?.busy) uiVault.poll = setTimeout(() => { if (state.page === "ac") post({ type: "getAccountVault" }); }, 3000);
+      // 浏览器添加账号进行中（等待授权 / 正在保存）、后台刷新额度进行中都轮询；完成后档案有新数据，顺带重读档案
+      const logging = ["waiting", "exchanging"].includes(v?.login?.phase || "");
+      const refreshing = Boolean(v?.refresh?.running);
+      if (v?.busy || logging || refreshing) uiVault.poll = setTimeout(() => { if (state.page === "ac") post({ type: "getAccountVault" }); }, refreshing ? 2000 : 3000);
+      if (v?.login?.phase === "done" && v.login.at !== uiVault.loginSeen) { uiVault.loginSeen = v.login.at; post({ type: "getAccountArchive" }); }
+      if (v?.refresh && !v.refresh.running && v.refresh.at && v.refresh.at !== uiVault.refreshSeen) { uiVault.refreshSeen = v.refresh.at; post({ type: "getAccountArchive" }); }
     }
 
     function vaultAct(action, id = "") {
       uiVault.pending = action + ":" + id;
       post({ type: "accountVaultAction", action, id });
       rerender();
+    }
+
+    /** 后台查询失败原因：有词条用词条，否则用通用文案带上原因码 @param {string} reason */
+    function refreshReason(reason) {
+      const key = "mon.g.acRefreshR_" + reason;
+      const s = t(key);
+      return s === key ? t("mon.g.acRefreshR_other", { reason }) : s;
     }
 
     /** 失败原因：常见原因给可读文案，其余显示原因码（便于反馈排查） */
@@ -1617,13 +1743,25 @@
       const line = (tone, icon, text, extra) => h("div", { class: "g-account-banner g-s", role: "status", "data-tone": tone },
         icon === "spin" ? h("span", { class: "g-account-spin", "aria-hidden": "true" }) : ic(icon), h("span", { text }), extra || null);
       if (!v.supported) {
-        const text = v.reason === "ideHost" ? t("mon.g.acVaultIde") : v.reason === "unverifiedVersion" ? t("mon.g.acVaultVersion", { v: v.version || "—" }) : t("mon.g.acVaultOff", { reason: v.reason || "—" });
+        const text = v.reason === "ideHost" || v.reason === "noAgy" ? t("mon.g.acVaultIde") : v.reason === "unverifiedVersion" ? t("mon.g.acVaultVersion", { v: v.version || "—" }) : t("mon.g.acVaultOff", { reason: v.reason || "—" });
         return line("", "info", text);
       }
       const restore = v.backup ? h("button", { type: "button", class: "g-btn", "data-f": "ac:restore", disabled: v.busy || Boolean(uiVault.pending), on: { click: () => vaultAct("restore") } }, t("mon.g.acRestore")) : null;
       const last = v.last;
       const r = state.accountVaultResult;
       if (r && !r.ok && r.action !== "status") return line("crit", "alert", t("mon.g.acVaultError", { reason: vaultReason(r.reason) }));
+      // 浏览器添加账号：等待授权时可取消；完成 / 失败只在 2 分钟内提示
+      const lg = v.login;
+      if (lg?.phase === "waiting") return line("", "spin", t("mon.g.acLoginWaiting"),
+        h("button", { type: "button", class: "g-btn", "data-f": "ac:loginCancel", on: { click: () => vaultAct("loginCancel") } }, t("mon.g.acCancel")));
+      if (lg?.phase === "exchanging" || uiVault.pending.startsWith("login")) return line("", "spin", t("mon.g.acLoginSaving"));
+      const fresh = lg && Date.now() - Number(lg.at || 0) < 120000;
+      if (fresh && lg.phase === "done") return line("ok", "check", t("mon.g.acLoginDone", { email: lg.email || "—" }));
+      if (fresh && lg.phase === "failed") return line("crit", "alert", t("mon.g.acLoginFailed", { reason: vaultReason("login_" + (lg.reason || "")) }));
+      // IDE 切换成功：资料已写入、agy 后台已结束，宿主马上刷新窗口
+      if (r?.ok && r.action === "switch" && r.reload) return line("", "spin", t("mon.g.acVaultReload"));
+      // 后台查询已保存账号的额度 / 套餐 / 头像
+      if (v.refresh?.running) return line("", "spin", t("mon.g.acRefreshing"));
       if (v.busy || uiVault.pending.startsWith("switch") || uiVault.pending.startsWith("restore")) return line("", "spin", t("mon.g.acVaultBusy"));
       if (last?.phase === "verified") return line("ok", "check", last.kind === "restore" ? t("mon.g.acVaultRestored") : t("mon.g.acVaultVerified", { name: nameOf(last.targetId) }));
       if (last?.phase === "mismatch") return line("crit", "alert", t("mon.g.acVaultMismatch"), restore);
@@ -1640,7 +1778,8 @@
       const busy = v.busy || Boolean(uiVault.pending);
       if (uiVault.confirmId === a.id) {
         return h("div", { class: "g-account-confirm", role: "group", "aria-label": t("mon.g.acSwitch") },
-          h("p", { class: "g-s", text: t("mon.g.acSwitchHint") }),
+          // IDE：写入后刷新窗口（agy 后台重启）；桌面：关闭并重开客户端
+          h("p", { class: "g-s", text: t(ctx.host === "ide" ? "mon.g.acSwitchHintIde" : "mon.g.acSwitchHint") }),
           h("div", { class: "g-account-foot" }, h("span", { class: "g-sp" }),
             h("button", { type: "button", class: "g-btn", "data-f": "ac:cancel:" + a.id, on: { click: () => { uiVault.confirmId = ""; rerender(); } } }, t("mon.g.acCancel")),
             h("button", { type: "button", class: "g-btn pri", "data-f": "ac:confirm:" + a.id, disabled: busy, on: { click: () => vaultAct("switch", a.id) } }, t("mon.g.acSwitchConfirm"))));
@@ -1649,7 +1788,8 @@
       const main = a.current
         ? (saved ? h("span", { class: "g-chip", text: t("mon.g.acSavedLogin") })
           : h("button", { type: "button", class: "g-btn", "data-f": "ac:save", disabled: busy, on: { click: () => vaultAct("save") } }, ic("check"), t("mon.g.acSaveCurrent")))
-        : !saved ? h("span", { class: "g-s g-account-hint", text: t("mon.g.acNeedsSave") })
+        // 能在浏览器添加账号时，提示用「添加账号」补存这个账号的登录（不必在客户端里退出再登录）
+        : !saved ? h("span", { class: "g-s g-account-hint", text: t(v.login ? "mon.g.acNeedsLogin" : "mon.g.acNeedsSave") })
         : h("button", { type: "button", class: "g-btn", "data-f": "ac:switch:" + a.id, disabled: busy, title: t("mon.g.acSwitch"),
           on: { click: () => { uiVault.confirmId = a.id; uiVault.removeId = ""; rerender(); document.querySelector('[data-f="ac:confirm:' + a.id + '"]')?.focus(); } } }, ic("refresh"), t("mon.g.acSwitch"));
       const remove = a.current ? null : h("details", { class: "g-account-menu" },
@@ -1675,7 +1815,11 @@
       }
       if (state.accountVault === undefined && !uiVault.asked) {
         uiVault.asked = true;
-        if (typeof post === "function") post({ type: "getAccountVault" });
+        if (typeof post === "function") {
+          post({ type: "getAccountVault" });
+          // 账号页作为上次记住的页面直接打开时也补一次后台刷新（宿主侧 10 分钟节流）
+          post({ type: "accountVaultAction", action: "refreshAuto" });
+        }
       }
       const vault = state.accountVault;
       const archive = Array.isArray(state.accountArchive) ? state.accountArchive : [];
@@ -1691,19 +1835,54 @@
         : q?.status === "split" ? t("mon.g.acSplit")
         : hasData ? t(q.status === "live" ? "mon.g.acLive" : "mon.g.acStale", { time: stamp })
         : accounts.length ? t("mon.g.acSnapshotsHint") : t(q?.status === "ambiguous" ? "mon.g.acAmbiguous" : "mon.g.acUnavailable");
-      const refresh = () => { archiveAsked = true; post({ type: "getAccountArchive" }); post({ type: "getAccountVault" }); const b = state.monitor?.bound; post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId || "" }); };
+      // 刷新：重读档案与宿主采样，并让后台立即查询所有已保存账号的额度 / 套餐 / 头像（不受 10 分钟节流）
+      const refresh = () => {
+        archiveAsked = true; post({ type: "getAccountArchive" }); post({ type: "getAccountVault" });
+        const b = state.monitor?.bound; post({ type: "getHostMeta", hostSource: b?.hostSource || "", sessionId: b?.sessionId || "", childId: state.selectedChildId || "" });
+        if (vault?.supported) post({ type: "accountVaultAction", action: "refresh" });
+      };
       /** 切换结果里只有短 ID：按卡片数据找回名称，找不到时退回短 ID */
       const nameOf = (id) => { const a = accounts.find((x) => x.id === id) || vault?.accounts?.find((x) => x.id === id); return a?.name || a?.email || id; };
       const currentSaved = Boolean(vault?.supported && vault.currentId && vault.saved?.some((s) => s.id === vault.currentId));
+      // 头像索引：档案（带 avatar）→ 保险库已保存账号 → 当前账号；卡片按 ID 取
+      avatarById = new Map();
+      for (const x of archive.concat(vault?.accounts || [])) if (x?.id && x.avatar) avatarById.set(x.id, x.avatar);
+      if (vault?.currentId && vault.currentAvatar) avatarById.set(vault.currentId, vault.currentAvatar);
+      // 浏览器添加账号：宿主支持联网登录（login 状态存在）且支持切换时显示；进行中置灰
+      const logging = ["waiting", "exchanging"].includes(vault?.login?.phase || "");
+      const addBtn = vault?.supported && vault.login ? h("button", { type: "button", class: "g-btn pri", "data-f": "ac:login", disabled: vault.busy || logging || Boolean(uiVault.pending),
+        title: t("mon.g.acAddTip"), on: { click: () => vaultAct("login") } }, ic("plus"), t("mon.g.acAdd")) : null;
       const example = () => h("details", { open: quotaExampleOpen || undefined, on: { toggle: (e) => { quotaExampleOpen = e.currentTarget.open; } } },
         h("summary", {}, exampleBadge(), " ", t("mon.g.acNote")), h("div", { class: "g-bento" }, SAMPLE_QUOTA.map((g) => card("c6", "dual", g.key === "demo" ? t("mon.g.acGroupDemo") : quotaGroupName(g.key), t("mon.g.example"),
           quotaRow(t("mon.g.acFive"), g.five), quotaRow(t("mon.g.acWeek"), g.wk)))));
+      // 筛选：状态（是否已保存登录，可切换）与额度档（两项周限里较低的一项）；当前账号始终视为可切换
+      const savedIds = new Set((vault?.saved || []).map((s) => s.id));
+      const shown = accounts.filter((a) => {
+        const saved = savedIds.has(a.id) || Boolean(a.current && currentSaved);
+        if (uiAcc.st === "saved" && !saved) return false;
+        if (uiAcc.st === "unsaved" && saved) return false;
+        return uiAcc.q === "all" || quotaBand(a) === uiAcc.q;
+      });
+      // 排序：默认沿用「当前优先 + 最近采样」；按额度排序时没有数据的排最后
+      const byPct = (fam) => (x, y) => (weekPct(y, fam) ?? -1) - (weekPct(x, fam) ?? -1);
+      if (uiAcc.sort === "gemini" || uiAcc.sort === "claude") shown.sort(byPct(uiAcc.sort));
+      else if (uiAcc.sort === "name") shown.sort((x, y) => String(x.name || x.email || "").localeCompare(String(y.name || y.email || ""), document.documentElement.lang || undefined));
+      const filtered = uiAcc.st !== "all" || uiAcc.q !== "all";
+      const sortSel = h("select", { class: "g-sel", "aria-label": t("mon.g.acSort"), "data-f": "acv:sort", on: { change: (e) => setAccView("sort", e.target.value) } },
+        ACC_SORTS.map((s) => h("option", { value: s, selected: uiAcc.sort === s }, t(ACC_LABELS[s]))));
+      const viewBar = accounts.length > 1 ? h("div", { class: "g-bar g-account-filters" },
+        sortSel,
+        seg(t("mon.g.acFilterSt"), ACC_STS.map((s) => [s, t(ACC_LABELS["st:" + s])]), uiAcc.st, (id) => setAccView("st", id), "acv:st"),
+        seg(t("mon.g.acFilterQ"), ACC_QS.map((s) => [s, t(ACC_LABELS["q:" + s])]), uiAcc.q, (id) => setAccView("q", id), "acv:q"),
+        h("span", { class: "g-sp" }),
+        h("span", { class: "g-s", "aria-live": "polite", text: t("mon.g.acShown", { n: shown.length, total: accounts.length }) })) : null;
       return h("div", { class: "g-view g-account-view" },
         h("div", { class: "g-bar g-account-toolbar" }, h("b", { text: t("mon.g.acArchiveTitle") }),
           h("span", { class: "g-s", text: t("mon.g.acAccountsCount", { n: accounts.length }) }), h("span", { class: "g-sp" }),
           // 保存当前登录：桌面端支持且当前账号尚未保存时显示（已保存则卡片上标「可切换」）
           vault?.supported && vault.currentId && !currentSaved ? h("button", { type: "button", class: "g-btn", "data-f": "ac:saveTop", disabled: vault.busy || Boolean(uiVault.pending),
             title: t("mon.g.acAddHint"), on: { click: () => vaultAct("save") } }, ic("check"), t("mon.g.acSaveCurrent")) : null,
+          addBtn,
           h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", title: t("mon.refresh"), "aria-label": t("mon.refresh"), on: { click: refresh } }, ic("refresh")),
           h("details", { class: "g-account-menu", open: archiveMenuOpen || undefined, on: { toggle: (e) => { if (e.currentTarget.isConnected) archiveMenuOpen = e.currentTarget.open; } } },
             h("summary", { title: t("mon.g.acMore"), text: "···" }),
@@ -1714,8 +1893,12 @@
         h("div", { class: "g-account-note g-s", role: "status" }, ic("info"), note),
         vaultBanner(vault, nameOf),
         // 只有一个可切换账号时提示怎样添加第二个（渐进披露：够用后不再占位）
-        vault?.supported && (vault.saved?.length || 0) < 2 ? h("div", { class: "g-account-note g-s" }, ic("plus"), t("mon.g.acAddHint")) : null,
-        accounts.length ? h("div", { class: "g-account-grid", "data-scroll-key": "accounts" }, accounts.map((a) => a.status === "stale" && !a.current ? archiveCard(a) : accountCard(a))) : null,
+        vault?.supported && (vault.saved?.length || 0) < 2 ? h("div", { class: "g-account-note g-s" }, ic("plus"), t(vault.login ? "mon.g.acAddHintLogin" : "mon.g.acAddHint")) : null,
+        viewBar,
+        shown.length ? h("div", { class: "g-account-grid", "data-scroll-key": "accounts" }, shown.map((a) => a.status === "stale" && !a.current ? archiveCard(a) : accountCard(a))) : null,
+        // 有账号但全被筛掉：说明并给出一键清除筛选
+        accounts.length && !shown.length && filtered ? h("div", { class: "g-empty g-account-nomatch" }, h("span", { text: t("mon.g.acNoMatch") }),
+          h("button", { type: "button", class: "g-btn", "data-f": "acv:clear", on: { click: () => { setAccView("st", "all"); setAccView("q", "all"); } } }, t("mon.g.rqClear"))) : null,
         !accounts.length && hasData ? h("div", { class: "g-bento" }, q.groups.map((g) => card("c6", "dual", quotaGroupName(g.id), "", quotaRow(t("mon.g.acFive"), realSlot(g.five)), quotaRow(t("mon.g.acWeek"), realSlot(g.week))))) : null,
         !accounts.length && !hasData ? [h("p", { class: "g-empty", text: t("mon.g.acArchiveEmpty") }), example()] : null);
     }
@@ -1951,7 +2134,9 @@
     const builders = { ov: buildOverview, rq: buildRequests, ac: buildAccount, pr: buildPrices, st: buildSettings, mo: buildPopoverPage, sm: buildSummaryPage, tk: buildTask, sa: buildSubagents, sd: buildSidebarSessions };
     // ==== SECTION:export ====
     // ic 一并导出：monitor.js 的图标轨与页头要用同一套图标；apply* 用于宿主推送的按天请求、单条详情与单轮轨迹
-    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState,
+    /** 进入账号页：「当前」选中动画重新播一次 */
+    const accountEnter = () => { uiAcc.animatedFor = ""; };
+    return { builders, ic, applyRequestsDay, applyRequestItem, applyChatTurn, applyAgentState, accountEnter,
       openRqMode, reloadRequests: reloadRqAll, requestsAll: () => uiRqAll.on,
       // 账号切换回执：清理确认态并在进行中轮询状态
       onAccountVault };

@@ -15,8 +15,6 @@
   const vscode = acquireVsCodeApi();
   /** @type {any} */
   const I18n = /** @type {any} */ (window).AGPI18n;
-  /** @type {any} */
-  const Celebration = /** @type {any} */ (window).AGPCelebration;
   const app = /** @type {HTMLElement} */ (document.getElementById("app"));
   const ICON = app.dataset.icon || "";
   const VERSION = app.dataset.version || "";
@@ -47,21 +45,7 @@
     settings: {},
     /** @type {{ candidateCount: number, activeCount: number, activeSessions?: {hostSource:string,sessionId:string,shortId:string}[] } | null} */
     monitorSummary: null,
-    /** @type {any} */
-    announcement: null,
-    annCollapsed: false,
-    /** 只保存最近一次手动选择；新公告使用自己的默认值。 @type {{key:string,collapsed:boolean}|null} */
-    annPreference: null,
-    previewEffectId: "ribbons",
   };
-
-  const sidebarCelebration = Celebration
-    ? Celebration.createCelebrationPlayer({
-        cardEl: () => app.querySelector("#sb-ann-card"),
-        canvasEl: () => /** @type {HTMLCanvasElement | null} */ (app.querySelector("#sb-ann-canvas")),
-        liveEl: () => app.querySelector("#sb-ann-live"),
-      })
-    : { play: () => ({}), stop: () => {} };
 
   // 恢复上次的过滤/暂停状态（视图隐藏后重新打开仍保持）
   try {
@@ -69,15 +53,12 @@
     if (saved) {
       if (saved.filter) state.filter = { level: saved.filter.level || "all", query: saved.filter.query || "" };
       state.paused = !!saved.paused;
-      if (typeof saved.annPreference?.key === "string" && typeof saved.annPreference.collapsed === "boolean") {
-        state.annPreference = saved.annPreference;
-      }
     }
   } catch { /* 忽略损坏状态 */ }
 
   const saveState = () => {
     try {
-      vscode.setState({ filter: state.filter, paused: state.paused, annPreference: state.annPreference });
+      vscode.setState({ filter: state.filter, paused: state.paused });
     } catch { /* 忽略 */ }
   };
 
@@ -136,6 +117,140 @@
   // ============================================================
   /** @type {Record<string, HTMLElement>} */
   const refs = {};
+
+  // ============================================================
+  // 账号卡（个人信息 + 切换 + 浏览器添加账号）：数据来自宿主账号服务，不含任何令牌；头像只用 data: 图片
+  // ============================================================
+  const AVATAR_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+  /** view：宿主视图 { me, vault }；open：是否展开其他账号；confirmId：确认中的目标；pending：等回执的动作；result：最近一次操作回执 */
+  const acc = { /** @type {any} */ view: undefined, open: false, confirmId: "", pending: "", /** @type {any} */ result: null, poll: 0 };
+
+  /** 头像：图片或首字；Pro 蓝环 / Ultra 金环 + 右上角角标（与客户端账号条同一视觉） @param {string} src @param {string} initial @param {string} tier @param {string} [size] */
+  function accAvatar(src, initial, tier, size) {
+    const fallback = () => h("span", { class: "sb-acc-face", text: initial || "?" });
+    const face = typeof src === "string" && AVATAR_RE.test(src)
+      ? h("img", { class: "sb-acc-face", src, alt: "", draggable: "false", on: { error: (e) => /** @type {any} */ (e.currentTarget).replaceWith(fallback()) } })
+      : fallback();
+    return h("span", { class: "sb-acc-ava", "data-tier": tier, "data-size": size || null, "aria-hidden": "true" }, face,
+      size !== "sm" && (tier === "pro" || tier === "ultra") ? h("span", { class: "sb-acc-badge", text: tier === "ultra" ? "ULTRA" : "PRO" }) : null);
+  }
+
+  /** 失败原因：复用监控页词条，没有对应词条时显示原因码 @param {string} r */
+  function accReason(r) {
+    const key = "mon.g.acVaultR_" + String(r || "").replace(/^saveCurrent:/, "");
+    const s = T(key);
+    return s === key ? String(r || "—") : s;
+  }
+
+  /** 进行中（切换、添加账号、后台补头像 / 查额度）每 3 秒取一次，平时 60 秒；侧栏隐藏时宿主不回推也无妨 */
+  function accSchedule() {
+    clearTimeout(acc.poll);
+    const v = acc.view?.vault;
+    // refresh.running：当前账号头像由后台查询补下载，刷完这次再取一次状态就能换掉首字母
+    const fast = Boolean(v?.busy) || Boolean(v?.refresh?.running) || ["waiting", "exchanging"].includes(v?.login?.phase || "");
+    acc.poll = setTimeout(() => post({ type: "getAccount" }), fast ? 3000 : 60000);
+  }
+
+  /** @param {string} action @param {string} [id] */
+  function accAct(action, id = "") {
+    acc.pending = action; acc.result = null;
+    post({ type: "accountAction", action, id });
+    renderAccount();
+  }
+
+  /** 状态行：添加账号进度、切换中、操作失败原因（复用监控页词条） */
+  function accBanner(v) {
+    const line = (tone, text, extra) => h("div", { class: "sb-acc-banner", role: "status", "data-tone": tone }, h("span", { text }), extra || null);
+    const r = acc.result;
+    if (r && r.ok === false) return line("err", T("mon.g.acVaultError", { reason: accReason(r.reason) }));
+    if (r && r.ok && r.reload) return line("run", T("mon.g.acVaultReload"));
+    const lg = v?.login;
+    if (lg?.phase === "waiting") {
+      return line("run", T("mon.g.acLoginWaiting"), h("button", { class: "mini sb-acc-x", title: T("mon.g.acCancel"), "aria-label": T("mon.g.acCancel"),
+        on: { click: () => accAct("loginCancel") } }, icon("close")));
+    }
+    if (lg?.phase === "exchanging" || acc.pending === "login") return line("run", T("mon.g.acLoginSaving"));
+    const fresh = lg && Date.now() - Number(lg.at || 0) < 120000;
+    if (fresh && lg.phase === "done") return line("ok", T("mon.g.acLoginDone", { email: lg.email || "—" }));
+    if (fresh && lg.phase === "failed") return line("err", T("mon.g.acLoginFailed", { reason: accReason("login_" + (lg.reason || "")) }));
+    if (acc.pending === "switch" || v?.busy) return line("run", T("mon.g.acVaultBusy"));
+    return null;
+  }
+
+  /** 重建账号卡内容（卡片很小，整块重建；按 data-f 还原焦点） */
+  function renderAccount() {
+    const card = refs["sb-acc-card"];
+    if (!card) return;
+    const focused = card.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.f || "" : "";
+    card.textContent = "";
+    const view = acc.view;
+    const me = view?.me || null;
+    const v = view?.vault || null;
+    card.append(h("div", { class: "card-head" }, h("span", { text: T("side2.accountTitle") }),
+      h("button", { class: "mini", title: T("mon.refresh"), "aria-label": T("mon.refresh"), dataset: { f: "acc-refresh" }, on: { click: () => post({ type: "getAccount" }) } }, icon("refresh"))));
+    if (!me) {
+      card.append(h("div", { class: "meta", text: view === undefined ? T("mon.loading") : T("side2.accountNoSample") }));
+    } else {
+      card.append(h("div", { class: "sb-acc-me" }, accAvatar(me.avatar, me.initial, me.tier, "lg"),
+        h("div", { class: "sb-acc-id" }, h("b", { class: "sb-acc-name", text: me.name || me.email || "—", title: me.name || "" }),
+          h("span", { class: "sb-acc-mail", text: me.email || "", title: me.email || "" }))));
+      // 两项周限：剩余百分比 + 细进度条。宽度写在 SVG 的 width 属性里（CSP 约束：不写任何 style），圆角由 CSS 的 rx 控制
+      const svg = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs) => {
+        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [k, val] of Object.entries(attrs)) el.setAttribute(k, val);
+        return el;
+      };
+      for (const w of me.weeks || []) {
+        const p = Number.isFinite(w.p) ? Math.max(0, Math.min(100, w.p)) : null;
+        const track = svg("svg", { class: "sb-acc-track", "aria-hidden": "true" });
+        track.append(svg("rect", { class: "trk", width: "100%", height: "100%" }), svg("rect", { class: "fill", width: (p === null ? 0 : p) + "%", height: "100%" }));
+        card.append(h("div", { class: "sb-acc-week", dataset: { family: w.id, tone: p === null ? "" : p < 20 ? "crit" : p < 50 ? "low" : "ok" } },
+          h("span", { class: "sb-acc-wl", text: T(w.id === "claude" ? "mon.g.acClaudeWeek" : "mon.g.acGeminiWeek") }),
+          h("span", { class: "sb-acc-wp", text: p === null ? "—" : p + "%" }), track));
+      }
+    }
+    if (v && v.supported) {
+      const busy = Boolean(v.busy || acc.pending);
+      const logging = ["waiting", "exchanging"].includes(v.login?.phase || "");
+      const others = (v.accounts || []).filter((a) => a.id !== v.currentId);
+      const currentSaved = Boolean(v.currentId && (v.saved || []).some((s) => s.id === v.currentId));
+      card.append(h("div", { class: "sb-acc-acts" },
+        h("button", { class: "act", dataset: { f: "acc-open" }, "aria-expanded": String(acc.open), on: { click: () => { acc.open = !acc.open; acc.confirmId = ""; renderAccount(); } } },
+          icon("arrow-swap"), h("span", { text: T("side2.accountOthers") }), h("i", { class: `codicon codicon-chevron-${acc.open ? "up" : "down"}`, "aria-hidden": "true" })),
+        v.login ? h("button", { class: "act", dataset: { f: "acc-login" }, disabled: busy || logging, title: T("mon.g.acAddTip"), on: { click: () => accAct("login") } },
+          icon("add"), h("span", { text: T("mon.g.acAdd") })) : null));
+      if (acc.open) {
+        const list = h("div", { class: "sb-acc-list", role: "group", "aria-label": T("side2.accountOthers") });
+        // 当前登录尚未保存时先给「保存当前登录」，保证切走以后还能切回来
+        if (v.currentId && !currentSaved) list.append(h("button", { class: "act sb-acc-save", dataset: { f: "acc-save" }, disabled: busy, on: { click: () => accAct("save") } }, icon("save"), h("span", { text: T("side2.accountSaveCurrent") })));
+        if (!others.length) list.append(h("div", { class: "meta", text: T("side2.accountNoOthers") }));
+        for (const a of others) {
+          const label = a.name || a.email || a.id;
+          const tier = /ultra/i.test(String(a.plan?.id || a.plan?.tier || "")) ? "ultra" : /pro/i.test(String(a.plan?.id || a.plan?.tier || "")) ? "pro" : "unknown";
+          if (acc.confirmId === a.id) {
+            list.append(h("div", { class: "sb-acc-confirm", role: "group", "aria-label": T("mon.g.acSwitch") },
+              h("b", { text: T("side2.accountSwitchTo", { name: label }) }),
+              h("div", { class: "meta", text: T("mon.g.acSwitchHintIde") }),
+              h("div", { class: "sb-acc-confirm-row" },
+                h("button", { class: "act", dataset: { f: "acc-cancel" }, on: { click: () => { acc.confirmId = ""; renderAccount(); } } }, h("span", { text: T("mon.g.acCancel") })),
+                h("button", { class: "act sb-acc-go", dataset: { f: "acc-go" }, disabled: busy, on: { click: () => accAct("switch", a.id) } }, icon("arrow-swap"), h("span", { text: T("mon.g.acSwitch") })))));
+            continue;
+          }
+          list.append(h("button", { class: "sb-acc-choice", dataset: { f: "acc-to-" + a.id }, disabled: busy, title: T("side2.accountSwitchTo", { name: label }),
+            on: { click: () => { acc.confirmId = a.id; renderAccount(); /** @type {HTMLElement|null} */ (card.querySelector('[data-f="acc-go"]'))?.focus(); } } },
+            accAvatar(a.avatar, (Array.from(label)[0] || "?").toUpperCase(), tier, "sm"),
+            h("span", { class: "sb-acc-id" }, h("span", { class: "sb-acc-name", text: label }), a.email && a.name ? h("span", { class: "sb-acc-mail", text: a.email }) : null),
+            tier !== "unknown" ? h("span", { class: "sb-acc-plan", dataset: { tier }, text: tier === "ultra" ? "Ultra" : "Pro" }) : null));
+        }
+        card.append(list);
+      }
+      card.append(accBanner(v) || "");
+    } else if (v && v.reason) {
+      card.append(h("div", { class: "meta", text: v.reason === "noAgy" || v.reason === "ideHost" ? T("mon.g.acVaultIde") : T("mon.g.acVaultOff", { reason: v.reason }) }));
+    }
+    const again = focused ? /** @type {HTMLElement|null} */ (card.querySelector(`[data-f="${focused}"]`)) : null;
+    if (again) again.focus();
+  }
 
   /** 同步可见性、箭头和读屏状态；键盘和鼠标使用同一个开关，不移动焦点。
    * @param {HTMLElement} button @param {HTMLElement} body @param {boolean} collapsed @param {string} title */
@@ -235,6 +350,10 @@
     refs["pwsh-install-btn"] = pwshBtn;
     applyDesktopSettings();
 
+    // ---- 账号卡（置顶）：内容由 renderAccount 按宿主视图填充 ----
+    const accountCard = h("section", { class: "card sb-acc-card", id: "sb-acc-card", "aria-label": T("side2.accountTitle") });
+    refs["sb-acc-card"] = accountCard;
+
     // ---- 会话监控摘要卡（方案 E：窄侧栏提供摘要 + 一键进入完整监控标签页） ----
     const monitorSummaryText = h("div", { class: "mon-sb-summary", id: "mon-sb-summary", text: T("side2.monitorEmpty") });
     const monitorHint = h("div", { class: "meta", id: "mon-sb-hint", text: T("side2.monitorHint") });
@@ -251,63 +370,6 @@
       h("div", { id: "mon-sb-active", class: "mon-sb-active" }),
       monitorHint,
       monitorOpenBtn,
-    );
-
-    // 侧栏优先展示公开公告；完整监控页仍遵循会话、指标、公告、趋势、请求的顺序。
-    const sbAnnText = h("div", { class: "sb-ann-text", id: "sb-ann-text", text: T("ann.empty") });
-    const sbAnnMeta = h("div", { class: "meta", id: "sb-ann-meta", text: "" });
-    const sbAnnScope = h("div", { class: "sb-ann-scope", id: "sb-ann-scope", text: T("ann.scopeTitle") });
-    const sbAnnBody = h("div", { class: "sb-ann-body", id: "sb-ann-body", hidden: state.annCollapsed },
-      sbAnnText,
-      sbAnnMeta,
-      sbAnnScope,
-      h("div", { class: "sb-ann-foot" },
-        h("button", {
-          class: "mini", id: "sb-ann-preview", title: T("ann.previewTip"), "aria-label": T("ann.previewEffect"),
-          on: {
-            click: () => {
-              state.previewEffectId = Celebration ? Celebration.nextPreviewEffect(state.previewEffectId) : "ribbons";
-              sidebarCelebration.play({ effectId: state.previewEffectId, announceText: T("ann.syncToast") });
-            },
-          },
-        }, icon("sparkle")),
-        h("button", {
-          class: "mini", id: "sb-ann-refresh", title: T("mon.refresh"), "aria-label": T("mon.refresh"),
-          on: { click: () => post({ type: "action", action: "refreshAnnouncement" }) },
-        }, icon("refresh")),
-        h("button", {
-          class: "mini", id: "sb-ann-link", hidden: true, title: T("ann.openSource"), "aria-label": T("ann.openSource"),
-          on: {
-            click: () => {
-              const url = state.announcement?.latest?.url;
-              if (url) post({ type: "openAnnouncementLink", url });
-            },
-          },
-        }, icon("link-external")),
-      ),
-    );
-    const sbAnnCard = h("section", { class: "card sb-ann-card", id: "sb-ann-card" },
-      h("canvas", { class: "sb-ann-canvas", id: "sb-ann-canvas", "aria-hidden": "true", hidden: true }),
-      h("div", { class: "sr-only", id: "sb-ann-live", role: "status", "aria-live": "polite" }),
-      h("div", { class: "card-head" },
-        h("span", { text: T("ann.sectionTitle") }),
-        h("span", { class: "badge", id: "sb-ann-badge", hidden: true }),
-        h("button", {
-          class: "mini", id: "sb-ann-toggle", "aria-controls": "sb-ann-body",
-          on: {
-            click: () => {
-              state.annCollapsed = !state.annCollapsed;
-              const key = state.announcement?.latest?.claimKey;
-              if (key && state.announcement.hasAnnouncement) {
-                state.annPreference = { key, collapsed: state.annCollapsed };
-                saveState();
-              }
-              setDisclosure(refs["sb-ann-toggle"], sbAnnBody, state.annCollapsed, T("ann.sectionTitle"));
-            },
-          },
-        }, icon(state.annCollapsed ? "chevron-right" : "chevron-down")),
-      ),
-      sbAnnBody,
     );
 
     // ---- 状态卡片 ----
@@ -477,20 +539,16 @@
 
     app.append(h("div", { class: "sb" },
       head,
-      h("div", { class: "sb-scroll" }, sbAnnCard, monitorCard, i18nCard, statusCard, ipCard, gemCard, actionGrid, logsCard),
+      // 账号卡置顶（个人信息 + 切换），其后是会话监控摘要卡（原置顶的公开公告卡已移除）
+      h("div", { class: "sb-scroll" }, accountCard, monitorCard, i18nCard, statusCard, ipCard, gemCard, actionGrid, logsCard),
       h("div", { class: "toast", id: "toast", hidden: true }),
     ));
+    renderAccount();
 
     // 重新缓存节点引用（骨架重建后旧引用失效）
     refs["mon-sb-summary"] = /** @type {any} */ (app.querySelector("#mon-sb-summary"));
     refs["mon-sb-hint"] = /** @type {any} */ (app.querySelector("#mon-sb-hint"));
     refs["mon-sb-active"] = app.querySelector("#mon-sb-active");
-    refs["sb-ann-body"] = /** @type {any} */ (app.querySelector("#sb-ann-body"));
-    refs["sb-ann-toggle"] = /** @type {any} */ (app.querySelector("#sb-ann-toggle"));
-    refs["sb-ann-text"] = /** @type {any} */ (app.querySelector("#sb-ann-text"));
-    refs["sb-ann-meta"] = /** @type {any} */ (app.querySelector("#sb-ann-meta"));
-    refs["sb-ann-badge"] = /** @type {any} */ (app.querySelector("#sb-ann-badge"));
-    refs["sb-ann-link"] = /** @type {any} */ (app.querySelector("#sb-ann-link"));
     refs["chip-patch"] = /** @type {any} */ (app.querySelector("#chip-patch"));
     refs["row-missing"] = /** @type {any} */ (app.querySelector("#row-missing"));
     refs["ip-addr"] = /** @type {any} */ (app.querySelector("#ip-addr"));
@@ -1001,64 +1059,6 @@
     if (hintEl) hintEl.textContent = T("mon.g.sdCoverage");
   }
 
-  /** 渲染窄侧栏的公开重置公告轻卡 */
-  function applyAnnouncement(ann, celebration) {
-    state.announcement = ann || null;
-    const textEl = refs["sb-ann-text"];
-    const metaEl = refs["sb-ann-meta"];
-    const badgeEl = refs["sb-ann-badge"];
-    const linkEl = refs["sb-ann-link"];
-    const latest = ann && ann.hasAnnouncement ? ann.latest : null;
-    const pref = state.annPreference;
-    // 只复用同一条可信公告的手动状态；离线缓存沿用原发布时间的默认值。
-    state.annCollapsed = pref && latest?.claimKey === pref.key ? pref.collapsed : Boolean(ann?.defaultCollapsed);
-    if (refs["sb-ann-toggle"]) setDisclosure(refs["sb-ann-toggle"], refs["sb-ann-body"], state.annCollapsed, T("ann.sectionTitle"));
-    if (textEl) {
-      if (!latest) {
-        textEl.textContent = T("ann.empty");
-      } else {
-        const sum = latest.summary || {};
-        const i18n = latest.textI18n || {};
-        const localized = LANG.startsWith("zh")
-          ? (sum["zh-CN"] || i18n["zh-CN"] || sum.en || latest.quoteText)
-          : LANG.startsWith("ru")
-            ? (sum.ru || i18n.ru || sum.en || latest.quoteText)
-            : (sum.en || latest.quoteText);
-        textEl.textContent = localized || T("ann.defaultSummary");
-      }
-    }
-    if (metaEl) {
-      if (ann && ann.offline) {
-        metaEl.textContent = T("ann.offlineHint");
-      } else if (latest) {
-        const pub = formatEventTime(latest.publishedAtMs || Date.parse(latest.publishedAt || ""));
-        const chk = formatTime(ann.lastCheckedAt);
-        metaEl.textContent = `${T("ann.publishedAt")} ${pub} · ${T("ann.checkedAt")} ${chk}`;
-      } else {
-        metaEl.textContent = "";
-      }
-    }
-    if (badgeEl) {
-      if (latest) {
-        badgeEl.hidden = false;
-        badgeEl.className = latest.type === "banked" ? "badge warn" : "badge ok";
-        badgeEl.textContent = latest.type === "banked" ? T("ann.typeBanked") : T("ann.typeRegular");
-      } else {
-        badgeEl.hidden = true;
-      }
-    }
-    if (linkEl) {
-      linkEl.hidden = !(latest && latest.url);
-    }
-    if (celebration && celebration.effectId) {
-      state.previewEffectId = celebration.effectId;
-      sidebarCelebration.play({
-        effectId: celebration.effectId,
-        announceText: T("ann.syncToast"),
-      });
-    }
-  }
-
   // ============================================================
   // 消息
   // ============================================================
@@ -1071,12 +1071,21 @@
         state.settings = msg.settings || {};
         state.model = msg.model || null;
         state.monitorSummary = msg.monitorSummary || null;
-        state.announcement = msg.announcement || null;
         buildSkeleton();
         applyModel(state.model);
         applyMonitorSummary(state.monitorSummary);
-        applyAnnouncement(state.announcement, null);
         resetLogs(msg.logs || null);
+        // 账号卡：首帧后向宿主取当前账号与保险库状态
+        post({ type: "getAccount" });
+        break;
+      }
+      case "account": {
+        acc.view = msg.view === undefined ? null : msg.view;
+        acc.pending = "";
+        acc.result = msg.view?.result || msg.result || null;
+        if (acc.result?.ok) acc.confirmId = "";
+        renderAccount();
+        accSchedule();
         break;
       }
       case "lang": {
@@ -1087,7 +1096,6 @@
         buildSkeleton();
         applyModel(state.model);
         applyMonitorSummary(state.monitorSummary);
-        applyAnnouncement(state.announcement, null);
         renderLogs(true);
         break;
       }
@@ -1100,9 +1108,6 @@
         break;
       case "monitorSummary":
         applyMonitorSummary(msg.summary);
-        break;
-      case "announcement":
-        applyAnnouncement(msg.announcement, msg.celebration || null);
         break;
       case "logsAppend":
         appendLogs(msg.lines);

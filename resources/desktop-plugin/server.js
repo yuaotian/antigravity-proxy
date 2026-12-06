@@ -5,9 +5,7 @@
  * Antigravity Desktop MCP App Stdio 服务端（零外部依赖，支持 aux_pane + global 入口）。
  *
  * 架构边界：
- * - 复用共享只读核心：monitor-core.js / announcement-core.js / session-reader.js；
- * - 与 IDE 扩展共享同一套跨进程公告认领目录（~/.gemini/antigravity-proxy/monitor-state），
- *   通过 OS 原子锁 (wx) 保证同一设备双宿主并发收到新公告时至多一个可见窗口庆祝；
+ * - 复用共享只读核心：monitor-core.js / session-reader.js；
  * - 手动从桌面 "+" 菜单 / Plugins 打开时入参为 {}，严格返回未关联态（不猜测当前窗口）；
  * - 代理配置：会话监控只读展示；「Agy-Proxy」代理设置页（proxy-console.js）只在用户保存 / 恢复默认 / 导出时写客户端目录的 config.json（带备份），
  *   重启客户端须经页面内确认。
@@ -37,7 +35,6 @@ function loadShared(relPackaged, relDev) {
 }
 
 const MonitorCore = loadShared("shared/monitor-core.js", "../shared/monitor-core.js");
-const AnnouncementCore = loadShared("shared/announcement-core.js", "../shared/announcement-core.js");
 const SessionReaderMod = loadShared("shared/session-reader.js", "../shared/session-reader.js");
 const ConfigCore = loadShared("shared/config-core.js", "../shared/config-core.js");
 const HttpClient = loadShared("shared/httpClient.js", "../ide-extension/lib/httpClient.js");
@@ -113,14 +110,12 @@ function readDesktopProxyReadOnly(opts = {}) {
 /**
  * 创建可测试的桌面 MCP App 服务端实例。
  * @param {{
- *   stateDir?: string,
  *   dataDir?: string,
  *   usageClient?: any,
  *   inspectOwner?: () => Promise<number|null>,
  *   sessionReader?: any,
  *   fetcher?: (url: string, opts: any) => Promise<any>,
  *   proxyInfoProvider?: () => any,
- *   hostId?: string,
  *   now?: () => number,
  *   version?: string,
  *   linkContextProvider?: () => any,
@@ -161,13 +156,8 @@ function createDesktopMcpServer(opts = {}) {
   const now = opts.now || Date.now;
   const fetcher = opts.fetcher || HttpClient.request;
   const reader = opts.sessionReader || new SessionReaderMod.SessionReader({ metadataOnly: true });
-  const announcements = new AnnouncementCore.AnnouncementStore({
-    stateDir: opts.stateDir,
-    hostId: opts.hostId || `desktop-${process.pid}`,
-    now,
-  });
   const getProxyInfo = opts.proxyInfoProvider || (() => readDesktopProxyReadOnly());
-  // 公告继续按设备共享，桌面设置、指标和自检只归本插件；实例创建不启动监听。
+  // 桌面设置、指标和自检只归本插件；实例创建不启动监听。
   const home = opts.home || os.homedir();
   const dataDir = resolveDataDir(opts.dataDir, process.env.PLUGIN_DATA, home);
   // 联网自检与修复（客户端）：摘要页发现代理链路异常时弹修复浮窗，经桌面数据桥调用；备份与「Agy-Proxy」设置页共用同一目录
@@ -290,24 +280,6 @@ function createDesktopMcpServer(opts = {}) {
     }
   }
 
-  // P1-4：桌面端公告拉取节流（900 秒）
-  const ANNOUNCEMENT_FETCH_THROTTLE_MS = 900 * 1000;
-  let lastAnnouncementFetchAt = 0;
-  let fetchPromise = null;
-
-  async function maybeAutoFetchAnnouncement(isVisible) {
-    if (!isVisible) return;
-    const now = Date.now();
-    if (now - lastAnnouncementFetchAt < ANNOUNCEMENT_FETCH_THROTTLE_MS) return;
-    lastAnnouncementFetchAt = now;
-    // 后台异步拉取，不阻塞快照返回
-    if (!fetchPromise) {
-      fetchPromise = fetchFreshAnnouncement(true)
-        .catch(() => {})
-        .finally(() => { fetchPromise = null; });
-    }
-  }
-
   const clientState = {
     supportsUi: false,
     entrypoints: /** @type {string[]} */ ([]),
@@ -342,7 +314,7 @@ function createDesktopMcpServer(opts = {}) {
     });
   }
 
-  function buildPlainTextSummary(monitor, announcement) {
+  function buildPlainTextSummary(monitor) {
     const lines = [];
     if (monitor.snapshot) {
       const t = monitor.snapshot.totals;
@@ -351,50 +323,7 @@ function createDesktopMcpServer(opts = {}) {
     } else {
       lines.push(`Session Monitor: unbound (${monitor.candidates.length} local session(s) available).`);
     }
-    if (announcement && announcement.hasAnnouncement && announcement.latest) {
-      lines.push(`Public reset notice (${announcement.latest.type}): ${announcement.latest.publishedAt} [${announcement.latest.url}]`);
-    }
     return lines.join("\n");
-  }
-
-  async function fetchFreshAnnouncement(visible) {
-    const info = getProxyInfo();
-    const proxy = info?.proxy || null;
-    const url = AnnouncementCore.RESETS_API_URL;
-    let rawJson = null;
-    let lastErr = "";
-
-    const tryOnce = async (useProxy) => {
-      const res = await fetcher(url, {
-        proxy: useProxy ? proxy : null,
-        timeoutMs: 10000,
-        maxBytes: 256 * 1024,
-        headers: { accept: "application/json" },
-      });
-      if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
-      const bodyText = Buffer.isBuffer(res.body) ? res.body.toString("utf8") : String(res.body || "");
-      return JSON.parse(bodyText);
-    };
-
-    try {
-      if (proxy && proxy.port > 0) {
-        try { rawJson = await tryOnce(true); } catch (e) {
-          lastErr = String(/** @type {Error} */ (e).message || e);
-          rawJson = await tryOnce(false);
-        }
-      } else {
-        rawJson = await tryOnce(false);
-      }
-    } catch (e) {
-      const errText = lastErr ? `${lastErr}; ${/** @type {Error} */ (e).message || e}` : String(/** @type {Error} */ (e).message || e);
-      return announcements.recordFetchFailure(errText);
-    }
-
-    return announcements.ingestPayload({
-      payload: rawJson,
-      isPanelVisible: Boolean(visible),
-      hostId: announcements.hostId,
-    });
   }
 
   const tools = [
@@ -402,7 +331,7 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "open_session_monitor",
       title: "Session Monitor",
-      description: "Open the Antigravity Proxy session monitor and public quota reset notice board in the side panel or global view. All arguments are optional; passing {} opens in unbound state.",
+      description: "Open the Antigravity Proxy session monitor in the side panel or global view. All arguments are optional; passing {} opens in unbound state.",
       inputSchema: {
         type: "object",
         properties: {
@@ -423,9 +352,20 @@ function createDesktopMcpServer(opts = {}) {
       },
     },
     {
+      // 直达账号页：与会话监控共用同一界面资源，结果里带 page:"ac"，页面收到后直接切到「账号」（左下角浮层「打开账号页」用）
+      name: "open_account_page",
+      title: "Accounts",
+      description: "Open the Antigravity Proxy session monitor directly on its Accounts page (saved accounts, quota and switching). Takes no arguments.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      _meta: {
+        ui: { resourceUri: APP_RESOURCE_URI },
+        "com.google.antigravity/ui": { entrypoints: [{ type: "global", title: "Accounts" }] },
+      },
+    },
+    {
       name: "monitor_get_snapshot",
       title: "Get Session Monitor Snapshot",
-      description: "App-only read tool returning current session snapshot, announcement state, and proxy health.",
+      description: "App-only read tool returning current session snapshot and proxy health.",
       inputSchema: {
         type: "object",
         properties: {
@@ -433,41 +373,9 @@ function createDesktopMcpServer(opts = {}) {
           hostSource: { type: "string" },
           sessionId: { type: "string" },
           paused: { type: "boolean" },
-          visible: { type: "boolean" },
           unbind: { type: "boolean" },
           lang: { type: "string" },
         },
-        additionalProperties: false,
-      },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
-    },
-    {
-      name: "monitor_refresh_announcement",
-      title: "Refresh Public Reset Announcement",
-      description: "App-only tool that fetches the Antigravity Resets public status feed and evaluates cross-host claim dedup.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          visible: { type: "boolean" },
-        },
-        additionalProperties: false,
-      },
-      _meta: {
-        ui: { visibility: ["app"] },
-      },
-    },
-    {
-      name: "monitor_mark_announcement_read",
-      title: "Mark Public Reset Announcement Read",
-      description: "App-only tool that marks an announcement as read without altering claim dedup state.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          claimKey: { type: "string" },
-        },
-        required: ["claimKey"],
         additionalProperties: false,
       },
       _meta: {
@@ -578,11 +486,11 @@ function createDesktopMcpServer(opts = {}) {
     {
       name: "monitor_account_vault",
       title: "Account Switching",
-      description: "App-only multi-account switching for the desktop client: read status, save the current sign-in (DPAPI-encrypted locally), switch to a saved account and restart, restore the pre-switch sign-in, or remove a saved account. Never returns tokens.",
+      description: "App-only multi-account switching for the desktop client: read status, save the current sign-in (DPAPI-encrypted locally), add another account through a browser Google sign-in without touching the current one, switch to a saved account and restart, restore the pre-switch sign-in, remove a saved account, or refresh saved accounts' quota, plan and avatar in the background using each account's own saved sign-in. Never returns tokens.",
       inputSchema: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["status", "save", "switch", "restore", "remove"] },
+          action: { type: "string", enum: ["status", "save", "switch", "restore", "remove", "login", "loginCancel", "refresh", "refreshAuto"] },
           id: { type: "string", pattern: "^[a-f0-9]{16}$" },
         },
         required: ["action"],
@@ -686,7 +594,7 @@ function createDesktopMcpServer(opts = {}) {
     {
       uri: APP_RESOURCE_URI,
       name: "Antigravity Proxy Monitor App",
-      description: "Self-contained Scheme E session monitor and public quota reset announcement UI.",
+      description: "Self-contained Scheme E session monitor UI.",
       mimeType: APP_MIME_TYPE,
       _meta: {
         ui: {
@@ -824,86 +732,51 @@ function createDesktopMcpServer(opts = {}) {
           binding.unbind();
         }
         const monitor = buildMonitorSnapshot(args || {});
-        const claim = announcements.claimVisibleIfPending({ isPanelVisible: true, hostId: announcements.hostId });
-        const announcement = claim.viewModel;
-        const celebration = claim.shouldCelebrate
-          ? { effectId: claim.effectId, claimKey: claim.claimKey }
-          : null;
         const lang = args.lang ? I18n.resolveLang(args.lang, "zh-cn") : "zh-cn";
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: buildPlainTextSummary(monitor, announcement) }],
+            content: [{ type: "text", text: buildPlainTextSummary(monitor) }],
             structuredContent: {
               lang,
               // 持久保存的面板语言：面板优先使用它（见 desktop-bridge.js）
               uiLang: panelUiLang(),
               monitor,
-              announcement,
               proxyHealth: getProxyHealth(),
-              celebration,
             },
+          },
+        };
+      }
+
+      if (name === "open_account_page") {
+        // 与无参数打开会话监控相同（不绑定会话），额外告诉页面直接切到账号页
+        const binding = getOrCreatePanelBinding("default");
+        binding.unbind();
+        const monitor = buildMonitorSnapshot({});
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: buildPlainTextSummary(monitor) }],
+            structuredContent: { lang: "zh-cn", uiLang: panelUiLang(), monitor, proxyHealth: getProxyHealth(), page: "ac" },
           },
         };
       }
 
       if (name === "monitor_get_snapshot") {
         cleanupStaleBindings();
-        maybeAutoFetchAnnouncement(args.visible === true);
         const monitor = buildMonitorSnapshot(args);
-        const claim = args.visible
-          ? announcements.claimVisibleIfPending({ isPanelVisible: true, hostId: announcements.hostId })
-          : { shouldCelebrate: false, effectId: null, claimKey: "", viewModel: announcements.getViewModel() };
-        const celebration = claim.shouldCelebrate
-          ? { effectId: claim.effectId, claimKey: claim.claimKey }
-          : null;
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: buildPlainTextSummary(monitor, claim.viewModel) }],
+            content: [{ type: "text", text: buildPlainTextSummary(monitor) }],
             structuredContent: {
               // 轮询时一并下发持久语言：在别处（摘要弹层、设置页）改了语言，面板随之切换
               uiLang: panelUiLang(),
               monitor,
-              announcement: claim.viewModel,
               proxyHealth: getProxyHealth(),
-              celebration,
-            },
-          },
-        };
-      }
-
-      if (name === "monitor_refresh_announcement") {
-        const res = await fetchFreshAnnouncement(Boolean(args.visible));
-        const celebration = res.shouldCelebrate
-          ? { effectId: res.effectId, claimKey: res.claimKey }
-          : null;
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: res.reason }],
-            structuredContent: {
-              announcement: res.viewModel,
-              celebration,
-              reason: res.reason,
-            },
-          },
-        };
-      }
-
-      if (name === "monitor_mark_announcement_read") {
-        const viewModel = announcements.markRead(String(args.claimKey || ""));
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: "marked_read" }],
-            structuredContent: {
-              announcement: viewModel,
-              celebration: null,
             },
           },
         };
@@ -1039,15 +912,16 @@ function createDesktopMcpServer(opts = {}) {
       }
 
       if (name === "monitor_account_vault") {
-        // 账号切换：状态只含短 ID、阶段与时间；写操作由保险库自行校验（版本门禁、身份一致、进行中保护）
-        const action = ["status", "save", "switch", "restore", "remove"].includes(args.action) ? args.action : "status";
+        // 账号切换：状态只含短 ID、阶段与时间（头像为 data: 图片）；写操作由保险库自行校验（版本门禁、身份一致、进行中保护）
+        // login / loginCancel：浏览器添加账号（打开系统浏览器登录，不影响当前登录）
+        const action = ["status", "save", "switch", "restore", "remove", "login", "loginCancel", "refresh", "refreshAuto"].includes(args.action) ? args.action : "status";
         const aid = /^[a-f0-9]{16}$/.test(String(args.id || "")) ? String(args.id) : "";
         let out;
         try {
           out = action === "status" ? { vault: usageClient.getAccountVault ? await usageClient.getAccountVault() : null }
             : usageClient.accountVaultAction ? await usageClient.accountVaultAction(action, aid) : { result: { ok: false, reason: "unsupported" }, vault: null };
         } catch { out = { result: { ok: false, reason: "internal" }, vault: null }; }
-        // remove 会同步改动账号档案：一并返回最新档案，账号页不必再取一次
+        // remove 会同步改动账号档案：一并返回最新档案，账号页不必再取一次（添加账号完成由页面轮询到 done 后自行刷新档案）
         if (action === "remove" && usageClient.getAccountArchive) out.archive = usageClient.getAccountArchive();
         return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { accountVault: { action, ...out } } } };
       }
@@ -1135,7 +1009,6 @@ function createDesktopMcpServer(opts = {}) {
     start: () => usageClient.start?.(),
     dispose: () => usageClient.dispose?.(),
     getClientState: () => ({ ...clientState }),
-    announcements,
     binding: getOrCreatePanelBinding("default"),
     tools,
     resources,
@@ -1145,15 +1018,11 @@ function createDesktopMcpServer(opts = {}) {
 /** 启动 stdio MCP 传输循环（兼容换行 JSON 与 Content-Length 帧） */
 function startStdioServer() {
   const args = process.argv.slice(2);
-  let stateDir;
   let dataDir;
   for (const arg of args) {
-    if (arg.startsWith("--state-dir=")) {
-      stateDir = arg.slice("--state-dir=".length).trim() || undefined;
-    }
     if (arg.startsWith("--data-dir=")) dataDir = arg.slice("--data-dir=".length).trim();
   }
-  const server = createDesktopMcpServer({ stateDir, dataDir });
+  const server = createDesktopMcpServer({ dataDir });
   // 摘要传输失败不影响 MCP 本身；仅写 stderr，不污染 JSON-RPC stdout。
   Promise.resolve(server.start()).catch(() => process.stderr.write("桌面摘要数据桥启动失败。\n"));
   process.once("exit", () => server.dispose());
