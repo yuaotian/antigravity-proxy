@@ -3654,7 +3654,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   /** 浏览器添加账号的失败原因：常见原因给可读文案，其余显示原因码 */
   function accountLoginReason(reason) {
     const r = String(reason || "");
-    return ["denied", "timeout", "noSecret", "scopeMissing", "noRefresh", "invalidGrant", "network", "listen"].includes(r) ? L("accountLoginR_" + r) : r || "—";
+    return ["denied", "timeout", "noSecret", "secretRejected", "scopeMissing", "noRefresh", "invalidGrant", "network", "listen"].includes(r) ? L("accountLoginR_" + r) : r || "—";
   }
   /** 添加账号的结果只在完成后 2 分钟内提示，避免旧结果一直挂在浮层上 */
   const LOGIN_NOTE_MS = 120000;

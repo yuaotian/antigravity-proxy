@@ -35,7 +35,10 @@ const SCOPES = [
 ];
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const NET_TIMEOUT_MS = 15000;
-const SECRET_RE = /GOCSPX-[A-Za-z0-9_-]{20,48}/g;
+// Google 的 client secret 长度固定：GOCSPX- + 28 = 35 字符。
+// 必须定长匹配：language_server.exe（Go 二进制）里相邻字符串字面量首尾直接相连、没有分隔符，
+// 贪婪的 {20,48} 会把后面的 "https" / "cloudcode-pa" / "field" 一起吞进来，换令牌时逐个 invalid_client。
+const SECRET_RE = /GOCSPX-[A-Za-z0-9_-]{28}/g;
 
 const b64url = (/** @type {Buffer} */ b) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -127,11 +130,13 @@ const NO_SOURCES = {};
 
 /**
  * 令牌端点（授权码换令牌 / 刷新令牌共用）：secret 候选按 invalid_client 逐个排除。
- * 失败时抛出带 reason 的错误：noSecret / invalidGrant（刷新令牌失效或授权码过期）/ tokenFailed / network。
+ * 失败时抛出带 reason 的错误：noSecret（一个候选都没扫到）/ secretRejected（扫到了但全被 Google 拒绝）
+ * / invalidGrant（刷新令牌失效或授权码过期）/ tokenFailed / network。
  * @param {{ request: (url: string, opts: any) => Promise<any>, getProxy?: () => any, secretSources?: () => { ideMain?: string[], lsExe?: string[] } }} net
  * @param {Record<string, string>} form
+ * @param {boolean} [retried] 内部用：缓存失效后是否已经重扫过（保证最多重扫一次）
  */
-async function postToken(net, form) {
+async function postToken(net, form, retried = false) {
   const key = net.secretSources || NO_SOURCES;
   const known = workingSecrets.get(key) || "";
   const secrets = known ? [known] : discoverSecrets(net.secretSources ? net.secretSources() : {});
@@ -143,11 +148,15 @@ async function postToken(net, form) {
     catch { throw Object.assign(new Error("network"), { reason: "network" }); }
     const j = json(r);
     if (r.status === 200 && j && j.access_token) { workingSecrets.set(key, secret); return j; }
-    // 记住的 secret 失效（宿主升级换了凭据）：清掉，下次重新扫描
+    // 记住的 secret 失效（宿主升级换了凭据）：清掉缓存
     if (j && j.error === "invalid_client") { if (secret === known) workingSecrets.delete(key); continue; }
     throw Object.assign(new Error("token"), { reason: j && j.error === "invalid_grant" ? "invalidGrant" : "tokenFailed" });
   }
-  throw Object.assign(new Error("noSecret"), { reason: "noSecret" });
+  // 缓存的 secret 被拒绝：缓存已清空，同一调用内重新扫描宿主文件再试一轮（重入时 known 为空且 retried=true，最多重扫一次）
+  if (!retried && known && !workingSecrets.get(key)) return postToken(net, form, true);
+  // 扫到了候选但全部被 Google 拒绝：和「一个候选都没有」是两种不同的失败，分别上报，
+  // 否则界面会把「密钥不被接受」显示成「本机没有安装客户端」，把排查引向重装客户端。
+  throw Object.assign(new Error("secretRejected"), { reason: "secretRejected" });
 }
 
 /**

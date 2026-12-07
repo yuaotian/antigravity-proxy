@@ -70,6 +70,59 @@ test("client secret 运行时读取：IDE main.js 里与 client_id 相邻的最�
   assert.deepEqual(Login.discoverSecrets({ ideMain: [path.join(dir, "missing.js")], lsExe: [] }), []);
 });
 
+test("client secret 定长 35：与后续字面量无分隔符粘连时不吞掉多余字符", () => {
+  const dir = tmp();
+  const ideMain = path.join(dir, "main.js"), ls = path.join(dir, "language_server.exe");
+  const secret = "GOCSPX-" + "a".repeat(28);
+  // 复刻 Go 二进制 rodata：字符串字面量首尾直接相连（实测 language_server.exe 就是 "GOCSPX-…https" / "…cloudcode-pa" / "…field"）
+  fs.writeFileSync(ideMain, `${Login.CLIENT_ID}${secret}https://cloudcode-pa.googleapis.com`);
+  fs.writeFileSync(ls, Buffer.concat([Buffer.alloc(32), Buffer.from(`${secret}cloudcode-pa.sandbox.googleapis.com`), Buffer.alloc(32)]));
+  const got = Login.discoverSecrets({ ideMain: [ideMain], lsExe: [ls] });
+  assert.deepEqual(got, [secret]);
+  assert.equal(got[0].length, 35, "Google client secret 固定 35 字符（GOCSPX- + 28）");
+});
+
+test("换令牌：扫到候选但全部被 Google 拒绝时，与「一个候选都没有」区分开", async () => {
+  const dir = tmp();
+  const ls = path.join(dir, "ls.exe");
+  fs.writeFileSync(ls, "GOCSPX-" + "z".repeat(28));
+  const net = {
+    secretSources: () => ({ lsExe: [ls] }),
+    request: async () => ({ status: 401, body: Buffer.from(JSON.stringify({ error: "invalid_client" })) }),
+  };
+  await assert.rejects(() => Login.postToken(net, { grant_type: "refresh_token", refresh_token: "R" }),
+    (e) => e.reason === "secretRejected", "候选存在但全被拒绝，不能报告成「未安装」");
+  // 一个候选都扫不到时仍然是 noSecret（路径不存在 / 文件读不到）
+  const empty = { secretSources: () => ({ lsExe: [path.join(dir, "missing.exe")] }), request: async () => { throw new Error("不应联网"); } };
+  await assert.rejects(() => Login.postToken(empty, { grant_type: "refresh_token", refresh_token: "R" }), (e) => e.reason === "noSecret");
+});
+
+test("换令牌：缓存的 secret 失效（宿主升级换凭据）后，同一调用内重新扫描并成功", async () => {
+  const dir = tmp();
+  const ls = path.join(dir, "ls.exe");
+  const oldSecret = "GOCSPX-" + "o".repeat(28), newSecret = "GOCSPX-" + "n".repeat(28);
+  fs.writeFileSync(ls, oldSecret);
+  let accepted = oldSecret; // 当前被 Google 接受的 secret
+  const tried = [];
+  const net = {
+    secretSources: () => ({ lsExe: [ls] }),
+    request: async (_url, o) => {
+      const s = new URLSearchParams(o.body).get("client_secret");
+      tried.push(s);
+      return s === accepted
+        ? { status: 200, body: Buffer.from(JSON.stringify({ access_token: "AT-" + s.slice(-1) })) }
+        : { status: 401, body: Buffer.from(JSON.stringify({ error: "invalid_client" })) };
+    },
+  };
+  assert.equal((await Login.postToken(net, { grant_type: "refresh_token", refresh_token: "R" })).access_token, "AT-o");
+  // 模拟客户端升级：文件里的 secret 换了，进程内缓存的旧值会被 Google 拒绝
+  fs.writeFileSync(ls, newSecret);
+  accepted = newSecret;
+  tried.length = 0;
+  assert.equal((await Login.postToken(net, { grant_type: "refresh_token", refresh_token: "R" })).access_token, "AT-n");
+  assert.deepEqual(tried, [oldSecret, newSecret], "先试缓存值，被拒后立刻重扫，而不是等下一次请求");
+});
+
 test("授权地址：同一 OAuth 客户端与 scope、离线刷新令牌、可另选账号、PKCE", () => {
   const u = new URL(Login.buildAuthUrl({ redirect: "http://localhost:1234/oauth-callback", state: "S", challenge: "C" }));
   assert.equal(u.searchParams.get("client_id"), Login.CLIENT_ID);

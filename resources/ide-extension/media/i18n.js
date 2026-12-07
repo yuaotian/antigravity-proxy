@@ -806,6 +806,7 @@
     "mon.g.acVaultR_login_denied": ["在授权页取消了授权", "authorization was cancelled", "авторизация отменена"],
     "mon.g.acVaultR_login_timeout": ["5 分钟内没有完成登录", "sign-in was not finished within 5 minutes", "вход не завершён за 5 минут"],
     "mon.g.acVaultR_login_noSecret": ["本机没有找到已安装的 Antigravity 客户端或 IDE", "no installed Antigravity client or IDE was found", "установленный клиент или IDE Antigravity не найден"],
+    "mon.g.acVaultR_login_secretRejected": ["本机 Antigravity 的客户端密钥不被 Google 接受（可能随客户端升级变化），请更新插件后重试", "Google rejected this machine's Antigravity client secret (it can change with a client update); update the plugin and retry", "Google отклонил секрет клиента Antigravity на этом компьютере (он может меняться при обновлении клиента); обновите плагин и повторите"],
     "mon.g.acVaultR_login_scopeMissing": ["授权时取消勾选了必需的权限，请重新添加并保留全部勾选", "required permissions were unchecked; add again and keep all boxes checked", "сняты обязательные разрешения; добавьте снова, оставив все галочки"],
     "mon.g.acVaultR_login_noRefresh": ["Google 没有返回刷新令牌，请到账号权限页移除 Antigravity 后重试", "Google returned no refresh token; remove Antigravity in your account permissions and retry", "Google не выдал токен обновления; удалите Antigravity в разрешениях аккаунта и повторите"],
     "mon.g.acVaultR_login_invalidGrant": ["授权码已失效，请重新添加", "the authorization code expired; please add again", "код авторизации истёк, добавьте снова"],
@@ -822,6 +823,7 @@
     "mon.g.acRefreshR_forbidden": ["该账号没有使用权限（403）", "This account is not allowed to use the service (403)", "У аккаунта нет доступа (403)"],
     "mon.g.acRefreshR_network": ["无法连接 Google（检查代理设置）", "Cannot reach Google (check the proxy settings)", "Нет связи с Google (проверьте прокси)"],
     "mon.g.acRefreshR_noSecret": ["本机没有找到已安装的 Antigravity", "No installed Antigravity was found", "Установленный Antigravity не найден"],
+    "mon.g.acRefreshR_secretRejected": ["本机 Antigravity 的客户端密钥不被 Google 接受（可能随客户端升级变化），请更新插件后重试", "Google rejected this machine's Antigravity client secret (it can change with a client update); update the plugin and retry", "Google отклонил секрет клиента Antigravity на этом компьютере (он может меняться при обновлении клиента); обновите плагин и повторите"],
     "mon.g.acRefreshR_other": ["查询未完成：{reason}", "Query not completed: {reason}", "Запрос не выполнен: {reason}"],
     // 账号页：单卡刷新、服务端未返回的周限、共用项目说明（实测：同一订阅下的账号拿到同一个项目，服务端返回同一份周限）
     "mon.g.acRefreshOne": ["只刷新这个账号的额度", "Refresh this account's quota", "Обновить квоту этого аккаунта"],
