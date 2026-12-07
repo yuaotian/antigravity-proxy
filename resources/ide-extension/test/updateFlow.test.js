@@ -260,6 +260,48 @@ test("插件自更新：Release API 全部失败时改读校验清单兜底；�
   assert.equal(bad.getState().error, "upd.checkFailed");
 });
 
+test("桌面插件自更新：Release API 失败时改读校验清单兜底；API 成功时不读清单；全是错误页时返回 null", async () => {
+  const { createSelfUpdate } = require("../../desktop-plugin/self-update");
+  const GR = require("../lib/githubRelease");
+  const hex = "c".repeat(64);
+  const sums = `${hex}  antigravity-proxy-v2.6.30-ide-extension-win-x64.vsix\n${hex}  antigravity-proxy-v2.6.30-ide-win-x64.zip\n`;
+  const ok = (text) => ({ status: 200, body: Buffer.from(text) });
+  /** 内存替身：记录请求地址与日志，不联网 */
+  const make = (handler) => {
+    /** @type {string[]} */
+    const urls = [];
+    /** @type {string[]} */
+    const logs = [];
+    const su = createSelfUpdate({
+      home: mkTmp("agp-selfupd-"),
+      request: async (url) => { urls.push(url); return handler(url); },
+      download: async () => { throw new Error("not used"); },
+      log: (t) => logs.push(t),
+    });
+    return { su, urls, logs };
+  };
+
+  // API 各路线（未配代理：gh-proxy.com、wget.la、直连）都 403 → 清单经第一个镜像取到
+  const a = make((url) => (url.includes("api.github.com") ? { status: 403, body: Buffer.from("{}") } : ok(sums)));
+  const rel = await a.su.fetchRelease();
+  assert.equal(rel.tag, "v2.6.30");
+  assert.equal(rel.body, "");
+  assert.equal(GR.pickVsixAsset(rel.assets, "x64").url, "https://github.com/yuaotian/antigravity-proxy/releases/download/v2.6.30/antigravity-proxy-v2.6.30-ide-extension-win-x64.vsix");
+  assert.equal(a.urls.filter((u) => u.includes("api.github.com")).length, 3);
+  assert.equal(a.urls.at(-1), "https://gh-proxy.com/https://github.com/yuaotian/antigravity-proxy/releases/latest/download/SHA256SUMS.txt");
+  assert.ok(a.logs.some((t) => t.includes("改读发布校验清单")));
+
+  // API 成功：直接用，不读清单
+  const b = make(() => ok(JSON.stringify({ tag_name: "v2.6.31", assets: [] })));
+  assert.equal((await b.su.fetchRelease()).tag, "v2.6.31");
+  assert.equal(b.urls.length, 1);
+
+  // 所有源都返回 200 + 错误页：逐源换完后返回 null（API 3 个 + 清单 3 个）
+  const c = make(() => ok("<html>error</html>"));
+  assert.equal(await c.su.fetchRelease(), null);
+  assert.equal(c.urls.length, 6);
+});
+
 // ============================================================
 // 桌面监控插件静默升级
 // ============================================================

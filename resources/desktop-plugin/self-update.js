@@ -172,23 +172,41 @@ function createSelfUpdate(deps) {
     } catch { /* 锁已不在或内容不可读 */ }
   }
 
-  /** 依次尝试直连、客户端代理、镜像，返回解析后的 Release */
-  async function fetchRelease() {
+  /**
+   * 按「客户端代理 → 镜像 → 直连」依次请求 url，返回第一个能解析出 Release 的结果；解析不出（错误页等）换下一个源
+   * @param {string} url
+   * @param {(body: Buffer) => any} parse 返回 ReleaseInfo 或 null
+   * @param {Record<string, any>} extra 额外请求选项（headers / maxBytes）
+   */
+  async function fetchVia(url, parse, extra) {
     const proxy = getProxy();
-    const sources = releases.buildSourceCandidates(releases.API_URL, { proxy, mirrors: DEFAULT_MIRRORS });
-    for (const candidate of sources) {
+    for (const candidate of releases.buildSourceCandidates(url, { proxy, mirrors: DEFAULT_MIRRORS })) {
       try {
         const res = await deps.request(candidate.url, {
+          ...extra,
           proxy: candidate.kind === "proxy" ? proxy : null,
           timeoutMs: CHECK_TIMEOUT_MS,
-          headers: { accept: "application/vnd.github+json" },
         });
         if (res.status !== 200) continue;
-        const release = releases.parseRelease(JSON.parse(res.body.toString("utf8")));
+        const release = parse(res.body);
         if (release) return release;
       } catch { /* 换下一个源 */ }
     }
     return null;
+  }
+
+  /**
+   * 获取最新 Release：优先 Release API（带发布说明，更新面板展示）；API 全部失败（匿名限流 403、镜像不转发 API）时，
+   * 改读最新 Release 的 SHA256SUMS.txt 由资产名生成 Release（与 IDE 插件 updater 同源，不占 API 配额）。
+   * 兜底结果没有发布说明，资产地址为 releases/download/<tag>/<name>，后续取清单、SHA256 校验与替换流程不变
+   */
+  async function fetchRelease() {
+    const viaApi = await fetchVia(releases.API_URL, (body) => releases.parseRelease(JSON.parse(body.toString("utf8"))), {
+      headers: { accept: "application/vnd.github+json" },
+    });
+    if (viaApi) return viaApi;
+    log("Release API 不可用，改读发布校验清单获取最新版本");
+    return fetchVia(releases.LATEST_SUMS_URL, (body) => releases.releaseFromSha256Sums(body.toString("utf8")), { maxBytes: 64 * 1024 });
   }
 
   /** 拉取同版本的 SHA256SUMS.txt；拿不到或不含该资产时调用方必须放弃安装 */
@@ -433,7 +451,8 @@ function createSelfUpdate(deps) {
     started = false;
   }
 
-  return { start, stop, run };
+  // fetchRelease 一并导出：单测可直接验证「API 失败 → 清单兜底」，不必走完整的 run 流程
+  return { start, stop, run, fetchRelease };
 }
 
 module.exports = { createSelfUpdate, extractZip, readPluginVersion, TEXT, DEFAULT_MIRRORS };
