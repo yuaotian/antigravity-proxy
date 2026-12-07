@@ -554,7 +554,67 @@
     "Developer Tools": "开发者工具",
     "Business": "商业与办公",
     "More Plugins": "更多插件",
-    "Explore other marketplace customizations": "探索插件市场中的更多自定义项"
+    "Explore other marketplace customizations": "探索插件市场中的更多自定义项",
+    "Configure what the agent can do in local and cloud conversations.": "配置智能体在本地和云端对话中可执行的操作。",
+    "Cloud": "云端",
+    "Controls permissions for cloud conversations.": "控制云端对话的权限。",
+    "Opens the New Conversation screen for this project": "打开此项目的新建对话页面",
+    "Edits the conversation title": "编辑对话标题",
+    "Hide snow": "隐藏下雪效果",
+    "Error": "错误",
+    "Agent execution terminated due to error.": "智能体因错误终止执行。",
+    "Error ID:": "错误 ID：",
+    "Error while running MCP tool": "运行 MCP 工具时出错",
+    "1 file changed": "1 个文件已更改",
+    "Configure global network secrets and environment variables for your cloud environments.": "为你的云端环境配置全局网络密钥和环境变量。",
+    "Network secrets": "网络密钥",
+    "Add secret": "添加密钥",
+    "+ Add secret": "+ 添加密钥",
+    "Never exposed inside your environment. Injected by the proxy only on requests to allowed hosts.": "不会直接暴露在运行环境内，仅由代理在请求允许的主机时注入。",
+    "No global network secrets saved yet.": "尚未保存全局网络密钥。",
+    "Environment variables": "环境变量",
+    "Add variable": "添加变量",
+    "+ Add variable": "+ 添加变量",
+    "Available directly inside your environment. Code running in the environment can read these values.": "可直接在运行环境内读取，环境中运行的代码可以访问这些值。",
+    "No global environment variables saved yet.": "尚未保存全局环境变量。",
+    "Seasonal touches": "节日氛围点缀",
+    "Small holiday details through Jan 1": "截至 1 月 1 日的节日小彩蛋",
+    "Confirm Undo": "确认撤销",
+    "This undo action will not make any code changes.": "此撤销操作不会更改任何代码。",
+    "Revert file changes": "还原文件更改",
+    "Add Network Secret": "添加网络密钥",
+    "Never exposed inside your environment. The proxy injects this secret only on requests to allowed hosts.": "不会暴露在运行环境内。代理仅在请求允许的主机时注入此密钥。",
+    "Paste a single KEY=VALUE line or fill fields below": "粘贴单行 KEY=VALUE，或填写下方字段",
+    "Paste .env": "粘贴 .env",
+    "e.g. Service API Key": "例如：Service API Key",
+    "Secret value": "密钥值",
+    "Paste secret key (hidden after saving)": "粘贴密钥（保存后隐藏）",
+    "Allowed hosts": "允许的主机",
+    "At least one host is required (comma-separated). Leaving this empty does not allow all hosts.": "至少需要填写一个主机（逗号分隔）。留空不会允许所有主机。",
+    "Auth format": "认证格式",
+    "Placeholder env var": "占位环境变量",
+    "Your environment gets a fake placeholder value under this name. The proxy swaps in the real secret only on requests to allowed hosts.": "运行环境会以此名称获取虚假占位值。代理仅在请求允许的主机时替换为真实密钥。",
+    "Save Secret": "保存密钥",
+    "Add Environment Variable": "添加环境变量",
+    "Code in the environment can read this value directly. Use Network Secrets for API keys instead.": "运行环境中的代码可直接读取此值。API 密钥请改用网络密钥。",
+    "e.g. App Environment": "例如：App Environment",
+    "Key": "键名",
+    "Value": "值",
+    "Enter value (hidden after saving; multiline supported)": "输入值（保存后隐藏；支持多行）",
+    "Save Variable": "保存变量",
+    "Chat Layout": "对话布局",
+    "Conversation width": "对话区域宽度",
+    "Configure the maximum width of the conversation panel.": "配置对话面板的最大宽度。",
+    "Narrow": "窄",
+    "Wide": "宽",
+    "Fill": "铺满",
+    "Context and quota indicator": "上下文与额度指示器",
+    "Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.": "在发送按钮旁显示上下文窗口占用情况。点击可查看明细与模型额度。",
+    "Accessibility": "无障碍",
+    "Screen reader mode": "屏幕阅读器模式",
+    "Optimize the interface and terminal output for screen readers.": "针对屏幕阅读器优化界面与终端输出。",
+    "Pin Project": "置顶项目",
+    "Unpin Project": "取消置顶项目"
   },
   "templates": [
     [
@@ -780,6 +840,22 @@
     [
       "You have used some of your weekly limit, it will fully refresh in {d} days, {h} hours.",
       "你已用掉部分每周额度，将在 {d} 天 {h} 小时后完全刷新。"
+    ],
+    [
+      "{n} files changed",
+      "{n} 个文件已更改"
+    ],
+    [
+      "{n}m ago",
+      "{n} 分钟前"
+    ],
+    [
+      "{n}h ago",
+      "{n} 小时前"
+    ],
+    [
+      "{n}d ago",
+      "{n} 天前"
     ]
   ]
 }
