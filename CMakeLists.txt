@@ -258,6 +258,15 @@ if(BUILD_TESTS)
   )
   add_test(NAME ide_extension_tests COMMAND ide_extension_tests)
 
+  # Release 校验清单解析纯逻辑（更新检查在 GitHub API 限流时改读 SHA256SUMS.txt 取最新版本）
+  add_executable(release_sums_tests
+    "tests/test_release_sums.cpp"
+  )
+  target_include_directories(release_sums_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  add_test(NAME release_sums_tests COMMAND release_sums_tests)
+
   # 会话摘要位入口改写纯逻辑（package.json main 定位与替换、原入口校验、入口脚本生成）
   add_executable(conversation_summary_tests
     "tests/test_conversation_summary.cpp"

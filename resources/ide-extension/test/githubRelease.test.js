@@ -76,3 +76,35 @@ test("SHA256SUMS 解析：标准格式与 *文件名", () => {
   assert.equal(map.get("antigravity-proxy-v2.6-ide-win-x64.zip"), hex);
   assert.equal(map.size, 2);
 });
+
+test("由 SHA256SUMS 生成 Release（API 限流兜底）：解析 tag、拼资产地址，选 VSIX 与取清单流程照常", () => {
+  const hex = "b".repeat(64);
+  const text = [
+    `${hex}  antigravity-proxy-v2.6.21-cli-lite-win-x64.zip`,
+    `${hex}  antigravity-proxy-v2.6.21-ide-extension-win-x64.vsix`,
+    `${hex} *antigravity-proxy-v2.6.21-ide-extension-win-x86.vsix`,
+    `${hex}  unrelated-tool-v9.9.9-win-x64.zip`,
+  ].join("\r\n");
+  const info = R.releaseFromSha256Sums(text);
+  assert.equal(info.tag, "v2.6.21");
+  assert.equal(info.version, "2.6.21");
+  assert.equal(info.body, "");
+  assert.equal(info.htmlUrl, "https://github.com/yuaotian/antigravity-proxy/releases/tag/v2.6.21");
+  // 只收本项目同版本资产
+  assert.equal(info.assets.length, 3);
+  const vsix = R.pickVsixAsset(info.assets, "x64");
+  assert.equal(vsix.url, "https://github.com/yuaotian/antigravity-proxy/releases/download/v2.6.21/antigravity-proxy-v2.6.21-ide-extension-win-x64.vsix");
+  assert.equal(R.pickVsixAsset(info.assets, "ia32").name, "antigravity-proxy-v2.6.21-ide-extension-win-x86.vsix");
+  // updater.fetchChecksums 按资产地址替换文件名取清单：仍指向同一版本的 SHA256SUMS.txt
+  const manifest = new URL(vsix.url);
+  manifest.pathname = manifest.pathname.replace(/[^/]+$/, "SHA256SUMS.txt");
+  assert.equal(manifest.toString(), "https://github.com/yuaotian/antigravity-proxy/releases/download/v2.6.21/SHA256SUMS.txt");
+  assert.equal(R.LATEST_SUMS_URL, "https://github.com/yuaotian/antigravity-proxy/releases/latest/download/SHA256SUMS.txt");
+
+  // 两段版本号也可识别；错误页、其它项目资产、只有一段版本号时返回 null
+  assert.equal(R.releaseFromSha256Sums(`${hex}  antigravity-proxy-v2.7-ide-win-x64.zip`).tag, "v2.7");
+  assert.equal(R.releaseFromSha256Sums("<html>error</html>"), null);
+  assert.equal(R.releaseFromSha256Sums(`${hex}  unrelated-tool-v9.9.9-win-x64.zip`), null);
+  assert.equal(R.releaseFromSha256Sums(`${hex}  antigravity-proxy-v2-ide-win-x64.zip`), null);
+  assert.equal(R.releaseFromSha256Sums(""), null);
+});

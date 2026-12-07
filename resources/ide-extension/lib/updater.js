@@ -5,8 +5,9 @@
  * IDE 插件自更新（单一职责：检查 → 下载 → 校验 → 安装 → 提示重载）。
  *
  * 关键约束（都有代码/文档依据）：
- * - 检查顺序：本地代理 → GitHub 镜像 → 直连（与 scripts/install-online.ps1:287-301 一致）；
- * - 镜像必须能转发 api.github.com（install-online.ps1:73 与本次实测的 https://gh-proxy.com/）；
+ * - 检查顺序：本地代理 → GitHub 镜像 → 直连（与 scripts/install-online.ps1 的 Get-Routes 一致）；
+ * - 优先 Release API（镜像需能转发 api.github.com，见 install-online.ps1 的 $script:Mirrors 与实测的 https://gh-proxy.com/）；
+ *   API 全部失败时改读最新 Release 的 SHA256SUMS.txt 解析版本（githubRelease.releaseFromSha256Sums，不占 API 配额）；
  * - 只安装本仓库 Release 里带 -ide-extension-win-<arch>.vsix 的资产（scripts/package-release.ps1:77,105）；
  * - 下载后必须与 SHA256SUMS.txt 匹配；拿不到清单或哈希不符一律不安装；
  * - 安装优先用官方内置命令 workbench.extensions.installExtension（VS Code 文档「Built-in Commands」），
@@ -194,47 +195,82 @@ class ExtensionUpdater {
     this.busy = true;
     this.setState({ status: "checking", error: "" });
     this.log("info", this.t("upd.checkingLog"));
-    /** @type {string} */
-    let source = "";
-    /** @type {string} */
-    let lastError = "";
     const proxy = this.getProxy();
-    const sources = R.buildSourceCandidates(R.API_URL, { proxy, mirrors: s.mirrors });
 
     try {
-      for (const candidate of sources) {
-        try {
-          const res = await request(candidate.url, {
-            proxy: candidate.kind === "proxy" ? proxy : null,
-            timeoutMs: CHECK_TIMEOUT_MS,
-            headers: { accept: "application/vnd.github+json" },
-          });
-          if (res.status !== 200) {
-            lastError = this.t("upd.httpStatus", { source: candidate.label, status: res.status });
-            continue;
-          }
-          const release = R.parseRelease(JSON.parse(res.body.toString("utf8")));
-          if (!release) {
-            lastError = this.t("upd.badJson", { source: candidate.label });
-            continue;
-          }
-          source = candidate.kind === "proxy" ? "proxy" : candidate.kind === "mirror" ? candidate.label : "direct";
-          this.log("info", this.t("upd.sourceOk", { source }));
-          // 关键：先释放"检查中"标记，否则 auto 模式下 applyRelease → downloadAndInstall 会被 busy 挡住
-          this.busy = false;
-          await this.applyRelease(release, source, manual);
-          return this.state;
-        } catch (e) {
-          lastError = this.t("upd.sourceFailed", { source: candidate.label, error: describeNetworkError(e, this.t) });
-          this.log("warn", lastError);
-        }
+      // 优先 Release API（带发布说明）
+      let hit = await this.fetchReleaseVia(
+        R.API_URL,
+        (body) => R.parseRelease(JSON.parse(body.toString("utf8"))),
+        { headers: { accept: "application/vnd.github+json" } },
+        s.mirrors,
+        proxy,
+      );
+      if (!hit.release) {
+        // 兜底：API 全部失败（匿名限流 403、镜像不转发 API）时改读最新 Release 的校验清单（不占 API 配额），
+        // 由资产名生成 Release 信息；清单不含发布说明，后续下载、SHA256 校验与安装流程不变
+        this.log("info", this.t("upd.sumsFallback"));
+        const viaSums = await this.fetchReleaseVia(
+          R.LATEST_SUMS_URL,
+          (body) => R.releaseFromSha256Sums(body.toString("utf8")),
+          { maxBytes: 64 * 1024 },
+          s.mirrors,
+          proxy,
+        );
+        hit = viaSums.release ? viaSums : { ...viaSums, error: viaSums.error || hit.error };
       }
+      if (hit.release) {
+        this.log("info", this.t("upd.sourceOk", { source: hit.source }));
+        // 关键：先释放"检查中"标记，否则 auto 模式下 applyRelease → downloadAndInstall 会被 busy 挡住
+        this.busy = false;
+        await this.applyRelease(hit.release, hit.source, manual);
+        return this.state;
+      }
+      const lastError = hit.error;
       this.setState({ status: "error", error: this.t("upd.checkFailed", { error: lastError }), checkedAt: Date.now() });
       if (manual) void this.vscode.window.showWarningMessage(this.t("upd.checkFailed", { error: lastError }));
       return this.state;
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * 按「本地代理 → 镜像 → 直连」依次请求 url，返回第一个能解析出 Release 的结果；全部失败时 release 为 null、error 为最后一个错误。
+   * 解析不出（错误页、JSON 不合法）视为该源失败，换下一个源。
+   * @param {string} url
+   * @param {(body: Buffer) => import("./githubRelease").ReleaseInfo | null} parse
+   * @param {{ headers?: Record<string, string>, maxBytes?: number }} requestOpts
+   * @param {string[]} mirrors
+   * @param {any} proxy
+   * @returns {Promise<{ release: import("./githubRelease").ReleaseInfo | null, source: string, error: string }>}
+   */
+  async fetchReleaseVia(url, parse, requestOpts, mirrors, proxy) {
+    let lastError = "";
+    for (const candidate of R.buildSourceCandidates(url, { proxy, mirrors })) {
+      try {
+        const res = await request(candidate.url, {
+          ...requestOpts,
+          proxy: candidate.kind === "proxy" ? proxy : null,
+          timeoutMs: CHECK_TIMEOUT_MS,
+        });
+        if (res.status !== 200) {
+          lastError = this.t("upd.httpStatus", { source: candidate.label, status: res.status });
+          continue;
+        }
+        const release = parse(res.body);
+        if (!release) {
+          lastError = this.t("upd.badJson", { source: candidate.label });
+          continue;
+        }
+        const source = candidate.kind === "proxy" ? "proxy" : candidate.kind === "mirror" ? candidate.label : "direct";
+        return { release, source, error: "" };
+      } catch (e) {
+        lastError = this.t("upd.sourceFailed", { source: candidate.label, error: describeNetworkError(e, this.t) });
+        this.log("warn", lastError);
+      }
+    }
+    return { release: null, source: "", error: lastError };
   }
 
   /**

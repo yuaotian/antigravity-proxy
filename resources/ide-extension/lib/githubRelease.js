@@ -15,6 +15,11 @@
 const REPO = "yuaotian/antigravity-proxy";
 const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const RELEASE_PAGE = `https://github.com/${REPO}/releases/latest`;
+/**
+ * API 不可用时的兜底：最新 Release 的校验清单。走 Release 下载路径（GitHub 302 到资产地址，httpClient 会跟随），
+ * 不占 api.github.com 匿名配额（60 次/小时/IP），只能下载 Release 的镜像也可用（与 scripts/install-online.ps1 的 Resolve-ReleaseTag 同源）
+ */
+const LATEST_SUMS_URL = `https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt`;
 /** VSIX 资产里的架构标记（process.arch → 资产名片段） */
 const ARCH_TAG = Object.freeze({ x64: "x64", ia32: "x86" });
 
@@ -142,7 +147,7 @@ function buildMirrorCandidates(targetUrl, mirrors) {
 
 /**
  * 构造完整的源候选（顺序即优先级）：本地代理 → 各镜像 → 直连。
- * 与 scripts/install-online.ps1:287-301 的路线顺序保持一致。
+ * 与 scripts/install-online.ps1 的 Get-Routes 路线顺序保持一致。
  * @param {string} targetUrl
  * @param {{ proxy?: any, mirrors?: string[] }} opts
  * @returns {{ kind: "proxy" | "mirror" | "direct", label: string, url: string }[]}
@@ -177,8 +182,40 @@ function parseSha256Sums(text) {
   return map;
 }
 
+/**
+ * 由最新 Release 的 SHA256SUMS.txt 生成 ReleaseInfo（API 匿名限流 403 或镜像不转发 API 时的兜底）。
+ * 资产名形如 antigravity-proxy-v2.6.21-ide-extension-win-x64.vsix（scripts/package-release.ps1），
+ * 地址拼成 releases/download/<tag>/<name>，因此后续 pickVsixAsset / fetchChecksums / SHA256 校验流程不变。
+ * 清单不含发布说明：body 为空，htmlUrl 指向该版本的 Release 页。找不到本项目资产时返回 null（错误页等）。
+ * @param {string} text
+ * @returns {ReleaseInfo | null}
+ */
+function releaseFromSha256Sums(text) {
+  const names = [...parseSha256Sums(text).keys()];
+  let tag = "";
+  for (const name of names) {
+    const m = /^antigravity-proxy-(v\d+(?:\.\d+)+)-/.exec(name);
+    if (m) { tag = m[1]; break; }
+  }
+  if (!tag) return null;
+  const prefix = `antigravity-proxy-${tag}-`;
+  const assets = names
+    .filter((name) => name.startsWith(prefix))
+    .map((name) => ({ name, size: 0, url: `https://github.com/${REPO}/releases/download/${tag}/${encodeURIComponent(name)}` }));
+  return {
+    tag,
+    version: normalizeVersion(tag),
+    name: tag,
+    body: "",
+    htmlUrl: `https://github.com/${REPO}/releases/tag/${tag}`,
+    publishedAt: "",
+    assets,
+  };
+}
+
 module.exports = {
   API_URL,
+  LATEST_SUMS_URL,
   RELEASE_PAGE,
   REPO,
   ARCH_TAG,
@@ -193,4 +230,5 @@ module.exports = {
   buildMirrorCandidates,
   buildSourceCandidates,
   parseSha256Sums,
+  releaseFromSha256Sums,
 };

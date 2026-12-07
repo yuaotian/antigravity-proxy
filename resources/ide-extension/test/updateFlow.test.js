@@ -224,6 +224,42 @@ test("插件自更新：同一新版本已由其它窗口装好时不重复下�
   assert.equal(c.shown.filter((m) => m === "upd.notifyBody").length, 1);
 });
 
+test("插件自更新：Release API 全部失败时改读校验清单兜底；两者都失败才报错", async () => {
+  // API 失败、清单成功：用清单生成的 Release 继续走 applyRelease，来源记为清单所在的源
+  const { u } = makeUpdater({});
+  /** @type {string[]} */
+  const urls = [];
+  u.fetchReleaseVia = async (url) => {
+    urls.push(url);
+    if (url.includes("api.github.com")) return { release: null, source: "", error: "direct returned HTTP 403" };
+    return { release: release("v2.6.99"), source: "gh-proxy.com", error: "" };
+  };
+  /** @type {any[]} */
+  const applied = [];
+  u.applyRelease = async (rel, source, manual) => { applied.push([rel.tag, source, manual]); };
+  await u.check();
+  assert.deepEqual(urls, [
+    "https://api.github.com/repos/yuaotian/antigravity-proxy/releases/latest",
+    "https://github.com/yuaotian/antigravity-proxy/releases/latest/download/SHA256SUMS.txt",
+  ]);
+  assert.deepEqual(applied, [["v2.6.99", "gh-proxy.com", false]]);
+
+  // API 成功：不读清单
+  const ok = makeUpdater({}).u;
+  const okUrls = [];
+  ok.fetchReleaseVia = async (url) => { okUrls.push(url); return { release: release("v2.6.99"), source: "direct", error: "" }; };
+  ok.applyRelease = async () => {};
+  await ok.check();
+  assert.equal(okUrls.length, 1);
+
+  // 两者都失败：进入 error 状态，错误信息取清单兜底的最后一个错误
+  const bad = makeUpdater({}).u;
+  bad.fetchReleaseVia = async (url) => ({ release: null, source: "", error: url.includes("api.github.com") ? "api failed" : "sums failed" });
+  await bad.check();
+  assert.equal(bad.getState().status, "error");
+  assert.equal(bad.getState().error, "upd.checkFailed");
+});
+
 // ============================================================
 // 桌面监控插件静默升级
 // ============================================================

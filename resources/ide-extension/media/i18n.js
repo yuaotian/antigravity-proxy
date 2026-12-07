@@ -1396,6 +1396,7 @@
     "upd.httpStatus": ["{source} 返回 HTTP {status}", "{source} returned HTTP {status}", "{source} вернул HTTP {status}"],
     "upd.badJson": ["{source} 返回的 Release 数据无法解析", "{source} returned unparsable release data", "{source} вернул неразборчивые данные"],
     "upd.sourceOk": ["已通过 {source} 获取 Release 信息", "Release info fetched via {source}", "Данные релиза получены через {source}"],
+    "upd.sumsFallback": ["Release API 不可用（可能被限流），改读发布校验清单获取最新版本", "Release API unavailable (possibly rate-limited); reading the release checksum list for the latest version", "Release API недоступен (возможно, лимит запросов); последняя версия определяется по списку контрольных сумм"],
     "upd.sourceFailed": ["{source} 失败：{error}", "{source} failed: {error}", "{source}: ошибка: {error}"],
     "upd.checkFailed": ["检查更新失败：{error}", "Update check failed: {error}", "Ошибка проверки обновлений: {error}"],
     "upd.uptodateLog": ["当前 {current}，最新 {latest}，无需更新", "current {current}, latest {latest}, up to date", "текущая {current}, последняя {latest}, обновление не нужно"],

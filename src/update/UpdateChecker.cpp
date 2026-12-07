@@ -20,10 +20,14 @@
 
 #include "../core/Config.hpp"
 #include "../core/Logger.hpp"
+#include "ReleaseSums.hpp"
 
 namespace {
     constexpr const char* kLatestReleaseApiUrl = "https://api.github.com/repos/yuaotian/antigravity-proxy/releases/latest";
     constexpr const char* kDefaultReleasePage = "https://github.com/yuaotian/antigravity-proxy/releases/latest";
+    // API 不可用时的兜底：最新 Release 的校验清单（Release 下载路径，GitHub 302 跳到资产地址，WinHTTP 自动跟随）
+    constexpr const char* kLatestSumsUrl = "https://github.com/yuaotian/antigravity-proxy/releases/latest/download/SHA256SUMS.txt";
+    constexpr const char* kReleaseTagPagePrefix = "https://github.com/yuaotian/antigravity-proxy/releases/tag/";
     constexpr DWORD kMaxResponseBytes = 1024 * 1024;
 
     std::atomic<bool> g_started{false};
@@ -260,7 +264,7 @@ namespace {
             ok = WinHttpReceiveResponse(request, nullptr) != FALSE;
         }
         if (!ok) {
-            Core::Logger::Warn("[更新] 请求 Release API 失败, source=" + sourceName + ", err=" + std::to_string(GetLastError()));
+            Core::Logger::Warn("[更新] 请求失败, source=" + sourceName + ", err=" + std::to_string(GetLastError()));
             WinHttpCloseHandle(request);
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
@@ -277,7 +281,8 @@ namespace {
                 &statusSize,
                 WINHTTP_NO_HEADER_INDEX) ||
             status != 200) {
-            Core::Logger::Warn("[更新] GitHub Release API 状态码异常: " + std::to_string(status));
+            // 同一函数也用于读取校验清单，日志带上来源便于区分（API 匿名限流时这里是 403）
+            Core::Logger::Warn("[更新] 状态码异常: " + std::to_string(status) + ", source=" + sourceName);
             WinHttpCloseHandle(request);
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
@@ -289,25 +294,6 @@ namespace {
         WinHttpCloseHandle(connect);
         WinHttpCloseHandle(session);
         return ok;
-    }
-
-    static bool QueryLatestReleaseJson(std::string* responseBody) {
-        if (QueryHttpsJson(kLatestReleaseApiUrl, false, "github", responseBody)) {
-            Core::Logger::Info("[更新] 已通过 GitHub 直连获取 Release 信息");
-            return true;
-        }
-
-        const auto& config = Core::Config::Instance();
-        for (const auto& mirror : config.updates.mirrors) {
-            const std::string mirrorUrl = JoinMirrorUrl(mirror, kLatestReleaseApiUrl);
-            if (mirrorUrl.empty()) continue;
-            const std::string sourceName = "mirror=" + mirror;
-            if (QueryHttpsJson(mirrorUrl, config.updates.allow_insecure_mirrors, sourceName, responseBody)) {
-                Core::Logger::Info("[更新] 已通过 GitHub 代理站获取 Release 信息: " + mirror);
-                return true;
-            }
-        }
-        return false;
     }
 
     static bool ParseLatestRelease(const std::string& body, LatestReleaseInfo* out) {
@@ -328,6 +314,59 @@ namespace {
         if (out->htmlUrl.empty()) {
             out->htmlUrl = kDefaultReleasePage;
         }
+        return true;
+    }
+
+    // 内容校验：代理站出错时可能返回 200 + 错误页，校验不过就换下一个源
+    static bool IsReleaseJson(const std::string& body) {
+        LatestReleaseInfo tmp;
+        return ParseLatestRelease(body, &tmp);
+    }
+
+    static bool HasSumsTag(const std::string& body) {
+        return !ReleaseSums::ParseLatestTag(body).empty();
+    }
+
+    // 依次尝试 GitHub 直连与各代理站（顺序同 updates.mirrors），返回第一个内容合格的响应；what 仅用于日志
+    static bool QueryViaRoutes(const std::string& url, const std::string& what, bool (*isValid)(const std::string&), std::string* responseBody) {
+        if (QueryHttpsJson(url, false, "github " + what, responseBody)) {
+            if (isValid(*responseBody)) {
+                Core::Logger::Info("[更新] 已通过 GitHub 直连获取" + what);
+                return true;
+            }
+            Core::Logger::Warn("[更新] GitHub 直连返回的" + what + "无效，换下一个源");
+        }
+
+        const auto& config = Core::Config::Instance();
+        for (const auto& mirror : config.updates.mirrors) {
+            const std::string mirrorUrl = JoinMirrorUrl(mirror, url);
+            if (mirrorUrl.empty()) continue;
+            if (!QueryHttpsJson(mirrorUrl, config.updates.allow_insecure_mirrors, "mirror=" + mirror + " " + what, responseBody)) continue;
+            if (isValid(*responseBody)) {
+                Core::Logger::Info("[更新] 已通过 GitHub 代理站获取" + what + ": " + mirror);
+                return true;
+            }
+            Core::Logger::Warn("[更新] 代理站返回的" + what + "无效，换下一个源: " + mirror);
+        }
+        return false;
+    }
+
+    // 获取最新版本：优先 Release API（带发布说明，弹窗里展示）；API 全部失败（匿名限流 403、代理站不转发 API）时，
+    // 改读最新 Release 的 SHA256SUMS.txt，从资产文件名解析 tag（Release 下载路径不占 API 配额，只能下载 Release 的代理站也可用）。
+    // 兜底时拿不到发布说明，弹窗只显示版本号，「打开页面」跳到该版本的 Release 页
+    static bool QueryLatestRelease(LatestReleaseInfo* out) {
+        std::string body;
+        if (QueryViaRoutes(kLatestReleaseApiUrl, "Release 信息", IsReleaseJson, &body)) {
+            return ParseLatestRelease(body, out);
+        }
+
+        Core::Logger::Info("[更新] Release API 不可用，改读发布校验清单获取最新版本");
+        if (!QueryViaRoutes(kLatestSumsUrl, "发布校验清单", HasSumsTag, &body)) return false;
+        const std::string tag = ReleaseSums::ParseLatestTag(body);
+        out->tagName = tag;
+        out->name = tag;
+        out->htmlUrl = std::string(kReleaseTagPagePrefix) + tag;
+        out->body.clear();
         return true;
     }
 
@@ -386,15 +425,10 @@ namespace {
         Sleep((DWORD)delayMs);
 
         Core::Logger::Info("[更新] 后台 GitHub Release 检查已启动");
-        std::string body;
-        if (!QueryLatestReleaseJson(&body)) {
-            Core::Logger::Info("[更新] 未能获取 GitHub Release 信息，本次静默跳过");
-            return 0;
-        }
-
+        // API 与校验清单兜底都失败才静默跳过（内容已在 QueryViaRoutes 里逐源校验）
         LatestReleaseInfo release;
-        if (!ParseLatestRelease(body, &release)) {
-            Core::Logger::Info("[更新] Release 信息解析失败，本次静默跳过");
+        if (!QueryLatestRelease(&release)) {
+            Core::Logger::Info("[更新] 未能获取最新版本信息（Release API 与发布校验清单均失败），本次静默跳过");
             return 0;
         }
 
