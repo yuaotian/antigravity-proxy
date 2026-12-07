@@ -12,7 +12,7 @@
 
     流程：
       1. 检测 Antigravity IDE（Antigravity IDE.exe）、Antigravity（Antigravity.exe）、Antigravity CLI（agy.exe）
-      2. 获取版本（默认最新）
+      2. 获取版本（默认最新：先从最新 Release 的 SHA256SUMS.txt 解析，取不到再查 GitHub API，避免 API 匿名限流）
       3. 下载对应架构的发布包；有 SHA256SUMS.txt 时校验，取不到清单只告警不阻断
       4. 解压到 %LOCALAPPDATA%\antigravity-proxy\<版本>\（安装目录之外，日后 IDE 更新冲掉补丁时可据此修复）
       5. 调用 doctor.ps1 -Action Setup 部署补丁与 config.json（自动找出本机真正可用的代理并识别 SOCKS5 / HTTP 写入；已有 config.json 只在其代理不可用时修正 proxy 三项并备份；IDE 会同时安装配套插件）
@@ -71,6 +71,7 @@ $script:Repo = "yuaotian/antigravity-proxy"
 $script:Root = Join-Path $env:LOCALAPPDATA "antigravity-proxy"
 # GitHub 代理站（镜像），与 DLL 更新检查 updates.mirrors 默认值一致；路线顺序见 Get-Routes。
 # 实测（2026-11）：wget.la 可转发 api.github.com 与 Release 下载；fastgit.cc / boki / ednovas 只能下载 Release
+# 注意：经 wget.la 获取本脚本时，它会改写脚本内的 GitHub 地址字面量（加上自身前缀），由 Invoke-Sources 入口统一剥除
 $script:Mirrors = @(
     "https://wget.la/",
     "https://rapidgit.jjda.de5.net/",
@@ -119,6 +120,10 @@ $script:Msg = @{
     NothingSelected = @("未选择任何产品。", "Nothing selected.", "Ничего не выбрано.")
     ArchSkip        = @("{0} 是 {1} 程序，暂无对应补丁，已跳过。", "{0} is a {1} binary; no matching build, skipped.", "{0} — сборка {1}, подходящего патча нет, пропущено.")
     ResolvingTag    = @("获取最新版本...", "Fetching latest version...", "Получение последней версии...")
+    # 最新 Release 的校验清单取不到时，改用 GitHub API 获取版本（见 Resolve-ReleaseTag）
+    TagViaApi       = @("  未取到最新发布的校验清单，改用 GitHub API 获取版本...",
+                        "  Latest checksum list unavailable; querying the GitHub API for the version...",
+                        "  Список контрольных сумм последнего релиза недоступен; запрос версии через GitHub API...")
     TagFailed       = @("无法获取最新版本（GitHub 与镜像均不可达）。请检查网络或代理，或用 -Version 指定版本。",
                         "Cannot fetch the latest version (GitHub and mirrors unreachable). Check your network/proxy, or pass -Version.",
                         "Не удалось получить последнюю версию (GitHub и зеркала недоступны). Проверьте сеть/прокси или укажите -Version.")
@@ -312,6 +317,10 @@ function Get-Routes {
 # 4xx 说明该源不支持此地址，直接换源）。Validate 返回非空字符串表示内容不合格（错误页 / 哈希不符，
 # 镜像断流截断也会表现为哈希不符）。成功的路线提到最前，后续下载优先复用；全部失败时输出汇总并返回 $null
 function Invoke-Sources([string]$Target, [scriptblock]$Validate, $State = $null) {
+    # 经 wget.la 等镜像获取本脚本时，镜像会把脚本里的 GitHub 地址字面量改写成「镜像前缀 + 原地址」
+    # （实测 2026-12：wget.la 改写了全部 Target）。原样拼接会让代理 / 直连路线实际访问镜像、镜像路线变成双层嵌套而全部失败；
+    # 这里剥掉被注入的外层前缀（可能多层），路线前缀统一由 Get-Routes 拼接。正常 GitHub 地址的路径不以 http(s):// 开头，不受影响
+    while ($Target -match '^https?://[^/]+/(https?://.+)$') { $Target = $Matches[1] }
     $routes = Get-Routes
     if ($script:PreferredRoute) {
         $routes = @($routes | Where-Object { $_.Label -eq $script:PreferredRoute }) + @($routes | Where-Object { $_.Label -ne $script:PreferredRoute })
@@ -361,6 +370,19 @@ function Resolve-ReleaseTag {
         return "v$v"
     }
     Write-Info (T "ResolvingTag")
+    # 优先从最新 Release 的校验清单解析版本：releases/latest/download 属于 Release 下载路径，不占 api.github.com
+    # 匿名配额（60 次/小时/IP，公共镜像与共享代理出口常被耗尽而返回 403），只能下载 Release 的镜像也可用
+    # （实测 2026-12：本地代理与 5 个镜像均可取到）。清单行形如「<sha256>  antigravity-proxy-v2.6.21-ide-win-x64.zip」
+    $tagPattern = '(?m)^[0-9a-fA-F]{64}\s+\*?antigravity-proxy-(v\d+\.\d+(?:\.\d+)?)-'
+    $sums = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/latest/download/SHA256SUMS.txt" -State $tagPattern -Validate {
+        param($b, $pattern)
+        if ([Text.Encoding]::ASCII.GetString($b) -match $pattern) { return "" }
+        return "no tag in checksum list"
+    }
+    if ($sums -and [Text.Encoding]::ASCII.GetString($sums.Bytes) -match $tagPattern) { return $Matches[1] }
+
+    # 兜底：清单取不到（如最新 Release 未附清单）时再查 GitHub API，顺带记下资产清单
+    Write-Dim (T "TagViaApi")
     $result = Invoke-Sources -Target "https://api.github.com/repos/$($script:Repo)/releases/latest" -Validate {
         param($b)
         try {
