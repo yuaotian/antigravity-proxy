@@ -86,9 +86,13 @@ test("三种协议适配：请求体与响应解析（含思考识别与 <think>
   assert.deepEqual(Llm.ADAPTERS.responses.parse({ output_text: "t", usage: { output_tokens_details: { reasoning_tokens: 0 } } }), { text: "t", thinking: false });
 });
 
-/** 模拟一个同时支持三种协议的网关：每种协议的延迟不同，/v1 下才可用 */
+/**
+ * 模拟一个同时支持三种协议的网关：每种协议的延迟不同，/v1 下才可用。
+ * 延迟差必须远大于调度抖动：原先 anthropic 5ms / responses 30ms 只差 25ms，CI（Windows 计时器精度约 15.6ms、
+ * node --test 多文件并行抢 CPU）偶发选成 responses；本机加压复现 2/120。拉开到约 300ms 档位，测试意图不变
+ */
 async function startGateway(opts = {}) {
-  const delays = opts.delays || { chat: 60, anthropic: 5, responses: 30 };
+  const delays = opts.delays || { chat: 600, anthropic: 5, responses: 300 };
   return startServer((req, json) => {
     const url = req.url || "";
     if (!url.startsWith("/v1/")) return { status: 404, json: { error: { message: "no route" } } };
@@ -780,9 +784,10 @@ test("计量器：自定义接口按真实用量累计（含首次试探）；�
     if (!url.startsWith("/v1/")) return { status: 404, json: {} };
     if (url === "/v1/chat/completions") return { status: 200, delayMs: 5, json: { choices: [{ message: { content: "c" } }], usage: { prompt_tokens: 100, completion_tokens: 20 } } };
     // 较慢但带推理输出：最快的是 chat（不思考），模型仍应被认作思考模型
-    if (url === "/v1/responses") return { status: 200, delayMs: 60, json: { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "r" }] }], usage: { input_tokens: 50, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } } } };
+    // （延迟差拉开到约 300ms，避免 CI 调度抖动让较慢的协议反超，原因同 startGateway）
+    if (url === "/v1/responses") return { status: 200, delayMs: 300, json: { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "r" }] }], usage: { input_tokens: 50, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } } } };
     // 不返回 usage：按字数估算
-    if (url === "/v1/messages") return { status: 200, delayMs: 60, json: { content: [{ type: "text", text: "abcd" }] } };
+    if (url === "/v1/messages") return { status: 200, delayMs: 300, json: { content: [{ type: "text", text: "abcd" }] } };
     return null;
   });
   try {
