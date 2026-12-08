@@ -24,6 +24,7 @@ param(
     [switch]$SkipTests,
     [switch]$Lite,
     [string]$ExtensionVersion = "",
+    [string]$Generator = "",
     [switch]$Help
 )
 
@@ -75,6 +76,7 @@ Antigravity-Proxy 编译脚本
     -RunTests                构建并运行 CTest 回归测试
     -SkipTests               显式跳过测试步骤（默认行为）
     -Lite                    Lite 精简版：只含代理核心，不改写宿主文件；产物在 output-lite\，详见 docs/lite-build.md
+    -Generator <名称>        指定 CMake 生成器（默认交给 CMake 自动选择）
     -Verbose                 输出详细构建日志（PowerShell 通用参数）
     -Help                    显示帮助信息
 
@@ -188,13 +190,20 @@ Write-Step "运行 CMake 配置..."
 
 $cmakeArch = if ($Arch -eq "x64") { "x64" } else { "Win32" }
 
+# 未指定 -Generator 时不传 -G，由 CMake 自行选择已安装的最新 Visual Studio 生成器；
+# 仅对 Visual Studio 生成器传 -A，单配置生成器补 -DCMAKE_BUILD_TYPE。
+$cmakeGenerator = if (-not [string]::IsNullOrWhiteSpace($Generator)) { $Generator.Trim() } else { "" }
+$effectiveGenerator = if ($cmakeGenerator) { $cmakeGenerator } else { [string]$env:CMAKE_GENERATOR }
+$isVsGenerator = [string]::IsNullOrWhiteSpace($effectiveGenerator) -or ($effectiveGenerator -match '^Visual Studio\s')
+$isMultiConfig = $isVsGenerator -or ($effectiveGenerator -match 'Multi-Config|Xcode')
+Write-Host "  CMake 生成器: $(if ($cmakeGenerator) { $cmakeGenerator } else { '(CMake 默认)' })" -ForegroundColor White
+
 Push-Location $BuildDir
 try {
-    $cmakeArgs = @(
-        "..",
-        "-G", "Visual Studio 17 2022",
-        "-A", $cmakeArch
-    )
+    $cmakeArgs = @("..")
+    if ($cmakeGenerator) { $cmakeArgs += @("-G", $cmakeGenerator) }
+    if ($isVsGenerator) { $cmakeArgs += @("-A", $cmakeArch) }
+    if (-not $isMultiConfig) { $cmakeArgs += "-DCMAKE_BUILD_TYPE=$Config" }
     if ($UseStaticRuntime) {
         $cmakeArgs += "-DSTATIC_RUNTIME=ON"
     } else {
@@ -384,8 +393,9 @@ Write-Success "CLI shim 与代理主体已复制到 output\cli"
 
 # ACP 启动包装器（Issue #164）：与 antigravity_proxy.dll / config.json 同目录即可工作，随 CLI 包发布；
 # IDE 插件 VSIX 的 payload 也会携带一份（见步骤 10.6），由插件部署到 IDE 安装目录。
-$acpProxyPath = Get-ChildItem -Path $BuildDir -Recurse -Filter "agy-acp-proxy.exe" | Where-Object $isBuildOutput |
-    Where-Object { $_.FullName -match "\\$Config\\" } |
+$acpCandidates = @(Get-ChildItem -Path $BuildDir -Recurse -Filter "agy-acp-proxy.exe" | Where-Object $isBuildOutput)
+$acpConfigMatches = @($acpCandidates | Where-Object { $_.FullName -match "\\$Config\\" })
+$acpProxyPath = @(if ($acpConfigMatches.Count -gt 0) { $acpConfigMatches } else { $acpCandidates }) |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $acpProxyPath) {
     Write-Error "未找到 ACP 启动包装器 agy-acp-proxy.exe"
