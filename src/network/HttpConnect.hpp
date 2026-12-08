@@ -78,6 +78,11 @@ namespace Network {
          * @return true 表示隧道建立成功
          */
         static bool Handshake(SOCKET sock, const std::string& targetHost, uint16_t targetPort, int handshakeBudgetMs = -1) {
+            return Handshake(sock, targetHost, targetPort, Core::Config::Instance().proxy.PrimaryEndpoint(), handshakeBudgetMs);
+        }
+
+        static bool Handshake(SOCKET sock, const std::string& targetHost, uint16_t targetPort,
+                              const Core::ProxyEndpoint& proxyEndpoint, int handshakeBudgetMs = -1) {
             if (Core::Logger::IsEnabled(Core::LogLevel::Debug)) {
                 Core::Logger::Debug("HTTP CONNECT: 开始握手, sock=" + std::to_string((unsigned long long)sock) +
                                     ", 目标=" + targetHost + ":" + std::to_string(targetPort));
@@ -96,8 +101,8 @@ namespace Network {
             std::ostringstream request;
             request << "CONNECT " << hostForHeader << ":" << targetPort << " HTTP/1.1\r\n";
             request << "Host: " << hostForHeader << ":" << targetPort << "\r\n";
-            if (!config.proxy.username.empty() || !config.proxy.password.empty()) {
-                std::string credentials = config.proxy.username + ":" + config.proxy.password;
+            if (!proxyEndpoint.username.empty() || !proxyEndpoint.password.empty()) {
+                std::string credentials = proxyEndpoint.username + ":" + proxyEndpoint.password;
                 std::string encoded = Base64Encode(credentials);
                 request << "Proxy-Authorization: Basic " << encoded << "\r\n";
             }

@@ -290,3 +290,53 @@ test("数据桥 /v1/net-*：需要令牌；修复只接受带 Origin 的 JSON PO
   t.after(() => bare.dispose());
   assert.equal((await request(p2, { path: "/v1/net-health", headers: { host: `127.0.0.1:${p2}`, "x-agp-token": bare.token } })).status, 404);
 });
+
+test("备用代理地址：主地址超时但备用地址可用时判定健康，不误报联网异常；全部不可达才报 portClosed", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agp-net-backup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "install");
+  const storage = path.join(root, "storage");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "version.dll"), "MZ");
+  const file = path.join(dir, "config.json");
+  fs.writeFileSync(file, JSON.stringify({
+    proxy: { host: "192.168.3.5", port: 7890, type: "socks5", backup_hosts: ["127.0.0.1"] },
+  }, null, 2));
+
+  const store = new ConfigStore(file, storage);
+  const doctorOk = createNetDoctor({
+    target: "client",
+    getDir: () => dir,
+    getStore: () => store,
+    readStatus: () => ({ success: true, time: 1 }),
+    probe: async (proxy, opts = {}) => {
+      if (proxy.host === "192.168.3.5") {
+        return { ok: false, stage: "tcp", latencyMs: 2000, message: "连接 192.168.3.5:7890 超时" };
+      }
+      return opts.tcpOnly
+        ? { ok: true, stage: "tcp", latencyMs: 3, message: "tcp ok" }
+        : { ok: true, stage: "tunnel", latencyMs: 35, message: "tunnel ok" };
+    },
+  });
+  const hOk = await doctorOk.health({ lang: "zh" });
+  assert.equal(hOk.ok, true);
+  assert.equal(hOk.issue, "");
+  assert.deepEqual(hOk.proxy, { host: "127.0.0.1", port: 7890, type: "socks5" });
+  assert.deepEqual(hOk.steps.map((s) => [s.key, s.status, s.code]), [
+    ["dll", "ok", "loaded"],
+    ["config", "ok", "configOk"],
+    ["port", "ok", "portOk"],
+    ["protocol", "ok", "tunnelOk"],
+  ]);
+
+  const doctorFail = createNetDoctor({
+    target: "client",
+    getDir: () => dir,
+    getStore: () => store,
+    readStatus: () => ({ success: true, time: 1 }),
+    probe: async (proxy) => ({ ok: false, stage: "tcp", latencyMs: 5, message: `无法连接 ${proxy.host}:${proxy.port}` }),
+  });
+  const hFail = await doctorFail.health({ lang: "zh" });
+  assert.equal(hFail.ok, false);
+  assert.equal(hFail.issue, "portClosed");
+});

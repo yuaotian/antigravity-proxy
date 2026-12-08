@@ -104,7 +104,7 @@ namespace Network {
         /**
          * 执行 SOCKS5 认证协商（支持 AUTH_NONE 与 RFC 1929 AUTH_USERPASS）
          */
-        static bool Authenticate(SOCKET sock, const Core::ProxyConfig& config, int sendTimeoutMs, int recvTimeoutMs, const char* logPrefix = "SOCKS5") {
+        static bool Authenticate(SOCKET sock, const Core::ProxyEndpoint& config, int sendTimeoutMs, int recvTimeoutMs, const char* logPrefix = "SOCKS5") {
             const bool hasAuth = (!config.username.empty() || !config.password.empty());
             std::vector<uint8_t> authMethods;
             authMethods.push_back(Socks5::AUTH_NONE);
@@ -232,9 +232,18 @@ namespace Network {
             return false;
         }
 
+        static bool Authenticate(SOCKET sock, const Core::ProxyConfig& config, int sendTimeoutMs, int recvTimeoutMs, const char* logPrefix = "SOCKS5") {
+            return Authenticate(sock, config.PrimaryEndpoint(), sendTimeoutMs, recvTimeoutMs, logPrefix);
+        }
+
         // Execute SOCKS5 Handshake (Supports No Auth & User/Pass Auth)
         // Returns true if tunnel is established
         static bool Handshake(SOCKET sock, const std::string& targetHost, uint16_t targetPort, int handshakeBudgetMs = -1) {
+            return Handshake(sock, targetHost, targetPort, Core::Config::Instance().proxy.PrimaryEndpoint(), handshakeBudgetMs);
+        }
+
+        static bool Handshake(SOCKET sock, const std::string& targetHost, uint16_t targetPort,
+                              const Core::ProxyEndpoint& proxyEndpoint, int handshakeBudgetMs = -1) {
             auto& config = Core::Config::Instance();
             const int recvTimeout = NormalizeTimeoutMs(config.timeout.recv_ms);
             const int sendTimeout = NormalizeTimeoutMs(config.timeout.send_ms);
@@ -272,7 +281,7 @@ namespace Network {
             if (authReqTimeout <= 0) return false;
             const int authRespTimeout = stepTimeout(recvTimeout, "[1/3] 读取认证响应");
             if (authRespTimeout <= 0) return false;
-            if (!Authenticate(sock, config.proxy, authReqTimeout, authRespTimeout, "SOCKS5")) {
+            if (!Authenticate(sock, proxyEndpoint, authReqTimeout, authRespTimeout, "SOCKS5")) {
                 return false;
             }
             

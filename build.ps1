@@ -414,6 +414,7 @@ $configJson = @{
         host = "127.0.0.1"
         port = 7890
         type = "socks5"
+        backup_hosts = @()
     }
     fake_ip = @{
         enabled = $true
@@ -619,6 +620,7 @@ Test-NetConnection -ComputerName 127.0.0.1 -Port 7890
 |--------|------|--------|
 | log_level | 日志等级 (debug/info/warn/error) | info |
 | proxy.host | 代理服务器地址 | 127.0.0.1 |
+| proxy.backup_hosts | 备用代理地址列表（主地址不可达时自动切换；支持 IP、host:port 或 socks5/http URL） | [] |
 | proxy.port | 代理服务器端口 | 7890 |
 | proxy.type | 代理类型 (socks5/http) | socks5 |
 | proxy.username | 代理认证用户名（可选，HTTP Basic / SOCKS5 RFC 1929） | 空 |

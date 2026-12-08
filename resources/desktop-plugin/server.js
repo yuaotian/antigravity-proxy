@@ -71,7 +71,10 @@ function readDesktopProxyReadOnly(opts = {}) {
       const raw = ConfigCore.parseJsonc(fs.readFileSync(configPath, "utf8"));
       const form = ConfigCore.normalizeForm(raw);
       proxy = form.proxy && form.proxy.port > 0 ? form.proxy : null;
-      proxySummary = proxy ? `${proxy.type}://${proxy.host}:${proxy.port}` : "disabled (port=0)";
+      const backupCount = proxy && Array.isArray(proxy.backup_hosts) ? proxy.backup_hosts.length : 0;
+      proxySummary = proxy
+        ? `${proxy.type}://${proxy.host}:${proxy.port}${backupCount > 0 ? ` (+${backupCount} backup)` : ""}`
+        : "disabled (port=0)";
     } catch {
       proxySummary = "invalid config.json";
     }
