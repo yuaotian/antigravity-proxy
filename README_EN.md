@@ -67,7 +67,7 @@ Antigravity-Proxy is a proxy patch (DLL) that works once you put it in the Antig
   </tr>
 </table>
 
-<!-- ipwo ad run: 2026-11-09 ~ 2026-12-09 (source only, not rendered) -->
+<!-- ipwo ad run: 2026-12-09 ~ 2027-2-09 (source only, not rendered) -->
 
 <table>
   <tr>
