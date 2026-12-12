@@ -44,12 +44,12 @@ namespace Core {
         int timeout_ms = 5000;
         bool notify_once = true;
         bool allow_insecure_mirrors = true;
+        // 与 scripts/install-online.ps1 的 $script:Mirrors 保持一致（实测能力差异见该处注释）
         std::vector<std::string> mirrors = {
+            "https://gh-proxy.com/",
             "https://wget.la/",
             "https://rapidgit.jjda.de5.net/",
             "https://fastgit.cc/",
-            "https://gitproxy.mrhjx.cn/",
-            "https://github.boki.moe/",
             "https://github.ednovas.xyz/"
         };
     };
