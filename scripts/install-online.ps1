@@ -46,6 +46,10 @@
     先在安装目录外核验 Lite 发布包，再执行与卸载相同的恢复与清理，最后只部署 Lite。
     保留已有 config.json（ProxyPort 仅用于首次生成），不安装或推荐配套插件。与 Uninstall、ExtensionOnly 互斥。
 
+.PARAMETER Purge
+    配合 -Uninstall（单独给出时等价于 -Uninstall -Purge）：卸载后再删除用户配置、配置备份、日志、安装缓存与项目数据目录。
+    这些内容删除后无法恢复；不加此开关时，卸载只清程序性改写与登记，配置和备份保留。与 Lite 互斥。
+
 .PARAMETER ExtensionOnly
     只安装 Antigravity IDE 配套插件：下载 Release 中的插件 VSIX（校验后）并用 IDE 命令行安装，
     不修改 version.dll 与 config.json，IDE 运行中也可执行（只装了 DLL 时由 DLL 的通知引导调用）。
@@ -70,7 +74,8 @@ param(
     [string]$UserDataDir = "",
     [string]$InjectedProxy = "",
     [switch]$Uninstall,
-    [switch]$Lite
+    [switch]$Lite,
+    [switch]$Purge
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,11 +115,16 @@ foreach ($cultureName in @([Globalization.CultureInfo]::CurrentUICulture.Name, [
 
 $script:Msg = @{
     Mode            = @('操作：1 完整安装（默认） / 2 只用 Lite / 3 完全卸载 / 0 退出', 'Action: 1 Full install (default) / 2 Lite only / 3 Uninstall / 0 Exit', 'Действие: 1 Полная установка (по умолчанию) / 2 Только Lite / 3 Удалить / 0 Выход')
-    ModeConflict    = @('请只选择一种操作：-Uninstall、-Lite 或 -ExtensionOnly。', 'Choose exactly one mode: -Uninstall, -Lite or -ExtensionOnly.', 'Выберите один режим: -Uninstall, -Lite или -ExtensionOnly.')
+    ModeConflict    = @('请只选择一种操作：-Uninstall（可加 -Purge）、-Lite 或 -ExtensionOnly。', 'Choose exactly one mode: -Uninstall (optionally with -Purge), -Lite or -ExtensionOnly.', 'Выберите один режим: -Uninstall (можно с -Purge), -Lite или -ExtensionOnly.')
     UninstallTitle  = @('完全卸载 Antigravity Proxy', 'Uninstall Antigravity Proxy', 'Удаление Antigravity Proxy')
     LiteTitle       = @('只用 Lite：恢复宿主后部署精简版', 'Lite only: restore the original application first', 'Только Lite: сначала восстановить приложение')
     MaintainPlan    = @('恢复 {0} 项；清理 {1} 个程序文件或登记。保留用户配置与非程序备份。', 'Restore {0} items; remove {1} program files or registrations. Keep settings and data backups.', 'Восстановить: {0}; удалить файлов и записей: {1}. Настройки и резервные копии данных сохранятся.')
     LitePlan        = @('恢复 {0} 项；核对 {1} 个候选文件或登记。保留配置、备份及与 Lite 包一致的文件。', 'Restore {0} items; check {1} files or registrations. Preserve settings, backups and matching Lite files.', 'Восстановить: {0}; проверить файлов и записей: {1}. Настройки, копии и совпадающие файлы Lite сохранятся.')
+    PurgePlan       = @('恢复 {0} 项；清理 {1} 个程序文件或登记；并彻底删除上面列出的用户数据。', 'Restore {0} items; remove {1} program files or registrations; permanently delete the user data listed above.', 'Восстановить: {0}; удалить файлов и записей: {1}; безвозвратно удалить перечисленные данные.')
+    PurgeData       = @('彻底清除（-Purge）：以下用户配置、备份、日志与项目数据将一并删除，且无法恢复：', 'Purge (-Purge): these settings, backups, logs and app data will be deleted permanently:', 'Полная очистка (-Purge): эти настройки, копии, журналы и данные приложения будут удалены безвозвратно:')
+    PurgeConfirm    = @('确认删除上述用户数据？此操作无法撤销。[y/N]', 'Delete the listed user data? This cannot be undone. [y/N]', 'Удалить перечисленные данные? Отменить это нельзя. [y/N]')
+    PurgeAsk        = @('是否同时删除用户配置、备份与数据？[y/N]', 'Also delete settings, backups and app data? [y/N]', 'Также удалить настройки, копии и данные? [y/N]')
+    PurgeKept       = @('已保留用户配置与数据（未选择彻底清除）。', 'Settings and app data kept (purge skipped).', 'Настройки и данные сохранены (очистка пропущена).')
     ConfirmChange   = @('将移除上述目标的现有代理组件，确认继续？[y/N]', 'Remove existing proxy components for these targets? [y/N]', 'Удалить компоненты прокси для указанных приложений? [y/N]')
     Busy            = @('请先退出相关应用、等待更新结束并检查文件权限或变更：{0}', 'Close the app, wait for updates and check for changes or locked files: {0}', 'Закройте приложение, дождитесь обновления и проверьте доступ к файлам: {0}')
     UnsafePath      = @('路径越界、含链接或目标有歧义，已停止：{0}', 'Unsafe, linked or ambiguous path: {0}', 'Недопустимый или неоднозначный путь или ссылка: {0}')
@@ -126,6 +136,7 @@ $script:Msg = @{
     RestoreFailed   = @('原入口、恢复记录或清理结果未通过校验，已停止。请检查备份和文件：{0}', 'Restoration or removal could not be verified. Check backups and files: {0}', 'Проверка восстановления или удаления не пройдена. Проверьте копии и файлы: {0}')
     LiteInvalid     = @('未找到匹配且可校验的 Lite 包或组件，已停止：{0}', 'Missing or invalid Lite package or component: {0}', 'Пакет или компонент Lite отсутствует или не прошёл проверку: {0}')
     Uninstalled     = @('完全卸载复查通过。已保留配置和非程序备份。', 'Uninstall verified. Settings and data backups retained.', 'Удаление проверено. Настройки и резервные копии данных сохранены.')
+    UninstalledPurged = @('完全卸载复查通过；用户配置、备份、日志与项目数据已删除。', 'Uninstall verified; settings, backups, logs and app data removed.', 'Удаление проверено; настройки, копии, журналы и данные приложения удалены.')
     CheckAcp        = @('请核对外部编辑器中的 ACP 命令，避免继续引用已移除的包装器。', 'Check external editors for ACP commands pointing to the removed wrapper.', 'Проверьте ссылки на удалённую обёртку ACP во внешних редакторах.')
     Title           = @("Antigravity Proxy 在线安装", "Antigravity Proxy online installer", "Онлайн-установка Antigravity Proxy")
     SystemProxy     = @("系统代理", "system proxy", "системный прокси")
@@ -1275,10 +1286,24 @@ function Add-CompanionCleanup($Plan, $Scope) {
         Add-PluginFiles $Plan $plugin -Desktop
         Add-PatchRemovals $Plan $guard @('version.dll') -Active
         $restorer = Join-Path $guard 'restore-after-update.ps1'
-        if (Test-Path -LiteralPath $restorer) {
+        if (Test-Path -LiteralPath $restorer -PathType Leaf) {
             if ((Read-ManagedText $restorer 1MB) -notmatch '^\uFEFF?# Antigravity Proxy：客户端更新恢复器') { throw ((T 'NotOurs') -f $restorer) }
             Add-Removal $Plan $guard $restorer
         }
+        # 守护目录完全由本项目的 DLL / 桌面插件创建：除 DLL 外的暂存配置也要清掉，
+        # 其中的 config.json 是安装目录配置的副本，可能含代理账号密码，不能留到卸载之后。
+        foreach ($name in @('config.json', 'default-config.json')) {
+            $snapshot = Join-Path $guard $name
+            if (-not (Test-Path -LiteralPath $snapshot -PathType Leaf)) { continue }
+            # 只接受 JSON 快照；内容是别的东西说明不是本项目写的，按归属不明报错留待人工核对
+            try { $null = Read-ManagedText $snapshot 1MB | ConvertFrom-Json } catch { throw ((T 'NotOurs') -f $snapshot) }
+            Add-Removal $Plan $guard $snapshot
+        }
+        # 快照写到一半中断时留下的临时文件（config.json.<pid>.tmp）
+        foreach ($tmp in Get-ChildItem -LiteralPath $guard -File -Filter 'config.json.*.tmp' -ErrorAction SilentlyContinue) {
+            Add-Removal $Plan $guard $tmp.FullName
+        }
+        $Plan.EmptyDirs[$guard] = $script:Root
         if (-not $Scope.OtherDesktop) {
             Add-RegistryEdit $Plan (Join-Path $env:USERPROFILE '.gemini\config\config.json') 'sidecars' {
                 param($r) $r.Key -ceq 'antigravity-proxy-monitor/i18n-injector'
@@ -1317,6 +1342,13 @@ function Get-CacheChildren([string]$Root, [string]$Pattern) {
     }
 }
 
+# IDE 的用户数据根目录：便携版走 --user-data-dir，与插件和 doctor 的算法保持一致。
+function Get-IdeUserRoot {
+    if ($UserDataDir) { return [IO.Path]::GetFullPath($UserDataDir) }
+    if ($env:VSCODE_PORTABLE) { return (Join-Path $env:VSCODE_PORTABLE 'user-data') }
+    return (Join-Path $env:APPDATA 'Antigravity IDE')
+}
+
 function Add-CacheRemovals($Plan, $Scope) {
     $tagPattern = '^v\d+\.\d+(?:\.\d+)?$'
     $vsix = 'antigravity-proxy.vsix'
@@ -1329,6 +1361,8 @@ function Add-CacheRemovals($Plan, $Scope) {
             $variant = (Split-Path -Leaf $pkg).Split('-')[0]
             if ($variant -eq 'cli' -and (-not $Scope.Cli -or $Scope.OtherCli)) { continue }
             if ($variant -eq 'ide' -and ($Scope.OtherIde -or $Scope.OtherDesktop -or -not ($Scope.Ide -or $Scope.Desktop))) { continue }
+            # 解压缓存里的启动器套件同样是本项目产物，与 DLL 一起清
+            Add-LauncherFiles $Plan $pkg
             $names = @(Get-PatchNames $variant)
             if ($variant -eq 'ide') {
                 # 兼容曾把 VSIX 放在包根目录的版本。
@@ -1349,14 +1383,16 @@ function Add-CacheRemovals($Plan, $Scope) {
             Add-PatchRemovals $Plan (Join-Path $bak "$($script:DesktopId)\payload") @('version.dll')
             Add-PatchRemovals $Plan (Join-Path $bak 'payload') @('version.dll')
         }
+        # 插件的跨进程状态与自更新锁：维护模式已确认插件进程不在运行，可以安全清掉。
+        foreach ($name in @('desktop-plugin-update.json', 'desktop-plugin-update.lock')) {
+            $stateFile = Join-Path $script:AgpHome $name
+            if (Test-Path -LiteralPath $stateFile -PathType Leaf) { Add-Removal $Plan $script:AgpHome $stateFile }
+        }
     }
     $updateRoots = @()
     if ($Scope.Desktop -and -not $Scope.OtherDesktop) { $updateRoots += Join-Path $script:AgpHome 'desktop-plugin-updates' }
     if ($Scope.Ide -and -not $Scope.OtherIde) {
-        $userRoot = if ($UserDataDir) { [IO.Path]::GetFullPath($UserDataDir) } elseif ($env:VSCODE_PORTABLE) {
-            Join-Path $env:VSCODE_PORTABLE 'user-data'
-        } else { Join-Path $env:APPDATA 'Antigravity IDE' }
-        $updateRoots += Join-Path $userRoot "User\globalStorage\$($script:IdeId)\updates"
+        $updateRoots += Join-Path (Get-IdeUserRoot) "User\globalStorage\$($script:IdeId)\updates"
     }
     foreach ($updates in $updateRoots) {
         foreach ($dir in Get-CacheChildren $updates $tagPattern) {
@@ -1381,6 +1417,33 @@ function Get-ShortcutRoots {
         if ($folder) { $folder }
     }
     Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+}
+
+# 启动器套件：发布包目录里的 launcher\AntigravityLauncher.exe 及其状态文件（图标、语言偏好、更新脚本），
+# 以及包根目录的 app_path.txt / agy_path.txt。调用方已确认启动器属于本项目、绑定目录在本次范围内。
+function Add-LauncherFiles($Plan, [string]$Pkg) {
+    $launcherDir = Join-Path $Pkg 'launcher'
+    $root = if (Test-Path -LiteralPath $launcherDir -PathType Container) { $launcherDir } else { $Pkg }
+    $exe = Join-Path $root 'AntigravityLauncher.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-ProjectBinary $exe 'AntigravityLauncher.exe')) { return }
+    Add-Removal $Plan $root $exe
+    foreach ($name in @('lang.pref', 'antigravity.ico')) {
+        $path = Join-Path $root $name
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Add-Removal $Plan $root $path }
+    }
+    # update-patch.ps1 由启动器生成，只在内容能确认与本项目有关时删
+    $update = Join-Path $root 'update-patch.ps1'
+    if ((Test-Path -LiteralPath $update -PathType Leaf) -and (Read-ManagedText $update 1MB) -match 'Antigravity') {
+        Add-Removal $Plan $root $update
+    }
+    # 包根目录的绑定记录：只在值是空或盘符路径时处理，避免误删同名的其它文件
+    foreach ($name in @('app_path.txt', 'agy_path.txt')) {
+        $binding = Join-Path $Pkg $name
+        if (-not (Test-Path -LiteralPath $binding -PathType Leaf)) { continue }
+        $value = (Read-ManagedText $binding 64KB).TrimStart([char]0xfeff).Trim()
+        if ($value -eq '' -or $value -match '^[A-Za-z]:\\') { Add-Removal $Plan $Pkg $binding }
+    }
+    if ($root -ne $Pkg) { $Plan.EmptyDirs[$root] = $Pkg }
 }
 
 function Add-ShortcutCleanup($Plan, $Scope) {
@@ -1422,6 +1485,8 @@ function Add-ShortcutCleanup($Plan, $Scope) {
                 if (-not $Scope.All -and (-not (Test-Path -LiteralPath $binding) -or (Read-ManagedText $binding 64KB).TrimStart([char]0xfeff).Trim() -notin $Scope.Dirs)) { continue }
                 if ($Lite -and (Test-Path -LiteralPath (Join-Path $pkg 'README-LITE.md'))) { continue }
                 Add-Removal $Plan $allowed $file
+                # 快捷方式已确认指向本项目启动器且绑定目录在本范围内，启动器套件本身也一并清掉
+                Add-LauncherFiles $Plan $pkg
             } elseif ($paths[$p] -ne 'launcher' -and (Split-Path -Leaf $target) -eq 'Antigravity.exe' -and (Split-Path -Parent $target) -in $Scope.Dirs) {
                 $before = [string]$link.Arguments
                 $after = ($before -creplace '(^| +)--remote-debugging-port=0(?= |$)', '').Trim()
@@ -1583,6 +1648,47 @@ function Assert-MaintenanceClean($Scope) {
     }
 }
 
+# -Purge：彻底清除本项目写入的用户数据。这些是用户资产而非程序产物，所以不进清理计划，
+# 而是单独列出路径、单独确认后再删：安装目录 config.json、配置备份、日志、安装缓存与项目数据目录。
+function Get-PurgePaths($Scope) {
+    $items = [Collections.Generic.List[object]]::new()
+    foreach ($target in $Scope.Targets) {
+        $config = Join-Path $target.Dir 'config.json'
+        if (Test-Path -LiteralPath $config -PathType Leaf) { $items.Add(@{ Path = $config; Root = $target.Dir }) }
+    }
+    # 安装缓存 / 日志 / 状态与项目数据目录整树删除；两者都是本项目专用的固定路径。
+    foreach ($rootDir in @($script:Root, $script:AgpHome)) {
+        Assert-LocalPath $rootDir
+        if (Test-Path -LiteralPath $rootDir -PathType Container) {
+            $items.Add(@{ Path = $rootDir.TrimEnd('\'); Root = (Split-Path -Parent $rootDir) })
+        }
+    }
+    # IDE 插件的全局存储（配置备份、价格同步、更新缓存）跟随插件归属一并清除。
+    if ($Scope.Ide -and -not $Scope.OtherIde) {
+        $store = Join-Path (Get-IdeUserRoot) "User\globalStorage\$($script:IdeId)"
+        if (Test-Path -LiteralPath $store -PathType Container) { $items.Add(@{ Path = $store; Root = (Split-Path -Parent $store) }) }
+    }
+    return $items
+}
+
+# 只删列出的已知路径：目录先整树校验（遇到联接即中止），删完回读确认，避免报告成功却仍残留。
+function Invoke-PurgeData($Items) {
+    foreach ($item in @($Items)) {
+        $path = $item.Path
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        if (Test-Path -LiteralPath $path -PathType Container) {
+            Assert-LocalTree $path $item.Root
+            # -Recurse -Force 才能删掉只读的日志/缓存文件；上面的整树校验已排除联接，不会删到目录外
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+        } else {
+            Assert-LocalPath $path $item.Root
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+        }
+        if (Test-Path -LiteralPath $path) { throw ((T 'RestoreFailed') -f $path) }
+        Write-Dim ('  ' + $path)
+    }
+}
+
 # 与完整版共用下载与校验，但不清空旧缓存、不回退主分支 doctor，也不运行包内的安装向导。
 # Lite 区分外层资产名与包内目录：ide-lite-win-x64/ide 或 cli-lite-win-x64/cli。
 function Get-LitePackage([string]$Tag, [string]$Variant, [string]$Arch, $Checksums) {
@@ -1719,7 +1825,14 @@ function Invoke-Maintenance {
         foreach ($path in $plan.Remove.Keys) {
             if ($path -match '\.(dll|exe|[cm]js|vsix|lnk|ps1)$|[\\/](plugin|package)\.json$|\.agp-old-') { Write-Dim ('  ' + $path) }
         }
-        $planKey = if ($Lite) { 'LitePlan' } else { 'MaintainPlan' }
+        # -Purge 删除的是用户资产，必须先逐条列出再确认，不能混进程序文件清单
+        $purgeItems = @()
+        if ($Purge) {
+            $purgeItems = @(Get-PurgePaths $scope)
+            Write-Host (T 'PurgeData') -ForegroundColor White
+            foreach ($item in $purgeItems) { Write-Dim ('  ' + $item.Path) }
+        }
+        $planKey = if ($Purge) { 'PurgePlan' } elseif ($Lite) { 'LitePlan' } else { 'MaintainPlan' }
         Write-Host ((T $planKey) -f ($plan.Edits.Count + $plan.Shortcuts.Count), $plan.Remove.Count)
         if (-not $Yes -and (Read-Host (T 'ConfirmChange')) -notmatch '^\s*(y|yes|是|д|да)\s*$') {
             Write-Warn (T 'Cancelled')
@@ -1752,7 +1865,17 @@ function Invoke-Maintenance {
             if ($plan.Remove.Contains($acp) -and -not $scope.LiteFiles.ContainsKey($acp)) { Write-Warn (T 'CheckAcp'); break }
         }
         if (-not $Lite) {
-            Write-Ok (T 'Uninstalled')
+            $purged = $false
+            if ($Purge) {
+                # -Yes 已表示接受破坏性操作；否则在卸载完成后再单独确认一次
+                if ($Yes -or (Read-Host (T 'PurgeConfirm')) -match '^\s*(y|yes|是|д|да)\s*$') {
+                    Invoke-PurgeData $purgeItems
+                    $purged = $true
+                } else {
+                    Write-Warn (T 'PurgeKept')
+                }
+            }
+            Write-Ok (T $(if ($purged) { 'UninstalledPurged' } else { 'Uninstalled' }))
             $script:ExitCode = 0
             return
         }
@@ -1950,12 +2073,18 @@ if (-not $PSBoundParameters.Count -and [Environment]::UserInteractive) {
     $choice = Read-Host (T 'Mode')
     switch ($choice.Trim()) {
         '2' { $Lite = $true }
-        '3' { $Uninstall = $true }
+        '3' {
+            $Uninstall = $true
+            # 卸载默认保留配置与备份；只有明确选择才彻底清除
+            if ((Read-Host (T 'PurgeAsk')) -match '^\s*(y|yes|是|д|да)\s*$') { $Purge = $true }
+        }
         '1' { }
         ''  { }
         default { Write-Warn (T 'Cancelled'); return }
     }
 }
+# -Purge 只清用户数据，必须伴随卸载；单独给出时等价于 -Uninstall -Purge
+if ($Purge) { $Uninstall = $true }
 if (($ExtensionOnly -and ($Uninstall -or $Lite)) -or ($Lite -and $Uninstall)) {
     Write-Err (T 'ModeConflict')
     $script:ExitCode = 3

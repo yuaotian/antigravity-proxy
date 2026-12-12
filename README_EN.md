@@ -167,8 +167,14 @@ To pass parameters, add them at the end of the command, e.g. `... install-online
 | `-ProxyPort 7897` | Set the local proxy port (default: auto-detected) |
 | `-Yes` | Install without prompting |
 | `-ExtensionOnly` | Install only the IDE companion extension; patch and config are untouched (works while the IDE is running) |
+| `-Lite` | Lite only: restore the original entry points and remove the extension and DLL first, then deploy the build that never rewrites host files (keeps `config.json`) |
+| `-Uninstall` | Full uninstall: restore entry points, remove the IDE / desktop extensions, the DLL, guard copies and the launcher suite; settings and backups are kept |
+| `-Purge` | With `-Uninstall`: also delete `config.json`, config backups, logs, install cache and app data (cannot be undone) |
 
-> If the script cannot be downloaded, turn on "System Proxy" in your proxy app and try again. Fully quit the app you are installing for before deploying (not needed for `-ExtensionOnly`).
+Run without arguments to pick an action first: 1 full install / 2 Lite only / 3 uninstall / 0 exit. See [docs/lite-build.md](docs/lite-build.md) for the full vs Lite difference.
+
+> If the script cannot be downloaded, turn on "System Proxy" in your proxy app and try again. Fully quit the app you are installing for before deploying (not needed for `-ExtensionOnly`); uninstall and Lite migration also require the app and its updater to be closed.
+> Uninstall keeps `config.json`, config backups, logs and account data by default; add `-Purge` when you no longer need them.
 > The script works with Windows PowerShell 5.1 built into Windows 10 / 11, and with PowerShell 7.
 
 ### Option 3: Download a release package

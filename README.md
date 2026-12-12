@@ -167,8 +167,14 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 | `-ProxyPort 7897` | 指定本地代理端口（默认自动探测） |
 | `-Yes` | 不询问，直接安装 |
 | `-ExtensionOnly` | 只安装 IDE 配套插件，不动补丁与配置（IDE 运行中也可执行） |
+| `-Lite` | 只用 Lite：先恢复原入口并卸载插件与 DLL，再部署不改写宿主文件的精简版（保留 `config.json`） |
+| `-Uninstall` | 完全卸载：恢复原入口、卸载 IDE / 桌面插件、DLL、守护副本与启动器套件，保留配置与备份 |
+| `-Purge` | 配合 `-Uninstall`：连 `config.json`、配置备份、日志、安装缓存与项目数据一起删除（不可恢复） |
 
-> 获取脚本失败时，打开代理软件的「系统代理」后重试。部署前请先完全退出要安装的应用（`-ExtensionOnly` 除外）。
+不带参数运行会先让你选择：1 完整安装 / 2 只用 Lite / 3 完全卸载 / 0 退出。完整版与 Lite 的差异见 [docs/lite-build.md](docs/lite-build.md)。
+
+> 获取脚本失败时，打开代理软件的「系统代理」后重试。部署前请先完全退出要安装的应用（`-ExtensionOnly` 除外）；卸载与 Lite 迁移同样要求应用和更新程序都已退出。
+> 卸载默认保留 `config.json`、配置备份、日志与账号等用户数据；确认不再需要时再加 `-Purge`。
 > 脚本兼容 Windows 10 / 11 自带的 Windows PowerShell 5.1，也可在 PowerShell 7 中运行。
 
 ### 方式三：下载发布包

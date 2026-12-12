@@ -44,6 +44,7 @@ Lite 是只保留「代理核心」的构建：Winsock Hook、FakeIP、子进程
 
 - 不要给用 Lite 的 IDE 再装 Open VSX 上的完整版插件：插件自带完整版 `version.dll`，发现与 IDE 在用的不同时会提示「更新并重启 IDE」，确认后会换成完整版；
 - 完整版换 Lite：先在完整版的 `config.json` 里设置 `"ui": { "client_hook": false, "conversation_summary": false }`，重启一次应用，让完整版 DLL 还原它改过的入口并删除钩子脚本，再换成 Lite（Lite 不会清理这些改动）；
+- 这步还原也可以交给在线脚本：`install-online.ps1 -Lite` 会先做与「完全卸载」相同的恢复与清理（含入口、插件、DLL、守护副本），再部署 Lite 并校验 `config.json` 未被改动；反向清理用 `-Uninstall`（加 `-Purge` 才会删配置与数据）；
 - Lite 换完整版：用完整版的 `ide\` 覆盖即可；
 - Lite 与完整版同源同版本号，只是编译开关不同，`config.json` 通用，`ui.*` 在 Lite 中被忽略。
 
