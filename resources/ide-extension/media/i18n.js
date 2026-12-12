@@ -1021,6 +1021,10 @@
     "probe.http407": ["代理要求认证或账密错误（HTTP 407）", "The proxy requires authentication or the credentials are wrong (HTTP 407)", "Прокси требует аутентификацию или учётные данные неверны (HTTP 407)"],
     "probe.httpFail": ["代理无法建立隧道：HTTP {code}{reason}", "The proxy could not open a tunnel: HTTP {code}{reason}", "Прокси не смог создать туннель: HTTP {code}{reason}"],
     "probe.httpOk": ["HTTP CONNECT 隧道可用（{target}）", "HTTP CONNECT tunnel works ({target})", "Туннель HTTP CONNECT работает ({target})"],
+    "probe.backupFallbackOk": ["主地址不可达，备用 #{index}（{url}）可用：{detail}", "Primary unreachable; backup #{index} ({url}) works: {detail}", "Основной недоступен; резервный #{index} ({url}) работает: {detail}"],
+    "probe.allBackupsFailed": ["主地址与 {count} 个备用地址均不可达：{detail}", "Primary and {count} backup host(s) all unreachable: {detail}", "Основной и резервные ({count}) недоступны: {detail}"],
+    "probe.primaryTag": ["主", "Primary", "Осн."],
+    "probe.backupTag": ["备{index}", "Backup {index}", "Рез.{index}"],
 
     // ---------------- 本机代理扫描 ----------------
     "scan.sourceCurrent": ["当前配置", "current config", "текущая конфигурация"],
@@ -1039,6 +1043,10 @@
     "row.proxyTypeDesc": ["本地代理软件提供的协议；Clash / Mihomo 的混合端口两种都支持。", "The protocol your local proxy app provides; Clash / Mihomo mixed ports support both.", "Протокол вашей прокси-программы; смешанные порты Clash / Mihomo поддерживают оба."],
     "row.proxyHost": ["地址", "Host", "Адрес"],
     "row.proxyHostDesc": ["代理软件监听的地址，本机通常为 127.0.0.1。", "The address the proxy app listens on, usually 127.0.0.1.", "Адрес, который слушает прокси-программа, обычно 127.0.0.1."],
+    "row.proxyBackupHosts": ["备用地址", "Backup hosts", "Резервные адреса"],
+    "row.proxyBackupHostsPh": ["输入备用 IP 或 host:port 后回车，如 192.168.3.5", "Type a backup IP or host:port and press Enter, e.g. 192.168.3.5", "Введите резервный IP или host:port и нажмите Enter"],
+    "row.proxyBackupHostsDesc": ["主地址不可达时自动按顺序切换（适合多办公场地来回切）；只填 IP 将复用主端口与协议，也可填 host:port 或 socks5://host:port。", "Automatically falls back in order when the primary host is unreachable (great for switching offices). Enter an IP to reuse the primary port/protocol, or use host:port / socks5://host:port.", "Автоматически переключается по порядку при недоступности основного адреса (удобно при смене офисов). Можно указать только IP (порт и протокол унаследуются) либо host:port / socks5://host:port."],
+    "ui.promoteBackup": ["设为主地址", "Set as primary", "Сделать основным"],
     "row.proxyPort": ["端口", "Port", "Порт"],
     "row.proxyPortDesc": ["代理软件监听的端口；0 表示禁用代理（全部直连）。", "The port the proxy app listens on; 0 disables the proxy (everything goes direct).", "Порт прокси-программы; 0 отключает прокси (все соединения напрямую)."],
     "row.proxyAuth": ["认证", "Authentication", "Аутентификация"],

@@ -96,8 +96,11 @@ namespace Network {
         }
 
         // 协商认证（支持 AUTH_NONE 与 RFC 1929 AUTH_USERPASS）
+        inline bool NegotiateAuth(SOCKET tcpSock, const Core::ProxyEndpoint& endpoint, int sendTimeoutMs, int recvTimeoutMs) {
+            return Socks5Client::Authenticate(tcpSock, endpoint, sendTimeoutMs, recvTimeoutMs, "SOCKS5 UDP");
+        }
         inline bool NegotiateAuth(SOCKET tcpSock, const Core::ProxyConfig& config, int sendTimeoutMs, int recvTimeoutMs) {
-            return Socks5Client::Authenticate(tcpSock, config, sendTimeoutMs, recvTimeoutMs, "SOCKS5 UDP");
+            return NegotiateAuth(tcpSock, config.PrimaryEndpoint(), sendTimeoutMs, recvTimeoutMs);
         }
         // 说明：原 NegotiateNoAuth 已无调用方（UdpAssociate 统一走 NegotiateAuth，账密为空时等价 AUTH_NONE），按 YAGNI 移除。
 
@@ -109,7 +112,8 @@ namespace Network {
 
         // SOCKS5 UDP ASSOCIATE
         // - clientAddr/clientAddrLen 可为空：将使用 0.0.0.0:0 或 ::0:0（兼容多数实现）
-        inline bool UdpAssociate(SOCKET tcpSock, const sockaddr* clientAddr, int clientAddrLen, UdpAssociateResult* out) {
+        inline bool UdpAssociate(SOCKET tcpSock, const sockaddr* clientAddr, int clientAddrLen,
+                                 const Core::ProxyEndpoint& proxyEndpoint, UdpAssociateResult* out) {
             if (!out) return false;
             out->controlSock = tcpSock;
             out->relayAddrLen = 0;
@@ -123,7 +127,7 @@ namespace Network {
                 Core::Logger::Debug("SOCKS5 UDP: 开始 UDP Associate, sock=" + std::to_string((unsigned long long)tcpSock));
             }
 
-            if (!NegotiateAuth(tcpSock, config.proxy, sendTimeout, recvTimeout)) {
+            if (!NegotiateAuth(tcpSock, proxyEndpoint, sendTimeout, recvTimeout)) {
                 return false;
             }
 

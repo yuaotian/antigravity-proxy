@@ -149,36 +149,93 @@ function createNetDoctor(deps) {
       skipFrom(2);
       return finish();
     }
-    steps.push({ key: "config", status: "ok", code: "configOk", params: { host: proxy.host, port: proxy.port, type: proxy.type } });
+    const configStep = { key: "config", status: /** @type {StepStatus} */ ("ok"), code: "configOk", params: { host: proxy.host, port: proxy.port, type: proxy.type } };
+    steps.push(configStep);
 
-    // 3) 端口
-    const tcp = await probe(proxy, { tcpOnly: true, timeoutMs: 2000, t });
-    if (!tcp.ok) {
-      steps.push({ key: "port", status: "fail", code: tcp.stage === "config" ? "configInvalid" : "portClosed", message: tcp.message, params: { host: proxy.host, port: proxy.port } });
+    const candidates = typeof Core.getProxyCandidates === "function" ? Core.getProxyCandidates(fp) : [];
+    const hasBackups = candidates.length > 1;
+
+    // 3) 端口（配置了备用代理时并发探测全部候选，按主 → 备顺序取可达节点，避免主地址切场地不可达时误报异常）
+    if (!hasBackups) {
+      const tcp = await probe(proxy, { tcpOnly: true, timeoutMs: 2000, t });
+      if (!tcp.ok) {
+        steps.push({ key: "port", status: "fail", code: tcp.stage === "config" ? "configInvalid" : "portClosed", message: tcp.message, params: { host: proxy.host, port: proxy.port } });
+        skipFrom(3);
+        return finish();
+      }
+      steps.push({ key: "port", status: "ok", code: "portOk", params: { ms: tcp.latencyMs } });
+
+      // 4) 协议与隧道（带上用户配置的账密）
+      const creds = { username: String(fp.username || ""), password: String(fp.password || "") };
+      const full = await probe({ ...proxy, ...creds }, { timeoutMs: 6000, t });
+      if (full.ok) {
+        steps.push({ key: "protocol", status: "ok", code: "tunnelOk", params: { ms: full.latencyMs, type: proxy.type } });
+        return finish();
+      }
+      if (full.stage === "handshake") {
+        const alt = otherType(proxy.type);
+        const altRes = await probe({ ...proxy, type: alt, ...creds }, { timeoutMs: 6000, t });
+        if (altRes.ok) {
+          out.altType = alt;
+          steps.push({ key: "protocol", status: "fail", code: "protocolMismatch", message: full.message, params: { type: proxy.type, alt } });
+          return finish();
+        }
+        steps.push({ key: "protocol", status: "fail", code: "handshake", message: full.message });
+        return finish();
+      }
+      steps.push({ key: "protocol", status: "fail", code: full.stage === "auth" ? "auth" : "tunnel", message: full.message });
+      return finish();
+    }
+
+    const tcpResults = await Promise.all(candidates.map(async (ep, index) => {
+      const endpoint = { host: String(ep.host || ""), port: Number(ep.port), type: normType(ep.type) };
+      const tcp = await probe(endpoint, { tcpOnly: true, timeoutMs: 2000, t, skipBackups: true });
+      return { index, ep, endpoint, tcp };
+    }));
+    const reachable = tcpResults.filter((r) => r.tcp.ok);
+    if (!reachable.length) {
+      const primaryTcp = tcpResults[0].tcp;
+      steps.push({ key: "port", status: "fail", code: primaryTcp.stage === "config" ? "configInvalid" : "portClosed", message: primaryTcp.message, params: { host: proxy.host, port: proxy.port } });
       skipFrom(3);
       return finish();
     }
-    steps.push({ key: "port", status: "ok", code: "portOk", params: { ms: tcp.latencyMs } });
 
-    // 4) 协议与隧道（带上用户配置的账密）
-    const creds = { username: String(fp.username || ""), password: String(fp.password || "") };
-    const full = await probe({ ...proxy, ...creds }, { timeoutMs: 6000, t });
-    if (full.ok) {
-      steps.push({ key: "protocol", status: "ok", code: "tunnelOk", params: { ms: full.latencyMs, type: proxy.type } });
-      return finish();
-    }
-    if (full.stage === "handshake") {
-      const alt = otherType(proxy.type);
-      const altRes = await probe({ ...proxy, type: alt, ...creds }, { timeoutMs: 6000, t });
-      if (altRes.ok) {
-        out.altType = alt;
-        steps.push({ key: "protocol", status: "fail", code: "protocolMismatch", message: full.message, params: { type: proxy.type, alt } });
+    const firstReachable = reachable[0];
+    out.proxy = firstReachable.endpoint;
+    configStep.params = { host: firstReachable.endpoint.host, port: firstReachable.endpoint.port, type: firstReachable.endpoint.type };
+    steps.push({ key: "port", status: "ok", code: "portOk", params: { ms: firstReachable.tcp.latencyMs } });
+
+    // 4) 协议与隧道：按优先级依次验证可达候选，任一可用即判定代理链路健康
+    /** @type {{ item: typeof firstReachable, full: any } | null} */
+    let firstFailure = null;
+    for (const item of reachable) {
+      const creds = { username: String(item.ep.username || ""), password: String(item.ep.password || "") };
+      const full = await probe({ ...item.endpoint, ...creds }, { timeoutMs: 6000, t, skipBackups: true });
+      if (full.ok) {
+        out.proxy = item.endpoint;
+        configStep.params = { host: item.endpoint.host, port: item.endpoint.port, type: item.endpoint.type };
+        steps.push({ key: "protocol", status: "ok", code: "tunnelOk", params: { ms: full.latencyMs, type: item.endpoint.type } });
         return finish();
       }
-      steps.push({ key: "protocol", status: "fail", code: "handshake", message: full.message });
+      if (!firstFailure) firstFailure = { item, full };
+    }
+
+    const failItem = /** @type {{ item: typeof firstReachable, full: any }} */ (firstFailure).item;
+    const failRes = /** @type {{ item: typeof firstReachable, full: any }} */ (firstFailure).full;
+    const failCreds = { username: String(failItem.ep.username || ""), password: String(failItem.ep.password || "") };
+    if (failRes.stage === "handshake") {
+      const alt = otherType(failItem.endpoint.type);
+      const altRes = await probe({ ...failItem.endpoint, type: alt, ...failCreds }, { timeoutMs: 6000, t, skipBackups: true });
+      if (altRes.ok) {
+        out.proxy = failItem.endpoint;
+        out.altType = alt;
+        steps.push({ key: "protocol", status: "fail", code: "protocolMismatch", message: failRes.message, params: { type: failItem.endpoint.type, alt } });
+        return finish();
+      }
+      steps.push({ key: "protocol", status: "fail", code: "handshake", message: failRes.message });
       return finish();
     }
-    steps.push({ key: "protocol", status: "fail", code: full.stage === "auth" ? "auth" : "tunnel", message: full.message });
+    steps.push({ key: "protocol", status: "fail", code: failRes.stage === "auth" ? "auth" : "tunnel", message: failRes.message });
     return finish();
   }
 

@@ -220,6 +220,140 @@
     return { ok: true, start: Math.min(pa, pb), end: Math.max(pa, pb) };
   };
 
+  // 解析单条备用代理地址（与 src/core/Config.hpp ParseProxyBackupEntry 语义完全一致）：
+  // - 纯主机/IP（"192.168.3.5"、"::1"、"[::1]"）：继承主代理 type/port/auth
+  // - host:port（"192.168.3.5:7897"、"[::1]:7897"）：覆盖 host 与 port，继承 type/auth
+  // - 完整 URL（"socks5://[user:pass@]host[:port]"、"http://..."、"https://..." 按 http 处理）
+  const parseProxyBackupEntry = (raw, primaryProxy) => {
+    const s0 = trim(typeof raw === "string" ? raw : String(raw ?? ""));
+    if (!s0) return { ok: false, code: "emptyReason", reason: "为空" };
+    if (/[\s\x00-\x1f\x7f]/.test(s0)) return { ok: false, code: "backupProxyWhitespace", reason: "不能包含空格或控制字符" };
+
+    const base = primaryProxy && typeof primaryProxy === "object" ? primaryProxy : {};
+    const ep = {
+      host: "",
+      port: Number.isInteger(base.port) && base.port > 0 && base.port <= 65535 ? base.port : 7890,
+      type: toLower(trim(base.type)) === "http" ? "http" : "socks5",
+      username: typeof base.username === "string" ? base.username : "",
+      password: typeof base.password === "string" ? base.password : "",
+      hasExplicitPort: false,
+      hasExplicitType: false,
+      hasExplicitAuth: false,
+    };
+
+    let rest = s0;
+    const schemeIdx = rest.indexOf("://");
+    if (schemeIdx >= 0) {
+      let scheme = toLower(rest.slice(0, schemeIdx));
+      if (scheme === "https") scheme = "http";
+      if (scheme !== "socks5" && scheme !== "http") {
+        return { ok: false, code: "backupProxyScheme", reason: "协议仅支持 socks5:// 或 http://" };
+      }
+      ep.type = scheme;
+      ep.hasExplicitType = true;
+      rest = rest.slice(schemeIdx + 3);
+    }
+
+    if (rest.endsWith("/")) rest = rest.slice(0, -1);
+    if (!rest) return { ok: false, code: "backupProxyHostMissing", reason: "缺少主机地址" };
+    if (/[/?#]/.test(rest)) return { ok: false, code: "backupProxyPath", reason: "不能包含路径或查询参数" };
+
+    const atIdx = rest.lastIndexOf("@");
+    if (atIdx >= 0) {
+      const userInfo = rest.slice(0, atIdx);
+      rest = rest.slice(atIdx + 1);
+      if (!rest) return { ok: false, code: "backupProxyHostMissing", reason: "缺少主机地址" };
+      const colonIdx = userInfo.indexOf(":");
+      if (colonIdx < 0) {
+        ep.username = userInfo;
+        ep.password = "";
+      } else {
+        ep.username = userInfo.slice(0, colonIdx);
+        ep.password = userInfo.slice(colonIdx + 1);
+      }
+      ep.hasExplicitAuth = true;
+    }
+
+    const parsePortStrict = (pStr) => {
+      if (!/^[0-9]{1,5}$/.test(pStr)) return null;
+      const n = Number(pStr);
+      return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+    };
+
+    if (rest.startsWith("[")) {
+      const closeIdx = rest.indexOf("]");
+      if (closeIdx < 0) return { ok: false, code: "backupProxyIpv6Bracket", reason: "IPv6 缺少右括号 ]" };
+      ep.host = rest.slice(1, closeIdx);
+      if (!ep.host) return { ok: false, code: "backupProxyHostMissing", reason: "缺少主机地址" };
+      const tail = rest.slice(closeIdx + 1);
+      if (tail) {
+        if (!tail.startsWith(":")) return { ok: false, code: "backupProxyPortBad", reason: "端口格式非法（需 1-65535）" };
+        const p = parsePortStrict(tail.slice(1));
+        if (p == null) return { ok: false, code: "backupProxyPortBad", reason: "端口格式非法（需 1-65535）" };
+        ep.port = p;
+        ep.hasExplicitPort = true;
+      }
+    } else {
+      const firstColon = rest.indexOf(":");
+      const lastColon = rest.lastIndexOf(":");
+      if (firstColon < 0) {
+        ep.host = rest;
+      } else if (firstColon !== lastColon) {
+        // 裸 IPv6 地址（多个冒号），端口继承主代理
+        ep.host = rest;
+      } else {
+        ep.host = rest.slice(0, firstColon);
+        if (!ep.host) return { ok: false, code: "backupProxyHostMissing", reason: "缺少主机地址" };
+        const p = parsePortStrict(rest.slice(firstColon + 1));
+        if (p == null) return { ok: false, code: "backupProxyPortBad", reason: "端口格式非法（需 1-65535）" };
+        ep.port = p;
+        ep.hasExplicitPort = true;
+      }
+    }
+
+    if (!ep.host) return { ok: false, code: "backupProxyHostMissing", reason: "缺少主机地址" };
+    return { ok: true, endpoint: ep };
+  };
+
+  // 返回完整去重后的代理候选列表（下标 0 为主代理，1..N 为有效备用代理）
+  const getProxyCandidates = (proxy) => {
+    if (!proxy || typeof proxy !== "object") return [];
+    const host = trim(proxy.host);
+    const port = normalizeInt(proxy.port, 0);
+    const type = toLower(trim(proxy.type)) === "http" ? "http" : "socks5";
+    const username = typeof proxy.username === "string" ? proxy.username : "";
+    const password = typeof proxy.password === "string" ? proxy.password : "";
+    if (!host || !Number.isInteger(port) || port <= 0 || port > 65535) return [];
+
+    const keyOf = (e) => `${toLower(e.type)}|${toLower(e.host)}|${e.port}|${e.username}|${e.password}`;
+    const primary = { host, port, type, username, password, isPrimary: true, backupIndex: 0 };
+    const list = [primary];
+    const seen = new Set([keyOf(primary)]);
+
+    const backups = Array.isArray(proxy.backup_hosts) ? proxy.backup_hosts : [];
+    let backupNo = 0;
+    for (const raw of backups) {
+      const rc = parseProxyBackupEntry(raw, primary);
+      if (!rc.ok) continue;
+      const ep = rc.endpoint;
+      const k = keyOf(ep);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      backupNo += 1;
+      list.push({
+        host: ep.host,
+        port: ep.port,
+        type: ep.type,
+        username: ep.username,
+        password: ep.password,
+        isPrimary: false,
+        backupIndex: backupNo,
+        raw: trim(raw),
+      });
+    }
+    return list;
+  };
+
   // -------------------------
   // 枚举取值（UI 下拉与校验共用，避免多处硬编码）
   // -------------------------
@@ -250,7 +384,7 @@
       arch: "x64",
     },
     log_level: "info",
-    proxy: { host: "127.0.0.1", port: 7890, type: "socks5", username: "", password: "" },
+    proxy: { host: "127.0.0.1", port: 7890, type: "socks5", username: "", password: "", backup_hosts: [] },
     fake_ip: { enabled: true, cidr: "198.18.0.0/15" },
     timeout: { connect: 5000, send: 5000, recv: 5000 },
     updates: {
@@ -360,6 +494,9 @@
     }
     out.proxy.username = typeof p.username === "string" ? p.username : (typeof p.user === "string" ? p.user : "");
     out.proxy.password = typeof p.password === "string" ? p.password : (typeof p.pass === "string" ? p.pass : "");
+    out.proxy.backup_hosts = Array.isArray(p.backup_hosts)
+      ? Array.from(new Set(normalizeStringArray(p.backup_hosts)))
+      : deepClone(base.proxy.backup_hosts);
 
     // fake_ip
     const fip = j.fake_ip && typeof j.fake_ip === "object" ? j.fake_ip : {};
@@ -479,6 +616,7 @@
     outProxy.type = form.proxy.type;
     outProxy.username = form.proxy.username ?? "";
     outProxy.password = form.proxy.password ?? "";
+    outProxy.backup_hosts = deepClone(Array.isArray(form.proxy.backup_hosts) ? form.proxy.backup_hosts : []);
 
     // fake_ip
     const outFakeIp = ensureObjIn(out, "fake_ip");
@@ -539,6 +677,14 @@
     bool: ["必须为布尔值", "must be a boolean", "должно быть логическим значением"],
     proxyPortRange: ["proxy.port 必须为 0-65535 的整数", "proxy.port must be an integer from 0 to 65535", "proxy.port должен быть целым числом от 0 до 65535"],
     proxyPortZero: ["proxy.port=0 将禁用代理（全部直连）", "proxy.port=0 disables the proxy (everything goes direct)", "proxy.port=0 отключает прокси (все соединения напрямую)"],
+    backupProxyBad: ["备用代理地址无效：{reason}", "Invalid backup proxy: {reason}", "Неверный резервный прокси: {reason}"],
+    backupProxyDup: ["与主代理或前序备用代理重复（后端会自动去重）", "duplicate of primary or an earlier backup proxy (deduplicated by DLL)", "дублирует основной или предыдущий резервный прокси (DLL уберёт дубль)"],
+    backupProxyWhitespace: ["不能包含空格或控制字符", "must not contain whitespace or control characters", "не должен содержать пробелы или управляющие символы"],
+    backupProxyScheme: ["协议仅支持 socks5:// 或 http://", "scheme must be socks5:// or http://", "поддерживаются только протоколы socks5:// и http://"],
+    backupProxyHostMissing: ["缺少主机地址", "missing host address", "отсутствует адрес хоста"],
+    backupProxyPath: ["不能包含路径或查询参数", "must not include path or query", "не должен содержать путь или параметры запроса"],
+    backupProxyIpv6Bracket: ["IPv6 缺少右括号 ]", "IPv6 address is missing closing ]", "в адресе IPv6 отсутствует закрывающая ]"],
+    backupProxyPortBad: ["端口格式非法（需 1-65535）", "invalid port (must be 1-65535)", "неверный порт (нужен 1-65535)"],
     cidrBad: ["CIDR 格式错误：{reason}", "Invalid CIDR: {reason}", "Неверный CIDR: {reason}"],
     positiveMs: ["必须为正整数（毫秒）", "must be a positive integer (milliseconds)", "должно быть положительным целым (миллисекунды)"],
     nonNegativeMs: ["必须为 0 或正整数（毫秒）", "must be 0 or a positive integer (milliseconds)", "должно быть 0 или положительным целым (миллисекунды)"],
@@ -622,6 +768,26 @@
     if (!Number.isInteger(pp) || pp < 0 || pp > 65535) err("proxy.port", "proxyPortRange");
     if (Number.isInteger(pp) && pp === 0) warn("proxy.port", "proxyPortZero");
     if (!["socks5", "http"].includes(form.proxy.type)) err("proxy.type", "fieldMustBe", { field: "proxy.type", values: "socks5/http" });
+    {
+      const seenBackups = new Set();
+      if (trim(form.proxy.host) && Number.isInteger(pp) && pp > 0 && pp <= 65535) {
+        seenBackups.add(`${toLower(form.proxy.type)}|${toLower(trim(form.proxy.host))}|${pp}|${form.proxy.username ?? ""}|${form.proxy.password ?? ""}`);
+      }
+      (form.proxy.backup_hosts || []).forEach((s, i) => {
+        const rc = parseProxyBackupEntry(s, form.proxy);
+        if (!rc.ok) {
+          err(`proxy.backup_hosts[${i}]`, "backupProxyBad", { reason: why(rc) });
+          return;
+        }
+        const ep = rc.endpoint;
+        const k = `${toLower(ep.type)}|${toLower(ep.host)}|${ep.port}|${ep.username}|${ep.password}`;
+        if (seenBackups.has(k)) {
+          warn(`proxy.backup_hosts[${i}]`, "backupProxyDup");
+        } else {
+          seenBackups.add(k);
+        }
+      });
+    }
 
     // fake ip
     if (typeof form.fake_ip.enabled !== "boolean") err("fake_ip.enabled", "bool");
@@ -826,6 +992,8 @@
     isValidIPv6,
     parseCidr,
     parsePortRange,
+    parseProxyBackupEntry,
+    getProxyCandidates,
     // schema
     ENUMS,
     DEFAULT_VERSION,

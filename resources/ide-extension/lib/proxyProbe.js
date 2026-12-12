@@ -15,6 +15,15 @@
 const net = require("net");
 const I18n = require("../media/i18n");
 
+/** 兼容开发目录 / IDE VSIX / 桌面插件三种目录布局加载共享配置核心 */
+function loadConfigCore() {
+  for (const spec of ["./config-core", "../media/config-core", "../../shared/config-core"]) {
+    try { return require(spec); } catch { /* try next */ }
+  }
+  return null;
+}
+const ConfigCore = loadConfigCore();
+
 const DEFAULT_TARGET = Object.freeze({ host: "www.gstatic.com", port: 443 });
 // 未传入翻译函数时使用简体中文（与单元测试、历史行为一致）
 const DEFAULT_T = I18n.createT("zh-cn");
@@ -92,11 +101,11 @@ class SocketReader {
 }
 
 /**
- * @param {ProxySettings} proxy
- * @param {{ tcpOnly?: boolean, timeoutMs?: number, target?: { host: string, port: number }, t?: Translate }} [opts]
- * @returns {Promise<ProbeResult>}
+ * @param {ProxySettings & { backup_hosts?: string[] }} proxy
+ * @param {{ tcpOnly?: boolean, timeoutMs?: number, target?: { host: string, port: number }, t?: Translate, skipBackups?: boolean }} [opts]
+ * @returns {Promise<ProbeResult & { fallbackIndex?: number, activeProxy?: ProxySettings, candidates?: Array<{ isPrimary: boolean, index: number, url: string, ok: boolean, latencyMs: number, message: string, stage: string }> }>}
  */
-function probeProxy(proxy, opts = {}) {
+function probeSingleProxy(proxy, opts = {}) {
   const started = Date.now();
   const timeoutMs = opts.timeoutMs ?? 6000;
   const target = opts.target ?? DEFAULT_TARGET;
@@ -152,6 +161,74 @@ function probeProxy(proxy, opts = {}) {
       }
     });
   });
+}
+
+/**
+ * 探测代理连通性；若配置了 proxy.backup_hosts，并发探测主地址与全部备用地址并汇总结果。
+ * @param {ProxySettings & { backup_hosts?: string[] }} proxy
+ * @param {{ tcpOnly?: boolean, timeoutMs?: number, target?: { host: string, port: number }, t?: Translate, skipBackups?: boolean }} [opts]
+ */
+async function probeProxy(proxy, opts = {}) {
+  const candidates = (!opts.skipBackups && ConfigCore && proxy && Array.isArray(proxy.backup_hosts) && proxy.backup_hosts.length > 0)
+    ? ConfigCore.getProxyCandidates(proxy)
+    : [];
+  if (candidates.length <= 1) {
+    return probeSingleProxy(proxy, opts);
+  }
+
+  const t = opts.t ?? DEFAULT_T;
+  const formatUrl = (/** @type {any} */ c) => {
+    const h = String(c.host || "").includes(":") && !String(c.host || "").startsWith("[") ? `[${c.host}]` : c.host;
+    return `${c.type}://${h}:${c.port}`;
+  };
+
+  const results = await Promise.all(candidates.map(async (c, idx) => {
+    const r = await probeSingleProxy(c, opts);
+    return {
+      isPrimary: idx === 0,
+      index: idx,
+      url: formatUrl(c),
+      proxy: c,
+      ok: r.ok,
+      stage: r.stage,
+      latencyMs: r.latencyMs,
+      message: r.message,
+    };
+  }));
+
+  const summaryList = results.map(({ proxy: _p, ...rest }) => rest);
+  if (results[0].ok) {
+    return {
+      ok: true,
+      stage: results[0].stage,
+      latencyMs: results[0].latencyMs,
+      message: results[0].message,
+      fallbackIndex: 0,
+      activeProxy: results[0].proxy,
+      candidates: summaryList,
+    };
+  }
+
+  const firstOk = results.find((r, idx) => idx > 0 && r.ok);
+  if (firstOk) {
+    return {
+      ok: true,
+      stage: firstOk.stage,
+      latencyMs: firstOk.latencyMs,
+      message: t("probe.backupFallbackOk", { index: firstOk.index, url: firstOk.url, detail: firstOk.message }),
+      fallbackIndex: firstOk.index,
+      activeProxy: firstOk.proxy,
+      candidates: summaryList,
+    };
+  }
+
+  return {
+    ok: false,
+    stage: results[0].stage,
+    latencyMs: results[0].latencyMs,
+    message: t("probe.allBackupsFailed", { count: results.length - 1, detail: results[0].message }),
+    candidates: summaryList,
+  };
 }
 
 /** @param {string} stage @param {Translate} t */

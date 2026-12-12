@@ -134,3 +134,67 @@ test("proxy.type 写成 https 时按 http 处理（与 DLL / doctor 一致；保
   assert.equal(Core.normalizeForm({ proxy: { type: " HTTPS " } }).proxy.type, "http");
   assert.equal(Core.normalizeForm({ proxy: { type: "socks5" } }).proxy.type, "socks5");
 });
+
+test("proxy.backup_hosts：规范化、解析、去重、校验与导出往返一致", () => {
+  const raw = {
+    proxy: {
+      host: "192.168.1.10",
+      port: 7890,
+      type: "socks5",
+      username: "u1",
+      password: "p1",
+      backup_hosts: [
+        " 192.168.2.20 ",
+        "10.0.0.2:7897",
+        "http://10.0.0.3:8080",
+        "https://bob:pw@10.0.0.4:8443/",
+        "[::1]:10808",
+        "::1",
+        "192.168.2.20",
+      ],
+    },
+  };
+  const form = Core.normalizeForm(raw);
+  assert.deepEqual(form.proxy.backup_hosts, [
+    "192.168.2.20",
+    "10.0.0.2:7897",
+    "http://10.0.0.3:8080",
+    "https://bob:pw@10.0.0.4:8443/",
+    "[::1]:10808",
+    "::1",
+  ]);
+  const { errors, warnings } = Core.validateForm(form);
+  assert.deepEqual(errors, {});
+  assert.deepEqual(warnings, {});
+
+  const candidates = Core.getProxyCandidates(form.proxy);
+  assert.equal(candidates.length, 7);
+  assert.equal(candidates[0].isPrimary, true);
+  assert.equal(candidates[1].host, "192.168.2.20");
+  assert.equal(candidates[1].port, 7890);
+  assert.equal(candidates[1].type, "socks5");
+  assert.equal(candidates[1].username, "u1");
+  assert.equal(candidates[2].host, "10.0.0.2");
+  assert.equal(candidates[2].port, 7897);
+  assert.equal(candidates[3].type, "http");
+  assert.equal(candidates[4].type, "http");
+  assert.equal(candidates[4].username, "bob");
+  assert.equal(candidates[4].password, "pw");
+  assert.equal(candidates[5].host, "::1");
+  assert.equal(candidates[5].port, 10808);
+  assert.equal(candidates[6].host, "::1");
+  assert.equal(candidates[6].port, 7890);
+
+  const exported = Core.exportObject(form, raw);
+  assert.deepEqual(exported.proxy.backup_hosts, form.proxy.backup_hosts);
+  assert.deepEqual(Core.normalizeForm(exported).proxy.backup_hosts, form.proxy.backup_hosts);
+
+  // 非法项与重复项校验
+  const bad = Core.defaultForm();
+  bad.proxy.backup_hosts = ["127.0.0.1", "ftp://1.2.3.4:21", "10.0.0.1:70000", "10.0.0.1/bad"];
+  const vBad = Core.validateForm(bad);
+  assert.ok(vBad.warnings["proxy.backup_hosts[0]"]);
+  assert.ok(vBad.errors["proxy.backup_hosts[1]"]);
+  assert.ok(vBad.errors["proxy.backup_hosts[2]"]);
+  assert.ok(vBad.errors["proxy.backup_hosts[3]"]);
+});
