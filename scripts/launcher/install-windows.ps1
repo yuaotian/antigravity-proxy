@@ -415,14 +415,14 @@ function Get-AntigravityDirCandidates {
     Get-Process -Name "Antigravity", "Antigravity IDE" -ErrorAction SilentlyContinue | ForEach-Object {
         try { if ($_.Path) { & $add (Split-Path -Parent $_.Path) } } catch { }
     }
-    $candidates = @(
+    $candidates = @(@(
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity"),
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"),
         (Join-Path $env:LOCALAPPDATA "Antigravity"),
         (Join-Path $env:ProgramFiles "Antigravity"),
         (Join-Path $env:ProgramFiles "Antigravity IDE"),
-        (Join-Path ${env:ProgramFiles(x86)} "Antigravity")
-    )
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Antigravity" })
+    ) | Where-Object { $_ })
     foreach ($dir in $candidates) { & $add $dir }
     # 注册表：逐条检查全部名称含 Antigravity 的条目（原先只取第一条，第一条恰好是无关软件时会漏掉真正的安装）
     foreach ($rootKey in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*", "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*")) {
@@ -491,18 +491,44 @@ function Find-AntigravityDir([bool]$AllowDialog = $false) {
     return ""
 }
 
+# 解析符号链接 / shim 的真实位置。WinGet（以及 scoop 等包管理器）把可执行文件放进
+# Links 之类的目录并软链到 Packages\<hash>\，补丁必须放到真实目录才生效。
+# 解析失败时原样返回。
+function Resolve-RealPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        $target = $item.Target
+        if ($target) {
+            if ($target -is [array]) { $target = $target[0] }
+            if (-not [string]::IsNullOrWhiteSpace($target)) {
+                # 相对 target 要相对链接所在目录解析：[IO.Path]::GetFullPath 用的是进程 CWD，不对
+                if (-not [IO.Path]::IsPathRooted($target)) {
+                    $target = Join-Path (Split-Path -Parent $item.FullName) $target
+                }
+                $target = [IO.Path]::GetFullPath($target)
+                if (Test-Path -LiteralPath $target) { return $target }
+            }
+        }
+    } catch { }
+    return $Path
+}
+
 # 探测 agy.exe CLI 命令行主程序目录
 function Find-AgyDir([bool]$AllowDialog = $false) {
     if (Test-Path -LiteralPath $AgyPathFile) {
         $saved = (Get-Content -LiteralPath $AgyPathFile -Raw -Encoding UTF8).Trim()
         if (-not [string]::IsNullOrWhiteSpace($saved) -and (Test-Path (Join-Path $saved "agy.exe"))) {
-            return $saved
+            return (Split-Path -Parent (Resolve-RealPath (Join-Path $saved "agy.exe")))
         }
     }
 
     $cmd = Get-Command "agy.exe" -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) {
-        $pDir = Split-Path -Parent $cmd.Source
+        # WinGet 的 Links 目录里是软链，真实文件在 Packages\<hash>\；
+        # 直接用 Source 的父目录会把补丁装进 shim 目录，运行中的进程不会加载。
+        $realExe = Resolve-RealPath $cmd.Source
+        $pDir = Split-Path -Parent $realExe
         if (Test-Path (Join-Path $pDir "agy.exe")) {
             return $pDir
         }
