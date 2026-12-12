@@ -1,9 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Antigravity-Proxy Windows 在线安装：自动检测已安装的 Antigravity 产品，下载对应 Release 包，
-    校验后解压到本机母本目录，再调用包内 doctor.ps1 完成部署。
+    Antigravity-Proxy Windows 在线安装与维护：完整版、只用 Lite、完全卸载，或仅安装 IDE 插件。
 
 .DESCRIPTION
+    无参数时显示操作菜单：1 完整安装（默认），2 只用 Lite，3 完全卸载，0 退出。
+    维护模式须先退出客户端与更新程序。脚本先列出范围和候选文件，确认后才改动；共享组件范围冲突时停止。
+
     一行命令（在 PowerShell 中粘贴执行，经 wget.la 镜像获取本脚本）：
 
       [Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
@@ -24,17 +26,25 @@
     指定版本（如 2.5 或 v2.5.1），默认安装最新版本。
 
 .PARAMETER Product
-    只安装指定产品：ide（Antigravity IDE）、desktop（Antigravity）、cli（Antigravity CLI）或 all。
-    默认检测到多个时询问。
+    限定产品：ide（Antigravity IDE）、desktop（Antigravity）、cli（Antigravity CLI）或 all。
+    完整安装默认检测到多个时询问；卸载和 Lite 默认处理所有已知安装。
 
 .PARAMETER InstallDir
-    手动指定安装目录（与主程序同级），跳过自动检测。
+    限定安装目录（与主程序同级）；维护时仍检查是否存在共用同一插件的其它安装。
 
 .PARAMETER ProxyPort
     透传给 doctor.ps1：本地代理端口，默认自动探测。
 
 .PARAMETER Yes
-    不询问，直接安装全部检测到的产品。
+    跳过普通确认，不跳过归属、占用或恢复校验。单独使用仍按完整版安装。
+
+.PARAMETER Uninstall
+    完全退出相关应用后，恢复原入口并卸载本项目的脚本、插件、补丁和守护副本。保留配置与非程序备份。
+    默认处理全部已知安装，也可用 Product / InstallDir 限定范围。脚本加载后无需下载发布包。
+
+.PARAMETER Lite
+    先在安装目录外核验 Lite 发布包，再执行与卸载相同的恢复与清理，最后只部署 Lite。
+    保留已有 config.json（ProxyPort 仅用于首次生成），不安装或推荐配套插件。与 Uninstall、ExtensionOnly 互斥。
 
 .PARAMETER ExtensionOnly
     只安装 Antigravity IDE 配套插件：下载 Release 中的插件 VSIX（校验后）并用 IDE 命令行安装，
@@ -58,7 +68,9 @@ param(
     [switch]$ExtensionOnly,
     [string]$ExtensionsDir = "",
     [string]$UserDataDir = "",
-    [string]$InjectedProxy = ""
+    [string]$InjectedProxy = "",
+    [switch]$Uninstall,
+    [switch]$Lite
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,6 +109,24 @@ foreach ($cultureName in @([Globalization.CultureInfo]::CurrentUICulture.Name, [
 }
 
 $script:Msg = @{
+    Mode            = @('操作：1 完整安装（默认） / 2 只用 Lite / 3 完全卸载 / 0 退出', 'Action: 1 Full install (default) / 2 Lite only / 3 Uninstall / 0 Exit', 'Действие: 1 Полная установка (по умолчанию) / 2 Только Lite / 3 Удалить / 0 Выход')
+    ModeConflict    = @('请只选择一种操作：-Uninstall、-Lite 或 -ExtensionOnly。', 'Choose exactly one mode: -Uninstall, -Lite or -ExtensionOnly.', 'Выберите один режим: -Uninstall, -Lite или -ExtensionOnly.')
+    UninstallTitle  = @('完全卸载 Antigravity Proxy', 'Uninstall Antigravity Proxy', 'Удаление Antigravity Proxy')
+    LiteTitle       = @('只用 Lite：恢复宿主后部署精简版', 'Lite only: restore the original application first', 'Только Lite: сначала восстановить приложение')
+    MaintainPlan    = @('恢复 {0} 项；清理 {1} 个程序文件或登记。保留用户配置与非程序备份。', 'Restore {0} items; remove {1} program files or registrations. Keep settings and data backups.', 'Восстановить: {0}; удалить файлов и записей: {1}. Настройки и резервные копии данных сохранятся.')
+    LitePlan        = @('恢复 {0} 项；核对 {1} 个候选文件或登记。保留配置、备份及与 Lite 包一致的文件。', 'Restore {0} items; check {1} files or registrations. Preserve settings, backups and matching Lite files.', 'Восстановить: {0}; проверить файлов и записей: {1}. Настройки, копии и совпадающие файлы Lite сохранятся.')
+    ConfirmChange   = @('将移除上述目标的现有代理组件，确认继续？[y/N]', 'Remove existing proxy components for these targets? [y/N]', 'Удалить компоненты прокси для указанных приложений? [y/N]')
+    Busy            = @('请先退出相关应用、等待更新结束并检查文件权限或变更：{0}', 'Close the app, wait for updates and check for changes or locked files: {0}', 'Закройте приложение, дождитесь обновления и проверьте доступ к файлам: {0}')
+    UnsafePath      = @('路径越界、含链接或目标有歧义，已停止：{0}', 'Unsafe, linked or ambiguous path: {0}', 'Недопустимый или неоднозначный путь или ссылка: {0}')
+    NotOurs         = @('归属不明，已保留：{0}', 'Unverified ownership; preserved: {0}', 'Неизвестное происхождение, сохранено: {0}')
+    Shared          = @('与未选中的安装共用组件，请核对范围后一起处理：{0}', 'Shared with another installation. Review and include all affected targets: {0}', 'Общий компонент. Проверьте список и выберите все связанные установки: {0}')
+    InvalidJson     = @('清单 JSON 结构异常。', 'Invalid JSON manifest.', 'Некорректный JSON.')
+    InvalidData     = @('清单或归档格式异常：{0}', 'Invalid manifest or archive: {0}', 'Повреждён манифест или архив: {0}')
+    Restoring       = @('正在还原：{0}', 'Restoring: {0}', 'Восстановление: {0}')
+    RestoreFailed   = @('原入口、恢复记录或清理结果未通过校验，已停止。请检查备份和文件：{0}', 'Restoration or removal could not be verified. Check backups and files: {0}', 'Проверка восстановления или удаления не пройдена. Проверьте копии и файлы: {0}')
+    LiteInvalid     = @('未找到匹配且可校验的 Lite 包或组件，已停止：{0}', 'Missing or invalid Lite package or component: {0}', 'Пакет или компонент Lite отсутствует или не прошёл проверку: {0}')
+    Uninstalled     = @('完全卸载复查通过。已保留配置和非程序备份。', 'Uninstall verified. Settings and data backups retained.', 'Удаление проверено. Настройки и резервные копии данных сохранены.')
+    CheckAcp        = @('请核对外部编辑器中的 ACP 命令，避免继续引用已移除的包装器。', 'Check external editors for ACP commands pointing to the removed wrapper.', 'Проверьте ссылки на удалённую обёртку ACP во внешних редакторах.')
     Title           = @("Antigravity Proxy 在线安装", "Antigravity Proxy online installer", "Онлайн-установка Antigravity Proxy")
     SystemProxy     = @("系统代理", "system proxy", "системный прокси")
     ProxyUse        = @("下载优先使用本地代理：{0}（来自 {1}）", "Downloading via local proxy first: {0} (from {1})", "Загрузка сначала через локальный прокси: {0} (из {1})")
@@ -401,9 +431,10 @@ function Resolve-ReleaseTag {
     return [string]$release.tag_name
 }
 
-# 校验清单（v2.5 起随 Release 发布）：取不到只告警不阻断；取到后逐个资产比对，不一致则换源
+# 旧版安装允许缺清单；Lite 迁移会移除旧组件，缺少校验依据时必须在清理前中止。
 function Get-ReleaseChecksums([string]$Tag) {
     if ($script:ReleaseAssets.Count -gt 0 -and $script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+        if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
         Write-Warn (T "SumsMissing")
         return $null
     }
@@ -413,6 +444,7 @@ function Get-ReleaseChecksums([string]$Tag) {
         return "not a checksum list"
     }
     if (-not $result) {
+        if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
         Write-Warn (T "SumsMissing")
         return $null
     }
@@ -522,7 +554,7 @@ function Get-PeArch([string]$Path) {
     }
 }
 
-function Find-ProductDir($Def) {
+function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) {
     $candidates = New-Object System.Collections.Generic.List[string]
     # 正在运行的进程最能代表用户实际使用的安装
     Get-Process -Name $Def.Proc -ErrorAction SilentlyContinue | ForEach-Object {
@@ -533,16 +565,22 @@ function Find-ProductDir($Def) {
             ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
     }
     foreach ($d in $Def.Dirs) { $candidates.Add($d) }
+    # 普通安装保留原有首选目录；维护时还要检查同一产品的其它安装。
+    foreach ($d in $ExtraDirs) { $candidates.Add($d) }
 
     # ~/.gemini/bin 下的 agy.exe 由 IDE 下载并自动更新（IDE 的 version.dll 会注入它），不单独部署
     $ideManaged = Join-Path $env:USERPROFILE ".gemini"
     foreach ($dir in $candidates) {
         if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        if ($AllMatches -and $dir -notmatch '^[A-Za-z]:[\\/].') { continue }
         $dir = $dir.TrimEnd('\')
         if (Test-PathUnder $dir $ideManaged) { continue }
-        if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) { return $dir }
+        if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) {
+            if (-not $AllMatches) { return $dir }
+            $dir
+        }
     }
-    return ""
+    if (-not $AllMatches) { return "" }
 }
 
 function Read-JsonSafe([string]$Path) {
@@ -653,6 +691,1086 @@ function Remove-OldPackages([string]$KeepTag) {
 }
 
 # ---------------------------------------------------------------------------
+# 卸载和 Lite 迁移共用的本地维护逻辑。在线入口也可以是内存中的脚本块，不能依赖仓库里的其它文件。
+# ---------------------------------------------------------------------------
+
+$script:AgpHome = Join-Path $env:USERPROFILE '.gemini\antigravity-proxy'
+$script:IdeId = 'yuaotian.antigravity-proxy'
+$script:ObsoleteId = '^yuaotian\.antigravity-proxy-\d+(?:\.\d+)+(?:[-+][a-z0-9.-]+)?$'
+$script:DesktopId = 'antigravity-proxy-monitor'
+$script:Utf8Strict = [Text.UTF8Encoding]::new($false, $true)
+
+# 安装记录和插件登记只能作为线索。所有写入都要在已选根目录内，拒绝系统目录、联接及符号链接。
+function Assert-LocalPath([string]$Path, [string]$Parent = '') {
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($full -notmatch '^[A-Za-z]:\\[^:]+$' -or
+        $full -match '[. ](\\|$)' -or (Test-PathUnder $full $env:SystemRoot)) { throw ((T 'UnsafePath') -f $Path) }
+    if ($Parent) {
+        $rootDir = [IO.Path]::GetFullPath($Parent).TrimEnd('\')
+        if ($full -eq $rootDir -or -not (Test-PathUnder $full $rootDir)) { throw ((T 'UnsafePath') -f $Path) }
+    }
+    for ($p = $full; $p.Length -gt 3; $p = [IO.Path]::GetDirectoryName($p)) {
+        # 每个插件文件都要复查祖先，直接读属性避免逐层重复调用 PowerShell 提供程序。不存在的路径属性为 -1。
+        $attrs = [IO.FileInfo]::new($p).Attributes
+        if ([int]$attrs -ne -1 -and ($attrs -band [IO.FileAttributes]::ReparsePoint)) {
+            throw ((T 'UnsafePath') -f $p)
+        }
+    }
+}
+
+# 先检查一层再下钻，避免 -Recurse 穿过插件目录内的联接。
+function Assert-LocalTree([string]$Dir, [string]$Parent) {
+    Assert-LocalPath $Dir $Parent
+    $resolved = (Resolve-Path -LiteralPath $Dir).ProviderPath
+    if ($resolved -ne [IO.Path]::GetFullPath($Dir)) { throw ((T 'UnsafePath') -f $Dir) }
+    foreach ($item in Get-ChildItem -LiteralPath $Dir -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ((T 'UnsafePath') -f $item.FullName) }
+        if ($item.PSIsContainer) { Assert-LocalTree $item.FullName $Dir }
+    }
+}
+
+function Get-MaintenanceTargets($State) {
+    # 与 doctor 的发现范围对齐，但不把注册表路径或 state 里的 source_dir 直接传给清理函数。
+    $extra = @((Join-Path $env:LOCALAPPDATA 'Antigravity'))
+    if (${env:ProgramFiles(x86)}) {
+        foreach ($name in @('Antigravity', 'Antigravity IDE', 'Antigravity CLI')) { $extra += Join-Path ${env:ProgramFiles(x86)} $name }
+    }
+    foreach ($record in @($State.sources)) {
+        if ($record.install_dir -match '^[a-z]:[\\/].') { $extra += [IO.Path]::GetFullPath($record.install_dir) }
+    }
+    foreach ($key in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+        $entries = Get-ItemProperty -Path "$key\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue
+        foreach ($entry in $entries) {
+            $dir = ([string]$entry.InstallLocation).Trim().Trim('"')
+            if ($entry.DisplayName -notlike '*Antigravity*' -or $dir -notmatch '^[a-z]:[\\/][^:*?"<>|]+$') { continue }
+            try { $dir = [IO.Path]::GetFullPath($dir); Assert-LocalPath $dir } catch { continue }
+            $extra += $dir
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                $extra += @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+            }
+        }
+    }
+    $explicit = if ($InstallDir) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { '' }
+    $seen = @{}
+    foreach ($def in $script:ProductDefs) {
+        $dirs = @(Find-ProductDir $def -AllMatches -ExtraDirs $extra)
+        # 不给 IDE 托管的 agy 新增部署；只有历史手动指定过该目录且仍有补丁时，才单列为维护目标。
+        if ($def.Key -eq 'cli') {
+            $managed = Join-Path $env:USERPROFILE '.gemini\bin'
+            if ($managed -in @($State.sources | Where-Object { $_.variant -eq 'cli' } | ForEach-Object { $_.install_dir }) -and
+                (Test-Path -LiteralPath (Join-Path $managed 'agy.exe') -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $managed 'antigravity_proxy.dll') -PathType Leaf)) { $dirs += $managed }
+        }
+        if ($explicit -and (Test-Path -LiteralPath (Join-Path $explicit $def.Exe) -PathType Leaf)) { $dirs += $explicit }
+        foreach ($dir in $dirs) {
+            $full = [IO.Path]::GetFullPath($dir).TrimEnd('\')
+            if ($seen.ContainsKey($full)) {
+                if ($seen[$full] -ne $def.Key -and (-not $explicit -or $full -eq $explicit)) { throw ((T 'UnsafePath') -f $full) }
+                continue
+            }
+            $seen[$full] = $def.Key
+            # 旧启动器还会同步内置 bin；仅当有旧补丁时才纳入，避免给未部署的内置 CLI 新增补丁。
+            if ($def.Key -ne 'cli') {
+                $bin = Join-Path $full 'resources\app\extensions\antigravity\bin'
+                if ((Test-Path -LiteralPath (Join-Path $bin 'antigravity_proxy.dll') -PathType Leaf) -or
+                    (Test-Path -LiteralPath (Join-Path $bin 'dbghelp.dll') -PathType Leaf)) { $extra += $bin }
+            }
+            New-Target $def $full
+        }
+    }
+}
+
+function Assert-MaintenanceIdle($Scope) {
+    foreach ($target in $Scope.Targets) {
+        Assert-LocalPath $target.Dir
+        Assert-LocalPath (Join-Path $target.Dir $target.Def.Exe) $target.Dir
+        if (-not (Test-Path -LiteralPath (Join-Path $target.Dir $target.Def.Exe) -PathType Leaf)) { throw ((T 'InstallDirBad') -f $target.Dir) }
+        if (@(Get-RunningFrom $target).Count) { throw ((T 'Busy') -f $target.Dir) }
+    }
+    # 安装器结束前恢复器仍可能补写旧 DLL；维护模式即使指定 -Yes 也不强退任何进程。
+    if ($Scope.Desktop) {
+        $filter = "(Name='powershell.exe' OR Name='pwsh.exe') AND CommandLine LIKE '%restore-after-update.ps1%' OR Name='node.exe' AND CommandLine LIKE '%antigravity-proxy-monitor%server.js%' OR ExecutablePath LIKE '%antigravity-updater%'"
+        if (Get-CimInstance -ClassName Win32_Process -Filter $filter) { throw ((T 'Busy') -f 'Antigravity') }
+    }
+}
+
+# 读取原始 UTF-8 文本（包括 BOM）。恢复时不能把整个宿主清单反序列化再写出。
+function Read-ManagedText([string]$Path, [long]$MaxBytes = 16MB) {
+    Assert-LocalPath $Path
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt $MaxBytes) { throw ((T 'InvalidData') -f $Path) }
+    return $script:Utf8Strict.GetString([IO.File]::ReadAllBytes($Path))
+}
+
+# 只切分顶层成员，跳过字符串里的逗号、括号和转义。保留原文，避免修改嵌套同名键和其它插件的数据。
+function Get-JsonMembers([string]$Text) {
+    $json = $Text.TrimStart([char]0xfeff)
+    if ($json -notmatch '^\s*[\[{]') { throw (T 'InvalidJson') }
+    # 解析器的原始错误可能包含整份用户配置，错误信息只报告清单异常。
+    try { $null = ConvertFrom-Json -InputObject $json -ErrorAction Stop } catch { throw (T 'InvalidJson') }
+    $depth = 0
+    foreach ($tok in [regex]::Matches($Text, '"(?:[^"\\]|\\.)*"|[{}\[\],]')) {
+        if ($tok.Value[0] -eq '"') { continue }
+        if ($tok.Value -in @('{','[')) {
+            if ($depth -eq 0) { $start = $tok.Index + 1; $isObject = $tok.Value -eq '{' }
+            $depth++
+            continue
+        }
+        if ($depth -eq 1) {
+            $raw = $Text.Substring($start, $tok.Index - $start)
+            if ($raw.Trim()) {
+                $key = ''
+                $prefix = 0
+                if ($isObject) {
+                    $field = [regex]::Match($raw, '^\s*"((?:[^"\\]|\\.)*)"\s*:\s*')
+                    if (-not $field.Success) { throw (T 'InvalidJson') }
+                    $key = $field.Groups[1].Value.Replace('\/', '/')
+                    $prefix = $field.Length
+                }
+                [pscustomobject]@{ Key = $key; Raw = $raw; Value = $raw.Substring($prefix); At = $start + $prefix }
+            }
+            $start = $tok.Index + 1
+        }
+        if ($tok.Value -ne ',') { $depth-- }
+    }
+}
+
+# 对齐 ClientHookLogic.hpp，只认归档顶层已打包的 package.json，拒绝越界或过大的记录。
+function Read-DesktopPackage([string]$Path) {
+    Assert-LocalPath $Path
+    $bad = (T 'InvalidData') -f $Path
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.ReadUInt32() -ne 4) { throw $bad }
+        $headerSize = [long]$reader.ReadUInt32()
+        $payload = [long]$reader.ReadUInt32()
+        $length = [long]$reader.ReadUInt32()
+        if ($length -lt 1 -or $length -gt 32MB -or $payload -lt ($length + 4) -or $headerSize -lt ($payload + 4)) { throw $bad }
+        $header = $script:Utf8Strict.GetString($reader.ReadBytes($length)) | ConvertFrom-Json
+        $pkg = $header.files.'package.json'
+        if ($pkg.unpacked -or $pkg.offset -isnot [string] -or $pkg.offset -notmatch '^\d{1,15}$' -or
+            ($pkg.size -isnot [long] -and $pkg.size -isnot [int]) -or $pkg.size -le 0 -or $pkg.size -gt 1MB) { throw $bad }
+        $offset = 8L + $headerSize + [long]$pkg.offset
+        if ($offset + $pkg.size -gt $reader.BaseStream.Length) { throw $bad }
+        $reader.BaseStream.Position = $offset
+        $bytes = $reader.ReadBytes($pkg.size)
+        if ($bytes.Length -ne $pkg.size) { throw $bad }
+        return [pscustomobject]@{ Offset = $offset; Text = $script:Utf8Strict.GetString($bytes); Header = $header; Size = $reader.BaseStream.Length }
+    } finally { $reader.Dispose() }
+}
+
+# 同目录副本校验后再原子替换。ASAR 只在副本上等长恢复，写入中断不会损坏现有文件。
+function Write-RestoredJson([string]$Path, [string]$Before, [string]$After, $Archive = $null, [switch]$BackupOnce) {
+    Assert-LocalPath $Path
+    $null = ConvertFrom-Json -InputObject $After.TrimStart([char]0xfeff) -ErrorAction Stop
+    $tmp = $Path + '.agp-' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $previous = $tmp + '.previous'
+    $bad = (T 'RestoreFailed') -f $Path
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    try {
+        if ($Archive) {
+            $bytes = $script:Utf8Strict.GetBytes($After)
+            if ($bytes.Length -ne $script:Utf8Strict.GetByteCount($Before)) { throw $bad }
+            [IO.File]::Copy($Path, $tmp)
+            $copy = Read-DesktopPackage $tmp
+            if ($copy.Offset -ne $Archive.Offset -or $copy.Size -ne $Archive.Size -or -not $copy.Text.Equals($Before)) { throw $bad }
+            $fs = [IO.File]::Open($tmp, 'Open', 'Write', 'None')
+            try {
+                $fs.Position = $copy.Offset
+                $fs.Write($bytes, 0, $bytes.Length)
+                $fs.Flush($true)
+            } finally { $fs.Dispose() }
+            if (-not (Read-DesktopPackage $tmp).Text.Equals($After)) { throw $bad }
+        } else {
+            if (-not (Read-ManagedText $Path).Equals($Before)) { throw $bad }
+            if ($BackupOnce) {
+                # Sidecar 属于共享配置；沿用 sidecarConfig.js 每日首次修改前的备份规则。
+                $bak = $Path + '.bak-agp-' + (Get-Date -Format 'yyyyMMdd')
+                if (-not (Test-Path -LiteralPath $bak)) { [IO.File]::Copy($Path, $bak) }
+            }
+            [IO.File]::WriteAllText($tmp, $After, $script:Utf8Strict)
+        }
+        if (-not $hash -or (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $hash) { throw $bad }
+        [IO.File]::Replace($tmp, $Path, $previous)
+        try {
+            $back = if ($Archive) { (Read-DesktopPackage $Path).Text } else { Read-ManagedText $Path }
+            if (-not $back.Equals($After)) { throw $bad }
+        } catch {
+            [IO.File]::Replace($previous, $Path, [NullString]::Value)
+            throw $bad
+        }
+        Remove-Item -LiteralPath $previous -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp -PathType Leaf) { Remove-Item -LiteralPath $tmp -Force }
+    }
+}
+
+# 预检和实际删除之间可能有应用更新。只删除仍与预览一致的文件；目录只尝试删空目录。
+function Add-Removal($Plan, [string]$Root, [string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    Assert-LocalPath $Path $Root
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw ((T 'UnsafePath') -f $Path) }
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if (-not $hash) { throw ((T 'Busy') -f $Path) }
+    $Plan.Remove[$Path] = @{ Parent = $Root; Hash = $hash }
+}
+
+# 文件名本身不作为归属证明；只读源码生成的头注释，绝不运行残留脚本。
+function Add-HookRemoval($Plan, [string]$Dir, [string]$Name) {
+    $path = Join-Path $Dir $Name
+    # PatchFileUtil 的原子写若在替换前中断，可能只留下带相同头注释的临时副本。
+    $tmp = "$path.agp-tmp"
+    if ((Test-Path -LiteralPath $tmp -PathType Leaf) -and (Read-ManagedText $tmp 1MB) -match '^\uFEFF?//[^\r\n]*antigravity-proxy[^\r\n]*version\.dll') {
+        Add-Removal $Plan $Dir $tmp
+    }
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $text = Read-ManagedText $path 1MB
+    if ($text -notmatch '^(?:\uFEFF)?//[^\r\n]*antigravity-proxy[^\r\n]*version\.dll' -and
+        $text -notmatch '(?m)^// agp-original-main: ') { throw ((T 'NotOurs') -f $path) }
+    Add-Removal $Plan $Dir $path
+    if ($text -cmatch '(?m)^// agp-original-main: ([^\r\n]+)') { return $Matches[1] }
+}
+
+# 两份原入口记录均存在时必须一致。仅还原本项目的 main，不把旧版本的整份清单写回新客户端。
+function Add-EntryRestore($Plan, [string]$Path, [string]$Marker, [string]$Backup, [switch]$Asar) {
+    $bad = (T 'RestoreFailed') -f $Path
+    $archive = $null
+    if ($Asar) {
+        $archive = Read-DesktopPackage $Path
+        $text = $archive.Text
+        $expected = '../agp-m.cjs'
+    } else {
+        $text = Read-ManagedText $Path 1MB
+        $expected = './out/agp-summary-entry.mjs'
+    }
+    try { $pkg = ConvertFrom-Json -InputObject $text.TrimStart([char]0xfeff) } catch { throw $bad }
+    if ($pkg -isnot [pscustomobject]) { throw $bad }
+    if ($pkg.main -cne $expected) {
+        # 已升级的宿主可能只剩过期备份；仍引用本项目脚本的非标准入口交给用户检查。
+        if (($null -ne $pkg.main -and $pkg.main -isnot [string]) -or [string]$pkg.main -match 'agp-(summary-entry|summary-hook|client-hook|client-entry|m)\.[cm]?js') { throw $bad }
+        return
+    }
+    $field = @(Get-JsonMembers $text | Where-Object { $_.Key -ceq 'main' })
+    if ($field.Count -ne 1 -or -not $field[0].Value.StartsWith('"' + $expected + '"', [StringComparison]::Ordinal)) { throw $bad }
+    # 两种入口记录都不参与启动，按保留策略留在原位置。
+    $original = $Marker
+    if (Test-Path -LiteralPath $Backup -PathType Leaf) {
+        Assert-LocalPath $Backup
+        $saved = Read-JsonSafe $Backup
+        if ($saved.main -is [string] -and (-not $Asar -or $saved.agpClientHook -eq 1)) {
+            if ($Marker -and $Marker -cne $saved.main) { throw $bad }
+            if ($Asar -or -not $Marker) { $original = $saved.main }
+        }
+    }
+    if (-not $original -or $original.Contains('..') -or $original -match '(^|/)agp-(summary-entry|summary-hook|client-hook|client-entry|m)\.[cm]?js$') { throw $bad }
+    $pad = 0
+    if ($Asar) {
+        # agp-m.backup.json 只记原始 main；和 RestoreAsarMain 一样校验引号后的填充，保持归档长度不变。
+        $relative = $original -creplace '^\./', ''
+        if ($relative.Length -gt 200 -or $relative -cnotmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:js|mjs|cjs)$') { throw $bad }
+        $node = $archive.Header
+        foreach ($part in $relative.Split('/')) { $node = $node.files.$part }
+        if (-not $node -or $null -eq $node.size) { throw $bad }
+        if ($node.unpacked) {
+            $unpacked = Join-Path "$Path.unpacked" $relative
+            Assert-LocalPath $unpacked "$Path.unpacked"
+            if (-not (Test-Path -LiteralPath $unpacked -PathType Leaf)) { throw $bad }
+        }
+        $pad = $original.Length - $expected.Length
+        if ($pad -lt 0 -or -not $field[0].Value.StartsWith('"' + $expected + '"' + (' ' * $pad), [StringComparison]::Ordinal)) { throw $bad }
+    } else {
+        if ($original -cnotmatch '^\./out/([A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|mjs|cjs))$' -or $Matches[1].Length -gt 64) { throw $bad }
+        $appDir = Split-Path -Parent $Path
+        $file = Join-Path $appDir $original
+        Assert-LocalPath $file $appDir
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw $bad }
+    }
+    $at = $field[0].At
+    $after = $text.Substring(0, $at) + '"' + $original + '"' + $text.Substring($at + $expected.Length + 2 + $pad)
+    if ((ConvertFrom-Json -InputObject $after.TrimStart([char]0xfeff)).main -cne $original) { throw $bad }
+    if ($Asar) {
+        # 归档带有原始清单的摘要时，用它再排除从其它客户端版本拿到的过期入口记录。
+        $integrity = $archive.Header.files.'package.json'.integrity
+        if ($integrity.algorithm -eq 'SHA256' -and $integrity.hash -and
+            (Get-Sha256Hex $script:Utf8Strict.GetBytes($after)) -ne $integrity.hash) { throw $bad }
+    }
+    $Plan.Edits.Add(@{ Path = $Path; Before = $text; After = $after; Archive = $archive })
+}
+
+function Add-HostRestore($Plan, $Target) {
+    if ($Target.Def.Key -eq 'cli') { return }
+    $res = Join-Path $Target.Dir 'resources'
+    $app = Join-Path $res 'app'
+    $pkg = Join-Path $app 'package.json'
+    $count = $Plan.Remove.Count
+    if ($Target.Def.Key -eq 'ide') {
+        $out = Join-Path $app 'out'
+        $marker = Add-HookRemoval $Plan $out 'agp-summary-entry.mjs'
+        $null = Add-HookRemoval $Plan $out 'agp-summary-hook.cjs'
+        if (Test-Path -LiteralPath $pkg -PathType Leaf) {
+            Add-EntryRestore $Plan $pkg $marker "$pkg.agp-backup"
+        } elseif ($count -ne $Plan.Remove.Count) { throw ((T 'RestoreFailed') -f $pkg) }
+        return
+    }
+    $asar = Join-Path $res 'app.asar'
+    $marker = Add-HookRemoval $Plan $res 'agp-m.cjs'
+    $null = Add-HookRemoval $Plan $res 'agp-client-hook.cjs'
+    if (Test-Path -LiteralPath $asar -PathType Leaf) {
+        Add-EntryRestore $Plan $asar $marker (Join-Path $res 'agp-m.backup.json') -Asar
+    }
+    # overlay 和 asar 可能存在切换中断的残留。只撤销带本项目标记的覆盖清单，先清清单再清脚本。
+    if (Test-Path -LiteralPath $pkg) {
+        Assert-LocalPath $pkg $res
+        $overlay = Read-JsonSafe $pkg
+        if ($overlay.agpClientHook -eq 1 -and $overlay.main -ceq 'agp-client-entry.cjs') {
+            Add-Removal $Plan $app $pkg
+        } elseif ($overlay.agpClientHook -or $overlay.main -match 'agp-' -or
+            (Test-Path -LiteralPath (Join-Path $app 'agp-client-entry.cjs')) -or (Test-Path -LiteralPath (Join-Path $app 'agp-client-hook.cjs'))) {
+            throw ((T 'NotOurs') -f $pkg)
+        }
+    }
+    $null = Add-HookRemoval $Plan $app 'agp-client-entry.cjs'
+    $null = Add-HookRemoval $Plan $app 'agp-client-hook.cjs'
+    if ($count -ne $Plan.Remove.Count) {
+        if (-not (Test-Path -LiteralPath $asar -PathType Leaf)) { throw ((T 'RestoreFailed') -f $asar) }
+        if ($Plan.Remove.Contains($pkg) -or $Plan.Remove.Contains((Join-Path $app 'agp-client-entry.cjs'))) { $Plan.EmptyDirs[$app] = $res }
+    }
+}
+
+# 只认本项目构建时留下的组合标识。version.dll / dbghelp.dll 是常用文件名，不能按名称或架构直接删。
+function Test-ProjectBinary([string]$Path, [string]$Name) {
+    Assert-LocalPath $Path
+    if ((Get-Item -LiteralPath $Path -Force).Length -gt 64MB -or (Get-PeArch $Path) -notin @('x64','x86')) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 64 -or $bytes[0] -ne 77 -or $bytes[1] -ne 90) { return $false }
+    $pe = [BitConverter]::ToInt32($bytes, 60)
+    if ($pe -lt 64 -or $pe -gt ($bytes.Length - 6) -or [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { return $false }
+    # 同时识别源码中的窄字符日志与 UTF-16 文件名，始终只读二进制，不加载待卸载的模块。
+    $text = [Text.Encoding]::ASCII.GetString($bytes).Replace([string][char]0, '')
+    switch ($Name) {
+        'dbghelp.dll' { return $text.Contains('\antigravity_proxy.dll') -and $text.Contains('\dbghelp.dll') }
+        'agy-acp-proxy.exe' { return $text.Contains('agy-acp-proxy') -and $text.Contains('antigravity_proxy.dll') }
+        'AntigravityLauncher.exe' { return $text.Contains('Antigravity-Proxy') -and $text.Contains('app_path.txt') }
+        default { return $text.Contains('Antigravity-Proxy DLL') -and ($text.Contains('AntigravityProxy_LogFileMutex') -or $text.Contains('antigravity-proxy-logs')) }
+    }
+}
+
+function Test-ProjectVsix([string]$Path) {
+    Assert-LocalPath $Path
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $metadata = $zip.GetEntry('extension/package.json')
+        if (-not $metadata -or $metadata.Length -gt 1MB) { return $false }
+        $reader = [IO.StreamReader]::new($metadata.Open())
+        try { $id = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        return ($id.publisher -eq 'yuaotian' -and $id.name -eq 'antigravity-proxy')
+    } finally { $zip.Dispose() }
+}
+
+function Get-PatchNames([string]$Variant) {
+    if ($Variant -eq 'cli') { return @('dbghelp.dll','antigravity_proxy.dll','agy-acp-proxy.exe') }
+    return @('version.dll')
+}
+
+# 旧副本可能是此前被替换的第三方文件；按和当前文件相同的规则逐个核验，永远不把它当成原版还原。
+function Add-PatchRemovals($Plan, [string]$Dir, [string[]]$Names, [switch]$Active) {
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
+    Assert-LocalPath $Dir
+    foreach ($name in $Names) {
+        $pattern = '^' + [regex]::Escape($name) + '(?:\.agp-old-(?:\d{14}|\d{17})|\.doctor-[a-f0-9]{8}\.tmp|\.agp-\d+-\d+\.tmp|\.agp-(?:tmp|restore))?$'
+        foreach ($item in Get-ChildItem -LiteralPath $Dir -File -Filter "$name*" -Force) {
+            if ($item.Name -notmatch $pattern) { continue }
+            $path = $item.FullName
+            $ours = if ($name.EndsWith('.vsix')) { Test-ProjectVsix $path } else { Test-ProjectBinary $path $name }
+            if (-not $ours -and $Plan.PayloadHashes.Count) {
+                $ours = $Plan.PayloadHashes[(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash] -eq $name
+            }
+            if (-not $ours) {
+                if ($Active -and $item.Name -eq $name) { throw ((T 'NotOurs') -f $path) }
+                $Plan.Preserved.Add($path)
+                continue
+            }
+            Add-Removal $Plan $Dir $path
+        }
+    }
+}
+
+# 精确剔除所选记录，其它成员沿用原始 JSON（包括长整数和未知字段），数组即使只剩一项也仍是数组。
+function Remove-JsonRows([string]$Text, [scriptblock]$Drop) {
+    $rows = @(Get-JsonMembers $Text)
+    $keep = @(foreach ($row in $rows) { if (-not (& $Drop $row)) { $row.Raw } })
+    if ($keep.Count -eq $rows.Count) { return $Text }
+    $open = $Text.IndexOfAny([char[]]'[{')
+    return $Text.Substring(0, $open + 1) + ($keep -join ',') + $Text.Substring($Text.TrimEnd().Length - 1)
+}
+
+function Add-RegistryEdit($Plan, [string]$Path, [string]$Key, [scriptblock]$Drop) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $text = Read-ManagedText $Path
+    if ($Key -eq 'sidecars' -and -not $text.Contains($script:DesktopId)) { return }
+    try { $members = @(Get-JsonMembers $text | Where-Object { $_.Key -ceq $Key }) }
+    catch { throw ((T 'InvalidData') -f $Path) }
+    if (-not $members.Count) { return }
+    if ($members.Count -ne 1) { throw ((T 'InvalidData') -f $Path) }
+    $member = $members[0]
+    $opening = if ($Key -eq 'sidecars') { '{' } else { '[' }
+    if (-not $member.Value.StartsWith($opening)) { throw ((T 'InvalidData') -f $Path) }
+    $clean = Remove-JsonRows $member.Value $Drop
+    if ($clean -ceq $member.Value) { return }
+    $after = $text.Substring(0, $member.At) + $clean + $text.Substring($member.At + $member.Value.Length)
+    $Plan.Edits.Add(@{ Path = $Path; Before = $text; After = $after; BackupOnce = ($Key -eq 'sidecars') })
+}
+
+function Get-ExtensionRoots($Targets) {
+    # 与 IdeExtensionPrompt.cpp 的路径优先级相同，既支持便携模式，也支持 IDE 已经卸掉的残留。
+    if ($ExtensionsDir) { return [IO.Path]::GetFullPath($ExtensionsDir).TrimEnd('\') }
+    if ($env:VSCODE_PORTABLE) { return (Join-Path $env:VSCODE_PORTABLE 'extensions') }
+    $folders = @(foreach ($target in $Targets) {
+        if ($target.Def.Key -ne 'ide') { continue }
+        $productJson = Read-JsonSafe (Join-Path $target.Dir 'resources\app\product.json')
+        $folder = [string]$productJson.dataFolderName
+        if (-not $folder -or $folder -match '[\\/:*?"<>|]' -or $folder -in @('.','..')) { $folder = '.antigravity-ide' }
+        $folder
+    })
+    if ($folders.Count -eq 0) { $folders = @('.antigravity-ide') }
+    foreach ($folder in ($folders | Sort-Object -Unique)) { Join-Path $env:USERPROFILE "$folder\extensions" }
+}
+
+# 以安装清单标识核对插件。只移除打包的程序目录和入口；配置、未知顶层文件、插件数据均留在原处。
+function Add-PluginFiles($Plan, [string]$Dir, [switch]$Desktop) {
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
+    $parent = Split-Path -Parent $Dir
+    Assert-LocalTree $Dir $parent
+    # 上次卸载后用户额外放的非程序文件可能让目录保留下来；不要把它重新视为已安装插件。
+    $entries = @(Get-ChildItem -LiteralPath $Dir -Force)
+    if (-not @($entries | Where-Object { $_.Name -in @('plugin.json','package.json','server.js','extension.js','hooks.json') }).Count) {
+        Add-PatchRemovals $Plan (Join-Path $Dir 'payload') @('version.dll','agy-acp-proxy.exe') -Active
+        Add-PatchRemovals $Plan (Join-Path $Dir 'payload\desktop-plugin\payload') @('version.dll') -Active
+        return
+    }
+    if ($Desktop) {
+        $metadata = Read-JsonSafe (Join-Path $Dir 'plugin.json')
+        if ($metadata.name -cne $script:DesktopId) { throw ((T 'NotOurs') -f $Dir) }
+        $folders = @('assets','media','payload','rules','shared','sidecars')
+        $top = '^(?:plugin\.json|mcp_config\.json|hooks\.json|rules\.json|panel-desktop\.css|(?:server|ui-builder|desktop-bridge|usage-client|desktop-summary|activity-tools|activity-hook|proxy-console|panel-bridge|patch-guard|self-update)\.js)$'
+    } else {
+        $metadata = Read-JsonSafe (Join-Path $Dir 'package.json')
+        if ($metadata.publisher -ne 'yuaotian' -or $metadata.name -ne 'antigravity-proxy') { throw ((T 'NotOurs') -f $Dir) }
+        $folders = @('lib','media','payload')
+        $top = '^(?:extension\.js|package(?:\.nls(?:\.[a-z-]+)?)?\.json|license\.txt|readme(?:\.[a-z-]+)?\.md|changelog\.md|\.vsixmanifest)$'
+    }
+    foreach ($item in $entries) {
+        if ($item.PSIsContainer -and $item.Name -in $folders) {
+            $Plan.EmptyDirs[$item.FullName] = $Dir
+            foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force -Recurse) {
+                if ($child.PSIsContainer) { $Plan.EmptyDirs[$child.FullName] = $Dir; continue }
+                # 即使用户把自定义配置或笔记留在资源目录，也不按扩展名一概删除。
+                if ($child.Extension -notmatch '^\.(?:js|cjs|mjs|css|ttf|woff2?|png|svg|html|dll|exe)$' -and
+                    $child.FullName -notmatch '\\(?:i18n-dict\\[a-z-]+\.json|payload\\config\.json|(?:plugin|mcp_config|hooks|sidecar)\.json|(?:AGENTS|README)\.md|(?:LICENSE(?:-CODE)?|README)\.txt)$') { continue }
+                if ($child.Extension -in @('.dll','.exe')) {
+                    if ($child.Name -notin @('version.dll','agy-acp-proxy.exe') -or $child.Directory.Name -ne 'payload') { throw ((T 'NotOurs') -f $child.FullName) }
+                    $Plan.PayloadHashes[(Get-FileHash -LiteralPath $child.FullName -Algorithm SHA256).Hash] = $child.Name
+                }
+                Add-Removal $Plan $Dir $child.FullName
+            }
+        } elseif (-not $item.PSIsContainer -and $item.Name -match $top) { Add-Removal $Plan $Dir $item.FullName }
+    }
+    $Plan.EmptyDirs[$Dir] = $parent
+}
+
+function Add-IdeExtensions($Plan, $Scope) {
+    $ide = @($Scope.AllTargets | Where-Object { $_.Def.Key -eq 'ide' })
+    foreach ($rootDir in Get-ExtensionRoots $ide) {
+        if (-not (Test-Path -LiteralPath $rootDir -PathType Container)) { continue }
+        Assert-LocalPath $rootDir
+        $dirs = @{}
+        $list = Join-Path $rootDir 'extensions.json'
+        $obsolete = Join-Path $rootDir '.obsolete'
+        $pending = $false
+        if (Test-Path -LiteralPath $obsolete -PathType Leaf) {
+            $pending = @(Get-JsonMembers (Read-ManagedText $obsolete) | Where-Object { $_.Key -match $script:ObsoleteId }).Count -gt 0
+        }
+        $registered = $false
+        if (Test-Path -LiteralPath $list) {
+            $text = Read-ManagedText $list
+            if ($text.TrimStart([char]0xfeff).TrimStart()[0] -ne '[') { throw ((T 'InvalidData') -f $list) }
+            foreach ($row in Get-JsonMembers $text) {
+                $entry = $row.Raw | ConvertFrom-Json
+                if ($entry.identifier.id -ne $script:IdeId) { continue }
+                $registered = $true
+                $path = [string]$entry.location.fsPath
+                if (-not $path -and $entry.relativeLocation) { $path = Join-Path $rootDir $entry.relativeLocation }
+                if ($path) {
+                    $path = [IO.Path]::GetFullPath($path).TrimEnd('\')
+                    if ((Split-Path -Parent $path) -ne $rootDir -or
+                        ((Split-Path -Leaf $path) -notmatch $script:ObsoleteId -and (Split-Path -Leaf $path) -ne $script:IdeId)) { throw ((T 'UnsafePath') -f $path) }
+                    $dirs[$path] = $true
+                }
+            }
+        }
+        # .obsolete 只代表待删除；即使已不在活动清单中，旧版本的两层 DLL 也要核对。
+        foreach ($dir in Get-ChildItem -LiteralPath $rootDir -Directory -Force -Filter "$($script:IdeId)*") {
+            if ($dir.Name -eq $script:IdeId -or $dir.Name -match $script:ObsoleteId) { $dirs[$dir.FullName] = $true }
+        }
+        if ($registered -or $pending -or $dirs.Count) {
+            $before = $Plan.Remove.Count
+            foreach ($dir in $dirs.Keys) { Add-PluginFiles $Plan $dir }
+            if (-not $registered -and -not $pending -and $Plan.Remove.Count -eq $before) { continue }
+            if (-not $Scope.Ide -or $Scope.OtherIde) { throw ((T 'Shared') -f $rootDir) }
+            $owner = $ide | Where-Object { $rootDir -in @(Get-ExtensionRoots @($_)) } | Select-Object -First 1
+            $Plan.Extensions.Add(@{ RootDir = $rootDir; IdeDir = [string]$owner.Dir; Registered = ($registered -and $Plan.Remove.Count -gt $before) })
+        }
+    }
+}
+
+# 先用 IDE 支持的卸载接口；没有宿主或旧版不支持时仅注销这个 ID。随后仍检查待删版本及其实际文件。
+function Unregister-IdeExtension($Extension) {
+    $dir = $Extension.RootDir
+    if ($Extension.Registered -and $Extension.IdeDir) {
+        # 与 desktop-link-core.js 一致，只走 IDE 自带命令行，路径以数组传递，不经 cmd 拼接。
+        $exe = Join-Path $Extension.IdeDir 'Antigravity IDE.exe'
+        $cli = Join-Path $Extension.IdeDir 'resources\app\out\cli.js'
+        Assert-LocalPath $cli $Extension.IdeDir
+        if ((Test-Path -LiteralPath $cli -PathType Leaf) -and (Get-AuthenticodeSignature -LiteralPath $exe).Status -eq 'Valid') {
+            $cliArgs = @('--extensions-dir', $dir)
+            if ($UserDataDir) { $cliArgs += @('--user-data-dir', [IO.Path]::GetFullPath($UserDataDir)) }
+            $prev = $ErrorActionPreference
+            $oldNodeMode = $env:ELECTRON_RUN_AS_NODE
+            try {
+                $ErrorActionPreference = 'Continue'
+                $env:ELECTRON_RUN_AS_NODE = '1'
+                $help = & $exe $cli --help 2>&1 | Out-String
+                if ($LASTEXITCODE -eq 0 -and $help -match '--uninstall-extension\b') {
+                    & $exe $cli --uninstall-extension $script:IdeId @cliArgs 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw ((T 'RestoreFailed') -f $dir) }
+                }
+            } finally {
+                $env:ELECTRON_RUN_AS_NODE = $oldNodeMode
+                $ErrorActionPreference = $prev
+            }
+        }
+    }
+    foreach ($name in @('extensions.json','.obsolete')) {
+        $path = Join-Path $dir $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $text = Read-ManagedText $path
+        if ($name -eq 'extensions.json') {
+            $clean = Remove-JsonRows $text { param($r) ($r.Raw | ConvertFrom-Json).identifier.id -eq $script:IdeId }
+        } else {
+            $clean = Remove-JsonRows $text { param($r) $r.Key -match $script:ObsoleteId }
+        }
+        if ($clean -cne $text) { Write-RestoredJson $path $text $clean }
+    }
+}
+
+# 用户级守护和安装目录相互独立，单独卸载 DLL 后它们可能补回完整版。这里只清程序与失效登记。
+function Add-CompanionCleanup($Plan, $Scope) {
+    if ($Scope.Ide -or ($Scope.Desktop -and $Scope.OtherIde)) { Add-IdeExtensions $Plan $Scope }
+    if ($Scope.Desktop) {
+        $plugin = Join-Path $env:USERPROFILE ".gemini\config\plugins\$($script:DesktopId)"
+        $guard = Join-Path $script:Root 'client-guard'
+        if ($Scope.OtherDesktop -and ((Test-Path -LiteralPath $plugin) -or (Test-Path -LiteralPath $guard))) {
+            throw ((T 'Shared') -f $plugin)
+        }
+        Add-PluginFiles $Plan $plugin -Desktop
+        Add-PatchRemovals $Plan $guard @('version.dll') -Active
+        $restorer = Join-Path $guard 'restore-after-update.ps1'
+        if (Test-Path -LiteralPath $restorer) {
+            if ((Read-ManagedText $restorer 1MB) -notmatch '^\uFEFF?# Antigravity Proxy：客户端更新恢复器') { throw ((T 'NotOurs') -f $restorer) }
+            Add-Removal $Plan $guard $restorer
+        }
+        if (-not $Scope.OtherDesktop) {
+            Add-RegistryEdit $Plan (Join-Path $env:USERPROFILE '.gemini\config\config.json') 'sidecars' {
+                param($r) $r.Key -ceq 'antigravity-proxy-monitor/i18n-injector'
+            }
+        }
+    }
+    $bridges = @()
+    if ($Scope.Ide -and -not $Scope.OtherIde) { $bridges += 'summary-bridge' }
+    if ($Scope.Desktop -and -not $Scope.OtherDesktop) { $bridges += 'desktop-summary-bridge' }
+    foreach ($name in $bridges) {
+        $dir = Join-Path $script:AgpHome $name
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        Assert-LocalPath $dir $script:AgpHome
+        foreach ($file in Get-ChildItem -LiteralPath $dir -File -Filter 'bridge-*.json') {
+            if ($file.Name -match '^bridge-(\d{1,9})\.json$' -and -not (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) {
+                Add-Removal $Plan $dir $file.FullName
+            }
+        }
+    }
+    if ($bridges.Count -eq 2) {
+        # 旧的 client-hook.json 含用户偏好，不能按新版纯翻译登记处理。
+        $reg = Join-Path $script:AgpHome 'client-i18n-hook.json'
+        if ((Read-JsonSafe $reg).i18n.core -match 'antigravity-proxy.*i18n-engine-core\.js$') { Add-Removal $Plan $script:AgpHome $reg }
+    }
+}
+
+# 在插件暂存、更新与备份目录里只检查固定位置的载荷，不清空整份备份或用户数据。
+function Get-CacheChildren([string]$Root, [string]$Pattern) {
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
+    Assert-LocalPath $Root
+    foreach ($child in Get-ChildItem -LiteralPath $Root -Directory -Force) {
+        if ($child.Name -match $Pattern) {
+            Assert-LocalPath $child.FullName $Root
+            $child.FullName
+        }
+    }
+}
+
+function Add-CacheRemovals($Plan, $Scope) {
+    $tagPattern = '^v\d+\.\d+(?:\.\d+)?$'
+    $vsix = 'antigravity-proxy.vsix'
+    $protected = @($Scope.State.sources | Where-Object { $_.install_dir -notin $Scope.StateDirs -and $_.source_dir } | ForEach-Object { [IO.Path]::GetFullPath($_.source_dir) })
+    foreach ($tagDir in Get-CacheChildren $script:Root $tagPattern) {
+        if ($Scope.Ide -and -not $Scope.OtherIde) { Add-PatchRemovals $Plan $tagDir @($vsix) }
+        foreach ($pkg in Get-CacheChildren $tagDir '^(ide|cli)(?:-lite)?-win-x(?:64|86)$') {
+            if ($Lite -and (Split-Path -Leaf $pkg) -match '-lite-win-') { continue }
+            if (@($protected | Where-Object { Test-PathUnder $_ $pkg }).Count) { continue }
+            $variant = (Split-Path -Leaf $pkg).Split('-')[0]
+            if ($variant -eq 'cli' -and (-not $Scope.Cli -or $Scope.OtherCli)) { continue }
+            if ($variant -eq 'ide' -and ($Scope.OtherIde -or $Scope.OtherDesktop -or -not ($Scope.Ide -or $Scope.Desktop))) { continue }
+            $names = @(Get-PatchNames $variant)
+            if ($variant -eq 'ide') {
+                # 兼容曾把 VSIX 放在包根目录的版本。
+                Add-PatchRemovals $Plan $pkg @($vsix)
+                $names += $vsix
+            }
+            Add-PatchRemovals $Plan (Join-Path $pkg $variant) $names
+        }
+    }
+    if ($Scope.Desktop -and -not $Scope.OtherDesktop) {
+        foreach ($rootDir in @($script:Root, $script:AgpHome)) {
+            foreach ($stage in Get-CacheChildren (Join-Path $rootDir 'desktop-plugin-src') '^(?:[0-9a-f]{16}|[0-9a-f]{64})$') {
+                # doctor 以 plugin.json 判断缓存可复用，单删 DLL 会令后续完整版安装取到不完整的缓存。
+                Add-PluginFiles $Plan $stage -Desktop
+            }
+        }
+        foreach ($bak in Get-CacheChildren (Join-Path $script:AgpHome 'plugin-backup') '^(?:doctor-\d{8}-\d{6}|\d{14}-[0-9a-f]{4})$') {
+            Add-PatchRemovals $Plan (Join-Path $bak "$($script:DesktopId)\payload") @('version.dll')
+            Add-PatchRemovals $Plan (Join-Path $bak 'payload') @('version.dll')
+        }
+    }
+    $updateRoots = @()
+    if ($Scope.Desktop -and -not $Scope.OtherDesktop) { $updateRoots += Join-Path $script:AgpHome 'desktop-plugin-updates' }
+    if ($Scope.Ide -and -not $Scope.OtherIde) {
+        $userRoot = if ($UserDataDir) { [IO.Path]::GetFullPath($UserDataDir) } elseif ($env:VSCODE_PORTABLE) {
+            Join-Path $env:VSCODE_PORTABLE 'user-data'
+        } else { Join-Path $env:APPDATA 'Antigravity IDE' }
+        $updateRoots += Join-Path $userRoot "User\globalStorage\$($script:IdeId)\updates"
+    }
+    foreach ($updates in $updateRoots) {
+        foreach ($dir in Get-CacheChildren $updates $tagPattern) {
+            $tag = Split-Path -Leaf $dir
+            Add-PatchRemovals $Plan $dir @("antigravity-proxy-$tag-ide-extension-win-x64.vsix", "antigravity-proxy-$tag-ide-extension-win-x86.vsix")
+            $payload = Join-Path $dir 'extract\extension\payload'
+            $extracted = Split-Path -Parent $payload
+            if (Test-Path -LiteralPath (Join-Path $extracted 'package.json') -PathType Leaf) {
+                Add-PluginFiles $Plan $extracted
+            } else {
+                Add-PatchRemovals $Plan $payload @('version.dll','agy-acp-proxy.exe')
+                Add-PatchRemovals $Plan (Join-Path $payload 'desktop-plugin\payload') @('version.dll')
+            }
+        }
+    }
+}
+
+# 恢复翻译插件留下的快捷方式参数；清单给出的路径也要限定在桌面/开始菜单且目标仍指向所选客户端。
+function Get-ShortcutRoots {
+    foreach ($name in @('Desktop','Programs','CommonDesktopDirectory','CommonPrograms')) {
+        $folder = [Environment]::GetFolderPath($name)
+        if ($folder) { $folder }
+    }
+    Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+}
+
+function Add-ShortcutCleanup($Plan, $Scope) {
+    if (-not ($Scope.Ide -or $Scope.Desktop)) { return }
+    $roots = @(Get-ShortcutRoots)
+    $paths = @{}
+    $manifest = Join-Path $script:AgpHome 'shortcut-backup.json'
+    if ($Scope.Desktop -and -not $Scope.OtherDesktop -and (Test-Path -LiteralPath $manifest)) {
+        Assert-LocalPath $manifest $script:AgpHome
+        $saved = Read-JsonSafe $manifest
+        foreach ($row in $saved.patched) {
+            if ($row.path -and $row.original -is [string] -and $row.original -notmatch '--remote-debugging-port') { $paths[$row.path] = 'patched' }
+        }
+        foreach ($p in $saved.created) { if ($p -is [string]) { $paths[$p] = 'created' } }
+    }
+    foreach ($rootDir in $roots) {
+        foreach ($name in @('Antigravity (代理).lnk','Antigravity (Proxy).lnk','Antigravity (Прокси).lnk','Antigravity.lnk')) {
+            $p = Join-Path $rootDir $name
+            if (-not $paths.ContainsKey($p) -and (Test-Path -LiteralPath $p -PathType Leaf)) { $paths[$p] = 'launcher' }
+        }
+    }
+    if (-not $paths.Count) { return }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        foreach ($p in $paths.Keys) {
+            if ($p -notmatch '^[a-z]:\\.+\.lnk$') { continue }
+            $file = [IO.Path]::GetFullPath($p)
+            $allowed = $roots | Where-Object { Test-PathUnder $file $_ } | Select-Object -First 1
+            if (-not $allowed -or -not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            Assert-LocalPath $file $allowed
+            $link = $shell.CreateShortcut($file)
+            $target = $link.TargetPath
+            if (-not $target) { continue }
+            if ((Split-Path -Leaf $target) -eq 'AntigravityLauncher.exe') {
+                if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or -not (Test-ProjectBinary $target 'AntigravityLauncher.exe')) { continue }
+                $pkg = Split-Path -Parent $target
+                if ((Split-Path -Leaf $pkg) -eq 'launcher') { $pkg = Split-Path -Parent $pkg }
+                $binding = Join-Path $pkg 'app_path.txt'
+                if (-not $Scope.All -and (-not (Test-Path -LiteralPath $binding) -or (Read-ManagedText $binding 64KB).TrimStart([char]0xfeff).Trim() -notin $Scope.Dirs)) { continue }
+                if ($Lite -and (Test-Path -LiteralPath (Join-Path $pkg 'README-LITE.md'))) { continue }
+                Add-Removal $Plan $allowed $file
+            } elseif ($paths[$p] -ne 'launcher' -and (Split-Path -Leaf $target) -eq 'Antigravity.exe' -and (Split-Path -Parent $target) -in $Scope.Dirs) {
+                $before = [string]$link.Arguments
+                $after = ($before -creplace '(^| +)--remote-debugging-port=0(?= |$)', '').Trim()
+                if ($after -ceq $before.Trim()) { continue }
+                if ($paths[$p] -eq 'created' -and -not $after -and (Split-Path -Leaf $file) -eq 'Antigravity.lnk') {
+                    Add-Removal $Plan $allowed $file
+                } else { $Plan.Shortcuts.Add(@{ File = $file; Target = $target; Before = $before; After = $after }) }
+            }
+        }
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+}
+
+function Get-MaintenanceScope {
+    Assert-LocalPath $script:Root
+    if ($UserDataDir) { Assert-LocalPath $UserDataDir }
+    if ($ExtensionsDir) { Assert-LocalPath $ExtensionsDir }
+    $statePath = Join-Path $script:Root 'doctor-state.json'
+    Assert-LocalPath $statePath $script:Root
+    $state = Read-JsonSafe $statePath
+    if ((Test-Path -LiteralPath $statePath) -and -not $state) { throw ((T 'InvalidData') -f $statePath) }
+    $allTargets = @(Get-MaintenanceTargets $state)
+    $wanted = if ($InstallDir) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { '' }
+    $targets = @($allTargets | Where-Object {
+        (-not $wanted -or $_.Dir -eq $wanted) -and (-not $Product -or $Product -eq 'all' -or $_.Def.Key -eq $Product)
+    })
+    if ($wanted -and -not $targets.Count) { throw ((T 'InstallDirBad') -f $wanted) }
+    if ($Lite -and -not $targets.Count) { throw (T 'NoneFound') }
+    $all = -not $wanted -and (-not $Product -or $Product -eq 'all')
+    $scope = @{ All = $all; State = $state; AllTargets = $allTargets; Targets = $targets; Dirs = @($targets | ForEach-Object { $_.Dir }); LiteFiles = @{} }
+    $scope.StateDirs = @($scope.Dirs)
+    if ($Uninstall -and $all) {
+        # 宿主先被用户卸掉时，只撤回指向本脚本版本缓存的失效绑定；绝不据此删除记录指向的外部文件。
+        foreach ($record in @($state.sources)) {
+            if (-not $record.source_dir -or $record.install_dir -notmatch '^[a-z]:[\\/].') { continue }
+            $src = [IO.Path]::GetFullPath($record.source_dir)
+            if ((Test-PathUnder $src $script:Root) -and $src.Substring($script:Root.Length) -match '^\\v\d+\.\d+(?:\.\d+)?\\(ide|cli)(?:-lite)?-win-x(?:64|86)\\\1$' -and
+                -not (Test-Path -LiteralPath $record.install_dir)) { $scope.StateDirs += $record.install_dir }
+        }
+    }
+    foreach ($key in @('ide','desktop','cli')) {
+        $scope[$key] = $all -or $Product -eq $key -or @($targets | Where-Object { $_.Def.Key -eq $key }).Count -gt 0
+        $scope["Other$key"] = @($allTargets | Where-Object { $_.Def.Key -eq $key -and $_.Dir -notin $scope.Dirs }).Count -gt 0
+    }
+    return $scope
+}
+
+function Keep-VerifiedLiteFiles($Plan, $Scope) {
+    # 同版本重跑时保留已与本次校验包逐字节一致的文件，不要先删再补。
+    foreach ($path in $Scope.LiteFiles.Keys) {
+        if ($Plan.Remove[$path].Hash -eq $Scope.LiteFiles[$path]) { $Plan.Remove.Remove($path) }
+    }
+}
+
+function New-MaintenancePlan($Scope) {
+    $plan = @{
+        Edits = [Collections.Generic.List[object]]::new(); Shortcuts = [Collections.Generic.List[object]]::new()
+        Remove = [ordered]@{}; EmptyDirs = @{}; PayloadHashes = @{}; Extensions = [Collections.Generic.List[object]]::new()
+        Preserved = [Collections.Generic.List[string]]::new()
+    }
+    Assert-MaintenanceIdle $Scope
+    foreach ($target in $Scope.Targets) {
+        if ($Lite -and $target.Arch -notin @('x64','x86')) { throw ((T 'ArchSkip') -f $target.Def.Name, $target.Arch) }
+        if ($Lite) {
+            $config = Join-Path $target.Dir 'config.json'
+            Assert-LocalPath $config $target.Dir
+            if (Test-Path -LiteralPath $config -PathType Container) { throw ((T 'UnsafePath') -f $config) }
+            if ((Test-PathUnder $script:Root $target.Dir) -or (Test-PathUnder $target.Dir $script:Root)) { throw ((T 'UnsafePath') -f $target.Dir) }
+        }
+        Add-HostRestore $plan $target
+    }
+    Add-CompanionCleanup $plan $Scope
+    Add-ShortcutCleanup $plan $Scope
+    foreach ($target in $Scope.Targets) {
+        $names = @(Get-PatchNames $target.Def.Variant)
+        if ($target.Def.Variant -eq 'ide') { $names += @('antigravity-proxy.vsix','agy-acp-proxy.exe') }
+        Add-PatchRemovals $plan $target.Dir $names -Active
+        # 手动复制或旧版混装的另一产品 DLL 只在归属明确时处理，不触碰宿主自带的调试库。
+        $other = if ($target.Def.Variant -eq 'cli') { @('version.dll','antigravity-proxy.vsix') } else { @('dbghelp.dll','antigravity_proxy.dll') }
+        Add-PatchRemovals $plan $target.Dir $other
+    }
+    Add-CacheRemovals $plan $Scope
+    if ($Lite) { Keep-VerifiedLiteFiles $plan $Scope } else {
+        Add-RegistryEdit $plan (Join-Path $script:Root 'doctor-state.json') 'sources' {
+            param($r) ($r.Raw | ConvertFrom-Json).install_dir -in $Scope.StateDirs
+        }
+    }
+    return $plan
+}
+
+function Assert-FileAvailable([string]$Path) {
+    try { [IO.File]::Open($Path, 'Open', 'ReadWrite', 'None').Dispose() }
+    catch { throw ((T 'Busy') -f $Path) }
+}
+
+# 下载和确认可能花费较久。动手前重新核对，所有宿主入口恢复并回读后，才可删除任意入口脚本。
+function Invoke-CleanupPlan($Plan, $Scope) {
+    Assert-MaintenanceIdle $Scope
+    $statePath = Join-Path $script:Root 'doctor-state.json'
+    foreach ($edit in $Plan.Edits) {
+        Assert-LocalPath $edit.Path
+        Assert-FileAvailable $edit.Path
+        $current = if ($edit.Archive) { (Read-DesktopPackage $edit.Path).Text } else { Read-ManagedText $edit.Path }
+        if (-not $current.Equals($edit.Before)) { throw ((T 'Busy') -f $edit.Path) }
+    }
+    foreach ($path in $Plan.Remove.Keys) {
+        Assert-LocalPath $path $Plan.Remove[$path].Parent
+        Assert-FileAvailable $path
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Plan.Remove[$path].Hash) { throw ((T 'Busy') -f $path) }
+    }
+    foreach ($edit in $Plan.Edits) {
+        if ($edit.Path -eq $statePath) { continue }
+        Write-Info ((T 'Restoring') -f $edit.Path)
+        Write-RestoredJson @edit
+    }
+    foreach ($shortcut in $Plan.Shortcuts) {
+        Assert-LocalPath $shortcut.File
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+            $link = $shell.CreateShortcut($shortcut.File)
+            if ($link.TargetPath -ne $shortcut.Target -or $link.Arguments -cne $shortcut.Before) { throw ((T 'Busy') -f $shortcut.File) }
+            $link.Arguments = $shortcut.After
+            $link.Save()
+        } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    }
+    foreach ($extension in $Plan.Extensions) { Unregister-IdeExtension $extension }
+    Assert-MaintenanceIdle $Scope
+    # 若等待确认或卸载期间宿主又把 main 指回钩子，先保住脚本，不留下断开的入口。
+    $check = @{ Edits = [Collections.Generic.List[object]]::new(); Remove = [ordered]@{}; EmptyDirs = @{} }
+    foreach ($target in $Scope.Targets) {
+        Add-HostRestore $check $target
+        if ($check.Edits.Count) { throw ((T 'RestoreFailed') -f $target.Dir) }
+    }
+    foreach ($file in $check.Remove.Keys) {
+        if ($Plan.Remove[$file].Hash -ne $check.Remove[$file].Hash) { throw ((T 'Busy') -f $file) }
+    }
+    foreach ($path in $Plan.Remove.Keys) {
+        # IDE 自己的卸载器可能已经删除了这些文件。
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        Assert-LocalPath $path $Plan.Remove[$path].Parent
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Plan.Remove[$path].Hash) { throw ((T 'Busy') -f $path) }
+        Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+    }
+    foreach ($dir in ($Plan.EmptyDirs.Keys | Sort-Object Length -Descending)) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        Assert-LocalPath $dir $Plan.EmptyDirs[$dir]
+        if (-not (Get-ChildItem -LiteralPath $dir -Force | Select-Object -First 1)) { [IO.Directory]::Delete($dir, $false) }
+    }
+    # 最后再撤销修复源，避免中途出错后丢失自定义安装目录的发现依据。
+    foreach ($edit in $Plan.Edits) { if ($edit.Path -eq $statePath) { Write-RestoredJson @edit } }
+    Assert-MaintenanceClean $Scope
+}
+
+function Assert-MaintenanceClean($Scope) {
+    # 用同一套只读检查覆盖入口、扩展登记和守护残留，任何一项仍需处理都不能宣告成功或安装 Lite。
+    $left = New-MaintenancePlan $Scope
+    if ($left.Remove.Count -or $left.Edits.Count -or $left.Extensions.Count -or $left.Shortcuts.Count) {
+        $paths = @($left.Remove.Keys) + @($left.Edits | ForEach-Object { $_.Path }) + @($left.Extensions | ForEach-Object { $_.RootDir }) + @($left.Shortcuts | ForEach-Object { $_.File })
+        throw ((T 'RestoreFailed') -f ($paths -join ', '))
+    }
+}
+
+# 与完整版共用下载与校验，但不清空旧缓存、不回退主分支 doctor，也不运行包内的安装向导。
+# Lite 区分外层资产名与包内目录：ide-lite-win-x64/ide 或 cli-lite-win-x64/cli。
+function Get-LitePackage([string]$Tag, [string]$Variant, [string]$Arch, $Checksums) {
+    $key = "$Variant-lite-win-$Arch"
+    $asset = "antigravity-proxy-$Tag-$key.zip"
+    $bad = (T 'LiteInvalid') -f $asset
+    if ($Tag -notmatch '^v\d+\.\d+(?:\.\d+)?$' -or $Variant -notin @('ide','cli') -or $Arch -notin @('x86','x64') -or
+        -not $Checksums -or $Checksums[$asset] -notmatch '^[a-f0-9]{64}$') { throw $bad }
+    $bytes = Get-VerifiedAsset $Tag $asset $Checksums
+    if (-not $bytes) { throw $bad }
+    $dir = Join-Path $script:Root "$Tag\$key"
+    Assert-LocalPath $dir $script:Root
+    $required = @('README-LITE.md', 'doctor.ps1', "$Variant/config.json")
+    foreach ($name in Get-PatchNames $Variant) { $required += "$Variant/$name" }
+    Add-Type -AssemblyName System.IO.Compression
+    $stream = [IO.MemoryStream]::new($bytes, $false)
+    $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read)
+    $hashes = @{}
+    $pending = @{}
+    try {
+        foreach ($entry in $zip.Entries) {
+            $rel = $entry.FullName.Replace('\','/')
+            if ($rel -match '(?:\.vsix$|(?:^|/)desktop-plugin/)' -or ($rel -match '\.dll$' -and $rel -cnotin $required)) { throw $bad }
+            if ($rel -cnotin $required) { continue }
+            if ($hashes.ContainsKey($rel) -or $entry.Length -le 0 -or $entry.Length -gt 64MB) { throw $bad }
+            $dst = Join-Path $dir $rel
+            Assert-LocalPath $dst $dir
+            $inputStream = $entry.Open()
+            $data = [IO.MemoryStream]::new()
+            try { $inputStream.CopyTo($data); $content = $data.ToArray() }
+            finally { $data.Dispose(); $inputStream.Dispose() }
+            if ($rel -eq 'doctor.ps1') {
+                # 只解析、不执行。旧版 doctor 如果不支持显式跳过两种插件，则本次迁移不动宿主。
+                $scriptText = $script:Utf8Strict.GetString($content).TrimStart([char]0xfeff)
+                $parseErrors = $null
+                $ast = [Management.Automation.Language.Parser]::ParseInput($scriptText, [ref]$null, [ref]$parseErrors)
+                $params = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+                if ($parseErrors.Count -or 'SkipExtension' -notin $params -or 'Json' -notin $params) { throw $bad }
+            }
+            if ($rel -match '/(?:version|antigravity_proxy)\.dll$') {
+                # 与 build.ps1 的 Lite 收尾检查一致，不能仅凭文件名接受混入完整版的包。
+                $body = [Text.Encoding]::UTF8.GetString($content)
+                if (-not $body.Contains('lite 精简版') -or $body -cmatch 'executeJavaScript|agp-m\.cjs|agpClientHook') { throw $bad }
+            }
+            $hashes[$rel] = Get-Sha256Hex $content
+            $candidate = $dst
+            if (-not (Test-Path -LiteralPath $candidate)) {
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dst))
+                $candidate = $dst + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+                $pending[$dst] = $candidate
+                [IO.File]::WriteAllBytes($candidate, $content)
+            }
+            if ((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -ne $hashes[$rel]) { throw ((T 'LiteInvalid') -f $dst) }
+            if ($rel -match '\.(?:dll|exe)$' -and ((Get-PeArch $candidate) -ne $Arch -or -not (Test-ProjectBinary $candidate (Split-Path -Leaf $dst)))) { throw $bad }
+        }
+        if ($hashes.Count -ne $required.Count) { throw $bad }
+        # 全包通过校验才把本次临时文件转正；缺包、错包或损坏时不污染可重试的缓存。
+        foreach ($dst in $pending.Keys) {
+            Assert-LocalPath $dst $dir
+            [IO.File]::Move($pending[$dst], $dst)
+        }
+    } finally {
+        $zip.Dispose(); $stream.Dispose()
+        foreach ($tmp in $pending.Values) {
+            if (Test-Path -LiteralPath $tmp -PathType Leaf) { Assert-LocalPath $tmp $dir; Remove-Item -LiteralPath $tmp -Force }
+        }
+    }
+    return @{ Dir = $dir; Hashes = $hashes }
+}
+
+# 已发布的 Lite 包可能仍会输出插件相关建议；显式跳过两种插件，在线层只取结构化结果中的诊断代码。
+function Invoke-PackageDoctor($Target, [string]$PkgDir, [switch]$LiteOnly) {
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action = 'Setup'
+    if ($LiteOnly -and (Test-Path -LiteralPath (Join-Path $Target.Dir 'config.json') -PathType Leaf)) { $action = 'Repair' }
+    $doctorArgs = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PkgDir 'doctor.ps1'),
+        '-Action', $action, '-InstallDir', $Target.Dir, '-SourceDir', (Join-Path $PkgDir $Target.Def.Variant), '-Yes'
+    )
+    if ($ProxyPort -gt 0 -and $action -eq 'Setup') { $doctorArgs += @('-ProxyPort', [string]$ProxyPort) }
+    if (-not $LiteOnly) {
+        & $powershell @doctorArgs | Out-Host
+        return $LASTEXITCODE
+    }
+    $doctorArgs += @('-SkipExtension', '-Json')
+    $raw = & $powershell @doctorArgs
+    $code = $LASTEXITCODE
+    try { $report = ($raw -join "`n") | ConvertFrom-Json } catch { throw ((T 'LiteInvalid') -f $PkgDir) }
+    if (-not $report.results -or $report.exit_code -ne $code) { throw ((T 'LiteInvalid') -f $PkgDir) }
+    foreach ($finding in $report.results.findings) {
+        if ($finding.Level -in @('Warn','Fail')) { Write-Warn ("  {0}: {1}" -f $Target.Dir, $finding.Code) }
+    }
+    return $code
+}
+
+function Install-LiteTarget($Target, $Package) {
+    $config = Join-Path $Target.Dir 'config.json'
+    $oldHash = if (Test-Path -LiteralPath $config -PathType Leaf) { (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash }
+    foreach ($rel in $Package.Hashes.Keys) {
+        $file = Join-Path $Package.Dir $rel
+        Assert-LocalPath $file $Package.Dir
+        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Package.Hashes[$rel]) { throw ((T 'LiteInvalid') -f $file) }
+    }
+    $code = Invoke-PackageDoctor $Target $Package.Dir -LiteOnly
+    if ($code -notin @(0,1)) { throw ((T 'ResultFail') -f $code) }
+    $variant = $Target.Def.Variant
+    foreach ($name in Get-PatchNames $variant) {
+        $file = Join-Path $Target.Dir $name
+        Assert-LocalPath $file $Target.Dir
+        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Package.Hashes["$variant/$name"]) { throw ((T 'LiteInvalid') -f $file) }
+    }
+    if (-not (Test-Path -LiteralPath $config -PathType Leaf) -or ($oldHash -and (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $oldHash)) {
+        throw ((T 'RestoreFailed') -f $config)
+    }
+    # 复查修复来源，防止本次工作正常而下一次 Repair 再用回完整版。
+    $statePath = Join-Path $script:Root 'doctor-state.json'
+    $bound = @((Read-JsonSafe $statePath).sources | Where-Object { $_.install_dir -eq $Target.Dir -and $_.variant -eq $variant })
+    if ($bound.Count -ne 1 -or $bound[0].source_dir -ne (Join-Path $Package.Dir $variant)) { throw ((T 'RestoreFailed') -f $statePath) }
+    if ($code -eq 1) { Write-Warn (T 'ResultWarn') } else { Write-Ok ("  Lite: " + (T 'ResultOk')) }
+    return $code
+}
+
+function Invoke-Maintenance {
+    $script:ExitCode = 3
+    try {
+        if ($Lite) { Write-Info (T 'LiteTitle') } else { Write-Info (T 'UninstallTitle') }
+        $scope = Get-MaintenanceScope
+        $plan = New-MaintenancePlan $scope
+        foreach ($path in $plan.Preserved) { Write-Warn ((T 'NotOurs') -f $path) }
+        foreach ($target in $scope.Targets) { Write-Host ("  {0} ({1})  {2}" -f $target.Def.Name, $target.Arch, $target.Dir) }
+        foreach ($ext in $plan.Extensions) { Write-Dim ("  {0}  {1}" -f $script:IdeId, $ext.RootDir) }
+        foreach ($edit in $plan.Edits) { Write-Dim ('  ' + $edit.Path) }
+        foreach ($shortcut in $plan.Shortcuts) { Write-Dim ('  ' + $shortcut.File) }
+        foreach ($path in $plan.Remove.Keys) {
+            if ($path -match '\.(dll|exe|[cm]js|vsix|lnk|ps1)$|[\\/](plugin|package)\.json$|\.agp-old-') { Write-Dim ('  ' + $path) }
+        }
+        $planKey = if ($Lite) { 'LitePlan' } else { 'MaintainPlan' }
+        Write-Host ((T $planKey) -f ($plan.Edits.Count + $plan.Shortcuts.Count), $plan.Remove.Count)
+        if (-not $Yes -and (Read-Host (T 'ConfirmChange')) -notmatch '^\s*(y|yes|是|д|да)\s*$') {
+            Write-Warn (T 'Cancelled')
+            $script:ExitCode = 0
+            return
+        }
+        $script:ExitCode = 2
+        $packages = @{}
+        if ($Lite) {
+            # 必须把所有架构的包都准备好；任一下载失败时尚未动宿主或卸载插件。
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Initialize-WebProxy
+            $tag = Resolve-ReleaseTag
+            if (-not $tag) { return }
+            $checksums = Get-ReleaseChecksums $tag
+            foreach ($t in $scope.Targets) {
+                $variant = $t.Def.Variant
+                $key = "$variant-lite-win-$($t.Arch)"
+                if (-not $packages.ContainsKey($key)) { $packages[$key] = Get-LitePackage $tag $variant $t.Arch $checksums }
+                foreach ($name in Get-PatchNames $variant) {
+                    $scope.LiteFiles[(Join-Path $t.Dir $name)] = $packages[$key].Hashes["$variant/$name"]
+                }
+            }
+            Keep-VerifiedLiteFiles $plan $scope
+        }
+        Invoke-CleanupPlan $plan $scope
+        # 外部编辑器配置归用户管理，只在其可能引用的已部署路径被移除且不会补回时提示。
+        foreach ($target in $scope.Targets) {
+            $acp = Join-Path $target.Dir 'agy-acp-proxy.exe'
+            if ($plan.Remove.Contains($acp) -and -not $scope.LiteFiles.ContainsKey($acp)) { Write-Warn (T 'CheckAcp'); break }
+        }
+        if (-not $Lite) {
+            Write-Ok (T 'Uninstalled')
+            $script:ExitCode = 0
+            return
+        }
+        $result = 0
+        foreach ($t in $scope.Targets) {
+            Write-Info ((T 'Deploying') -f 'Lite', $t.Dir)
+            $code = Install-LiteTarget $t $packages["$($t.Def.Variant)-lite-win-$($t.Arch)"]
+            $result = [Math]::Max($result, [int]$code)
+        }
+        Assert-MaintenanceClean $scope
+        $script:ExitCode = $result
+        Write-Ok (T 'NextRestart')
+    } catch {
+        Write-Err $_.Exception.Message
+    }
+}
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 
@@ -693,7 +1811,6 @@ function Invoke-OnlineInstall {
     $checksums = Get-ReleaseChecksums $tag
     $packages = @{}
     $results = @()
-    $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 
     foreach ($t in $supported) {
         $name = $t.Def.Name
@@ -722,17 +1839,7 @@ function Invoke-OnlineInstall {
         Write-Host ""
         Write-Info ((T "Deploying") -f $name, $t.Dir)
         # 已确认过安装，doctor 用 -Yes 免二次确认；在独立进程中运行（doctor 末尾会 exit）
-        $doctorArgs = @(
-            "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", (Join-Path $pkgDir "doctor.ps1"),
-            "-Action", "Setup",
-            "-InstallDir", $t.Dir,
-            "-SourceDir", (Join-Path $pkgDir $t.Def.Variant),
-            "-Yes"
-        )
-        if ($ProxyPort -gt 0) { $doctorArgs += @("-ProxyPort", [string]$ProxyPort) }
-        & $powershell @doctorArgs | Out-Host
-        $code = $LASTEXITCODE
+        $code = Invoke-PackageDoctor $t $pkgDir
         $status = switch ($code) { 0 { "ok" } 1 { "warn" } default { "fail" } }
         $results += [pscustomobject]@{ Name = $name; Status = $status; Code = $code; Pkg = $pkgDir; Key = $t.Def.Key }
     }
@@ -838,5 +1945,21 @@ function Invoke-ExtensionOnlyInstall {
     }
 }
 
-if ($ExtensionOnly) { Invoke-ExtensionOnlyInstall } else { Invoke-OnlineInstall }
+# 只有裸入口显示菜单；旧版 DLL 的 -ExtensionOnly 和静默安装参数均保持直达。
+if (-not $PSBoundParameters.Count -and [Environment]::UserInteractive) {
+    $choice = Read-Host (T 'Mode')
+    switch ($choice.Trim()) {
+        '2' { $Lite = $true }
+        '3' { $Uninstall = $true }
+        '1' { }
+        ''  { }
+        default { Write-Warn (T 'Cancelled'); return }
+    }
+}
+if (($ExtensionOnly -and ($Uninstall -or $Lite)) -or ($Lite -and $Uninstall)) {
+    Write-Err (T 'ModeConflict')
+    $script:ExitCode = 3
+} elseif ($Uninstall -or $Lite) {
+    Invoke-Maintenance
+} elseif ($ExtensionOnly) { Invoke-ExtensionOnlyInstall } else { Invoke-OnlineInstall }
 if ($script:RunAsFile) { exit $script:ExitCode }

@@ -45,6 +45,7 @@
 .PARAMETER SkipExtension
     Setup / Repair 时不安装配套插件：IDE 目录不装 antigravity-proxy.vsix，客户端目录不装桌面插件
     antigravity-proxy-monitor（从 VSIX 载荷 payload/desktop-plugin 提取）。CLI 没有配套插件。
+    Lite 母本自动跳过插件安装、检查和安装建议，无需再指定此开关。
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\doctor.ps1
@@ -755,13 +756,45 @@ function Save-DoctorSource {
     Write-JsonFile -Path $statePath -Object $state
 }
 
+# 包根目录和显式母本都可能来自 Lite，安装资格以标记文件为准。
+function Test-LitePackage([string]$SrcDir = '') {
+    $root = if ($script:LiteMarkerDir) { $script:LiteMarkerDir } else { $PSScriptRoot }
+    if (Test-FileExists (Join-Path $root 'README-LITE.md')) { return $true }
+    if (-not $SrcDir) { return $false }
+    $parent = Split-Path -Parent $SrcDir
+    return ($parent -and (Test-FileExists (Join-Path $parent 'README-LITE.md')))
+}
+
+# 在线目录名只用于阻止标记丢失后回退到完整版，不凭目录名信任或安装其中的文件。
+function Get-BoundLiteSource($State, [string]$Dir, [string]$Variant) {
+    foreach ($entry in @($State.sources)) {
+        if ($entry.install_dir -ne $Dir -or $entry.variant -ne $Variant -or -not $entry.source_dir) { continue }
+        $src = Get-NormalizedPath $entry.source_dir
+        if ((Test-LitePackage $src) -or $src -match '[\\/](ide|cli)-lite-win-x(64|86)[\\/](ide|cli)$') { return $src }
+    }
+    return ''
+}
+
 function Find-SourceDir {
     param([string]$Variant, [string]$KnownInstallDir)
     $candidates = New-Object System.Collections.Generic.List[string]
 
-    if (-not [string]::IsNullOrWhiteSpace($SourceDir)) {
+    if (Test-LitePackage) {
+        # Lite 内的修复工具只认本包或另一个带 Lite 标记的明确来源，缺包时不去其它路径寻找完整版。
+        $src = if ($SourceDir) { Get-NormalizedPath $SourceDir } else { Join-Path $PSScriptRoot $Variant }
+        if (-not $src -or -not (Test-FileExists (Join-Path (Split-Path -Parent $src) 'README-LITE.md'))) { return '' }
+        [void]$candidates.Add($src)
+    } elseif (-not [string]::IsNullOrWhiteSpace($SourceDir)) {
         [void]$candidates.Add((Get-NormalizedPath $SourceDir))
     } else {
+        # 用户从仓库或另一份 doctor 修复时也按安装目录绑定 Lite，不能误取其它宿主的完整版母本。
+        $state = Read-JsonFile (Get-DoctorStatePath)
+        $bound = Get-BoundLiteSource $state $KnownInstallDir $Variant
+        if ($bound) {
+            if (-not (Test-LitePackage $bound) -or (Test-PathInside $bound $KnownInstallDir) -or
+                -not (Test-Path -LiteralPath $bound -PathType Container)) { return '' }
+            return $bound
+        }
         # 发布包内运行（脚本与 ide/ 同级）与源码仓内运行（output/ide）两种布局都要覆盖。
         $roots = @(
             (Join-Path $PSScriptRoot $Variant),
@@ -772,10 +805,10 @@ function Find-SourceDir {
         foreach ($root in $roots) { [void]$candidates.Add((Get-NormalizedPath $root)) }
 
         # 上次成功部署时记录的母本位置，让 -Action Repair 不带参数也能直接用。
-        $state = Read-JsonFile (Get-DoctorStatePath)
         if ($state -and $state.sources) {
             foreach ($item in @($state.sources)) {
                 if (([string]$item.variant) -ne $Variant) { continue }
+                if (Test-LitePackage $item.source_dir) { continue }
                 [void]$candidates.Add((Get-NormalizedPath ([string]$item.source_dir)))
             }
         }
@@ -1111,7 +1144,7 @@ function Test-PatchFiles {
 }
 
 function Test-ConfigContent {
-    param([string]$BaseDir, [string]$Variant)
+    param([string]$BaseDir, [string]$Variant, [string]$SrcDir, [switch]$LostLite)
 
     $configPath = Join-Path $BaseDir "config.json"
     if (-not (Test-FileExists $configPath)) {
@@ -1194,9 +1227,11 @@ function Test-ConfigContent {
         # IDE 2.6 起后端改为 agy.exe --hub（~/.gemini/bin），旧配置缺它时后端直连，表现为一直转圈 / 超时（Issue #159）
         $hasAgy = @($targets | Where-Object { ([string]$_) -ieq "agy.exe" }).Count -gt 0
         if ((Test-FileExists (Join-Path $BaseDir "Antigravity IDE.exe")) -and -not $hasAgy) {
+            $hint = 'Antigravity IDE 2.6 起后端为 agy.exe。在 target_processes 中加入 "agy.exe" 后重启 IDE。'
+            if (-not $LostLite -and -not (Test-LitePackage $SrcDir)) { $hint += 'IDE 插件状态栏可一键补齐。' }
             Add-Finding -Level "Fail" -Code "TargetProcessesMissingAgy" `
                 -Message ("target_processes = [{0}] 缺少 agy.exe。" -f ($targets -join ", ")) `
-                -Hint "Antigravity IDE 2.6 起后端为 agy.exe，缺它后端不走代理。在 target_processes 中加入 `"agy.exe`" 后重启 IDE（IDE 插件状态栏可一键补齐）。"
+                -Hint $hint
             Add-Verdict "target_processes 缺少 agy.exe：IDE 2.6 的后端不会走代理，请补齐后重启 IDE。"
         }
     }
@@ -1306,6 +1341,13 @@ function Find-ExtensionVsix {
         if (Test-FileExists $c) { return (Get-NormalizedPath $c) }
     }
     return ""
+}
+
+# Setup 和 Repair 共用门禁，先判断再查找 VSIX 及桌面插件，避免旁边的完整版缓存串入 Lite。
+function Install-Companions([string]$BaseDir, [string]$SrcDir) {
+    if (Test-LitePackage $SrcDir) { return }
+    Install-IdeExtension -BaseDir $BaseDir
+    Install-DesktopPlugin -BaseDir $BaseDir
 }
 
 function Install-IdeExtension {
@@ -1541,13 +1583,11 @@ function Find-DesktopPluginSource {
 
 # 体检：按产品类型报告配套插件与客户端钩子状态（只读）
 function Test-CompanionPlugins {
-    param([string]$BaseDir)
+    param([string]$BaseDir, [string]$SrcDir)
     $product = Get-ProductOfDir $BaseDir
-    # Lite 精简包（包根目录带 README-LITE.md）不含配套插件，也不改写宿主入口：跳过插件与客户端入口检查，避免误报缺插件
-    # 标记目录默认是 doctor.ps1 所在目录（Lite 包根目录）；测试通过 $script:LiteMarkerDir 改指向夹具，避免在仓库 scripts 目录下造文件
-    $liteMarkerDir = if ($script:LiteMarkerDir) { $script:LiteMarkerDir } else { $PSScriptRoot }
-    if (Test-Path -LiteralPath (Join-Path $liteMarkerDir "README-LITE.md")) {
-        Add-Finding -Level "Info" -Code "LitePackage" -Message "当前为 Lite 精简包：无配套插件、不改写宿主文件，已跳过插件与客户端入口检查。" -Hint "需要状态栏、可视化设置、会话摘要和更新后自动恢复补丁时，请改用完整版发布包。"
+    # 体检只报告版本，不推荐安装完整版。
+    if (Test-LitePackage $SrcDir) {
+        Add-Finding -Level "Info" -Code "LitePackage" -Message "当前为 Lite 精简包，仅检查代理。"
         return
     }
     if ($product -eq "ide") {
@@ -1734,9 +1774,7 @@ function Invoke-Repair {
             -Message "保留安装目录内已有的 config.json，避免把你配好的端口重置回默认值。"
     }
 
-    # 部署 / 修复完成后顺带安装配套插件：IDE 目录装 VSIX 插件，客户端目录装桌面插件（失败只告警不阻断）
-    Install-IdeExtension -BaseDir $BaseDir
-    Install-DesktopPlugin -BaseDir $BaseDir
+    Install-Companions $BaseDir $SrcDir
     Report-RestartNeed -AnyRunning (($state.HostRunning + $state.ChildRunning) -gt 0)
     return $true
 }
@@ -1824,7 +1862,7 @@ function New-ProxyProfile {
 }
 
 function Resolve-ProxySettings {
-    param([string]$BaseDir)
+    param([string]$BaseDir, [string]$SrcDir)
 
     $hostValue = $ProxyHost
     $portValue = $ProxyPort
@@ -1892,9 +1930,10 @@ function Resolve-ProxySettings {
             $typeValue = "socks5"
         }
     } elseif ($detectedType -and (Get-NormalizedProxyType $typeValue) -ne $detectedType) {
+        $editor = if (Test-LitePackage $SrcDir) { 'config.json' } else { 'IDE 插件 / config-web.html' }
         Add-Finding -Level "Warn" -Code "ProxyTypeMismatch" `
             -Message ("端口 {0} 实际是 {1} 代理，但代理类型设为 {2}。" -f $portValue, $detectedType, $typeValue) `
-            -Hint ("把 proxy.type 改为 {0}（已有 config.json 时加 -OverwriteConfig 重写，或在 IDE 插件 / config-web.html 中修改）。" -f $detectedType)
+            -Hint ("把 proxy.type 改为 {0}（已有 config.json 时加 -OverwriteConfig 重写，或在 {1} 中修改）。" -f $detectedType, $editor)
     }
 
     # Existing：回传已有 proxy 对象，供 New-ProxyProfile 保留代理认证字段（username/password）
@@ -1914,7 +1953,7 @@ function Invoke-Setup {
     if (Stop-IfSourceUnsafe $SrcDir $BaseDir) { return $false }
 
     $state = Get-RunningState -BaseDir $BaseDir -Variant $Variant
-    $proxy = Resolve-ProxySettings $BaseDir
+    $proxy = Resolve-ProxySettings $BaseDir $SrcDir
     $template = Read-JsonFile (Join-Path $SrcDir "config.json")
     $profile = New-ProxyProfile -ProxyHostValue $proxy.Host -ProxyPortValue $proxy.Port `
         -ProxyTypeValue $proxy.Type -Base $template -ExistingProxy $proxy.Existing
@@ -1954,7 +1993,10 @@ function Invoke-Setup {
 
     $configDst = Join-Path $BaseDir "config.json"
     if ((Test-FileExists $configDst) -and -not $OverwriteConfig) {
-        if ($proxy.Verified -and $proxy.ExistingWorks -eq $false) {
+        # 迁移到 Lite 时无论代理是否暂时离线，都保留原配置及其注释。
+        if (Test-LitePackage $SrcDir) {
+            Add-Finding -Level 'Info' -Code 'ConfigPreserved' -Message 'Lite 已保留现有 config.json。'
+        } elseif ($proxy.Verified -and $proxy.ExistingWorks -eq $false) {
             # 免配置：已有 config.json 的代理连不通，而探测到了真正可用的代理——只改 proxy 的 host / port / type（其它设置不动），改前备份
             try {
                 $backup = Update-ConfigProxy -Path $configDst -Proxy $proxy
@@ -1985,9 +2027,7 @@ function Invoke-Setup {
         }
     }
 
-    # 部署 / 修复完成后顺带安装配套插件：IDE 目录装 VSIX 插件，客户端目录装桌面插件（失败只告警不阻断）
-    Install-IdeExtension -BaseDir $BaseDir
-    Install-DesktopPlugin -BaseDir $BaseDir
+    Install-Companions $BaseDir $SrcDir
     Report-RestartNeed -AnyRunning (($state.HostRunning + $state.ChildRunning) -gt 0)
     if (-not (Test-PathInside $SrcDir $BaseDir)) {
         Add-Verdict "部署完成：启动 Antigravity 后再次运行本脚本体检，确认补丁已被进程加载。"
@@ -2079,10 +2119,14 @@ function Invoke-Diagnose {
         Add-Finding -Level "Info" -Code "TargetVariant" `
             -Message ("产品: {0}；补丁包: {1}；母本: {2}" -f (Get-ProductLabel $product), $variant, $(if ($srcDir) { $srcDir } else { "未发现" }))
         # 配套插件：IDE 看 VSIX 插件，客户端看桌面插件与客户端入口改写状态
-        Test-CompanionPlugins -BaseDir $dir
+        # 已绑定的 Lite 缓存若被用户清空，仍只提示修复代理，避免推荐会带回完整版的插件。
+        $lostLite = -not $srcDir -and -not $SourceDir -and (Get-BoundLiteSource (Read-JsonFile (Get-DoctorStatePath)) $dir $variant)
+        if ($lostLite) {
+            Add-Finding -Level 'Warn' -Code 'LiteSourceMissing' -Message 'Lite 母本缺失，请重新获取对应版本的 Lite 包。'
+        } else { Test-CompanionPlugins -BaseDir $dir -SrcDir $srcDir }
 
         [void](Test-PatchFiles -BaseDir $dir -Variant $variant -SrcDir $srcDir)
-        [void](Test-ConfigContent -BaseDir $dir -Variant $variant)
+        [void](Test-ConfigContent -BaseDir $dir -Variant $variant -SrcDir $srcDir -LostLite:$lostLite)
         $filesMissing = (Get-CodeCount "PatchMissing" -Level "Fail") -gt 0
 
         Write-Section "运行状态"
@@ -2165,7 +2209,8 @@ function Invoke-RepairAction {
 
         Write-Section "修复后复检"
         [void](Test-PatchFiles -BaseDir $dir -Variant $variant -SrcDir $srcDir)
-        [void](Test-ConfigContent -BaseDir $dir -Variant $variant)
+        $lostLite = -not $srcDir -and -not $SourceDir -and (Get-BoundLiteSource (Read-JsonFile (Get-DoctorStatePath)) $dir $variant)
+        [void](Test-ConfigContent -BaseDir $dir -Variant $variant -SrcDir $srcDir -LostLite:$lostLite)
 
         if ($ok -and -not [string]::IsNullOrWhiteSpace($srcDir)) {
             Save-DoctorSource -BaseDir $dir -Variant $variant -SrcDir $srcDir
