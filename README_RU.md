@@ -119,9 +119,9 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 
 [Шаги]
 1. Открой PowerShell (обычных прав достаточно) и запусти онлайн-установщик:
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Не удалось загрузить скрипт установки (прямое подключение и зеркала недоступны)'}; & $s @args }
    Только один продукт: добавь в конец команды -Product ide (или desktop / cli); без вопросов: добавь -Yes.
-2. Скрипт сам находит установленные продукты Antigravity, скачивает пакет релиза, проверяет его и разворачивает. Порядок загрузки: локальный прокси -> зеркала -> напрямую. Зеркала: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
+2. Скрипт сам находит установленные продукты Antigravity, скачивает пакет релиза, проверяет его и разворачивает. Порядок загрузки: локальный прокси -> зеркала -> напрямую. Зеркала: https://gh-proxy.com/ , https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://github.ednovas.xyz/
 3. Если скрипт не сработал: открой https://github.com/yuaotian/antigravity-proxy/releases , скачай последний пакет релиза (x64 или x86 по архитектуре системы), распакуй и запусти в PowerShell файл doctor.ps1 -Action Setup из пакета.
 4. Только расширение для IDE: найди Antigravity Proxy в списке расширений Antigravity IDE или открой https://open-vsx.org/extension/yuaotian/antigravity-proxy ; можно также добавить -ExtensionOnly -Yes к команде из шага 1.
 5. Перезапусти Antigravity; в расширении открой настройки прокси, введи мой адрес и порт, сначала проверь соединение, затем сохрани и перезапусти ещё раз.
@@ -152,12 +152,14 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 Вставьте в PowerShell и выполните:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Не удалось загрузить скрипт установки (прямое подключение и зеркала недоступны)'}; & $s @args }
 ```
+
+Команда сначала пробует прямое подключение к GitHub (тайм-аут 8 секунд), переходит к зеркалам `gh-proxy.com` и `wget.la` только при сбое или неполном ответе и выводит фактически использованный URL источника перед запуском.
 
 Скрипт сам определит установленные продукты, скачает нужную версию с проверкой SHA256, развернёт патч и `config.json`, а для Antigravity IDE заодно установит расширение. Существующий `config.json` не перезаписывается. Порядок загрузки: локальный прокси (переменная окружения или системный прокси, только если порт доступен) → зеркала → напрямую GitHub, до 3 попыток на каждый источник.
 
-Параметры добавляйте в конец команды, например `... install-online.ps1'))) -Product ide`:
+Параметры добавляйте в конец команды, например `... & $s @args } -Product ide`:
 
 | Параметр | Описание |
 |:--|:--|
@@ -292,10 +294,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 (замените версию на актуальную; можно также скачать VSIX из GitHub Releases и указать его путь.)
 
-**Если всё ещё не работает: онлайн-скрипт (только расширение, напрямую GitHub):**
+**Если всё ещё не работает: онлайн-скрипт (только расширение, сначала напрямую GitHub, затем зеркала):**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Не удалось загрузить скрипт установки (прямое подключение и зеркала недоступны)'}; & $s @args } -ExtensionOnly -Yes
 ```
 
 | Строка состояния | Значение |

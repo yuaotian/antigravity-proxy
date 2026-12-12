@@ -119,9 +119,9 @@ You are my Windows install assistant. Please install Antigravity-Proxy (a patch 
 
 [Steps]
 1. Open PowerShell (normal privileges are fine) and run the online installer:
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Failed to download install script (direct and mirrors unreachable)'}; & $s @args }
    Install only one product: add -Product ide (or desktop / cli) at the end; skip the prompts: add -Yes.
-2. The script detects the installed Antigravity products, downloads the release package, verifies it and deploys it. Download order: local proxy -> mirrors -> direct. Mirrors: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
+2. The script detects the installed Antigravity products, downloads the release package, verifies it and deploys it. Download order: local proxy -> mirrors -> direct. Mirrors: https://gh-proxy.com/ , https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://github.ednovas.xyz/
 3. If the script fails: open https://github.com/yuaotian/antigravity-proxy/releases , download the latest release package (x64 or x86 to match the system), unzip it and run doctor.ps1 -Action Setup from the package in PowerShell.
 4. IDE extension only: search for Antigravity Proxy in the Extensions view of Antigravity IDE, or open https://open-vsx.org/extension/yuaotian/antigravity-proxy ; or append -ExtensionOnly -Yes to the command in step 1.
 5. Restart Antigravity; in the extension click Open Proxy Settings, enter my proxy address and port, press Test connection first, then Save, and restart once more.
@@ -152,12 +152,14 @@ Reload the IDE window after installation. The extension restores `version.dll` o
 Paste and run in PowerShell:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Failed to download install script (direct and mirrors unreachable)'}; & $s @args }
 ```
+
+The command tries direct GitHub first (8-second timeout), falls back to `gh-proxy.com` and `wget.la` only if direct fails or returns an incomplete script, and prints the actual script URL used before running.
 
 The script detects installed products, downloads the matching version and verifies SHA256, and deploys the patch and `config.json`. For Antigravity IDE it also installs the companion extension. An existing `config.json` is not overwritten. Download order: local proxy (environment variable or system proxy, used only if its port is reachable) → mirrors → direct GitHub, with up to 3 attempts per source.
 
-To pass parameters, add them at the end of the command, e.g. `... install-online.ps1'))) -Product ide`:
+To pass parameters, add them at the end of the command, e.g. `... & $s @args } -Product ide`:
 
 | Parameter | Description |
 |:--|:--|
@@ -293,10 +295,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 (Replace the version with the current release; you can also download the VSIX from GitHub Releases and pass its path instead.)
 
-**Still failing: online script (extension only, direct GitHub):**
+**Still failing: online script (extension only, direct GitHub first with mirror fallback):**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Failed to download install script (direct and mirrors unreachable)'}; & $s @args } -ExtensionOnly -Yes
 ```
 
 | Status bar | Meaning |

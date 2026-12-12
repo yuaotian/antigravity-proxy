@@ -6,11 +6,11 @@
     无参数时显示操作菜单：1 完整安装（默认），2 只用 Lite，3 完全卸载，0 退出。
     维护模式须先退出客户端与更新程序。脚本先列出范围和候选文件，确认后才改动；共享组件范围冲突时停止。
 
-    一行命令（在 PowerShell 中粘贴执行，经 wget.la 镜像获取本脚本）：
+    一行命令（在 PowerShell 中粘贴执行，直连 GitHub 优先，8 秒超时后依次回退 gh-proxy.com、wget.la 镜像）：
 
-      [Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+      & { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.Contains('exit $script:ExitCode')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw '无法下载安装脚本（直连与镜像均失败）'}; & $s @args }
 
-    需要传参时把参数加在末尾，例如 ... install-online.ps1'))) -Product ide -Version 2.5
+    需要传参时把参数加在末尾，例如 ... & $s @args } -Product ide -Version 2.5
 
     流程：
       1. 检测 Antigravity IDE（Antigravity IDE.exe）、Antigravity（Antigravity.exe）、Antigravity CLI（agy.exe）

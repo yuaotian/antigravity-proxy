@@ -111,9 +111,16 @@ inline bool ExtensionsJsonHasId(std::string json, std::string id) {
     return lower(json).find("\"" + lower(id) + "\"") != std::string::npos;
 }
 
-// 在线安装脚本地址：与 README 一键安装命令一致，经 wget.la 镜像获取（国内可直连）
-inline const wchar_t* OnlineScriptUrl() {
-    return L"https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1";
+// 在线安装脚本地址，按顺序尝试：直连 GitHub 优先（8 秒超时，避免国内网络挂起百秒），失败再依次退镜像。
+// 直连可用时用户完全绕开第三方镜像（镜像方能拿到脚本即可执行任意代码）。
+// 镜像排序：gh-proxy.com 排在 wget.la 之前；wget.la 会改写脚本内的下载地址（尽管脚本入口会剥除注入前缀，
+// 仍作为最后兜底）。
+inline std::vector<std::wstring> OnlineScriptUrls() {
+    return {
+        L"https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
+        L"https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
+        L"https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1",
+    };
 }
 
 // PowerShell 单引号字符串：内部的单引号写两次。PowerShell 把 ‘ ’ ‚ ‛（U+2018~U+201B）也当单引号，一并转义。
@@ -129,20 +136,35 @@ inline std::wstring QuotePsSingle(const std::wstring& s) {
 }
 
 // 只装插件的在线安装命令（PowerShell 5.1 起可用，在可见终端中执行）：
-// 下载安装脚本 → 以脚本块调用 -ExtensionOnly；extensionsDir / userDataDir 非空时透传，装到当前 IDE 实例实际使用的位置；
+// 依次尝试每个脚本地址（直连 GitHub 优先，8 秒超时后依次回退镜像），校验尾部标志并解析成功后打印实际来源并调用 -ExtensionOnly；
+// extensionsDir / userDataDir 非空时透传，装到当前 IDE 实例实际使用的位置；
 // injectedProxy 非空表示窗口进程已注入代理补丁（DLL 已确认 config.json 中的代理可连），脚本据此把“经该代理直连 GitHub”排在最前。
 // 全程只用单引号，外层可直接放进 -Command "..."；try/catch 保证出错时窗口仍停留在 closePrompt，便于用户看到原因
 inline std::wstring BuildOnlineInstallCommand(const std::wstring& installDir, const std::wstring& extensionsDir,
                                               const std::wstring& userDataDir, const std::wstring& injectedProxy,
                                               const std::wstring& closePrompt) {
-    std::wstring cmd = L"try { [Net.ServicePointManager]::SecurityProtocol=3072; "
-                       L"& ([scriptblock]::Create((New-Object Net.WebClient).DownloadString(";
-    cmd += QuotePsSingle(OnlineScriptUrl());
-    cmd += L"))) -ExtensionOnly -InstallDir " + QuotePsSingle(installDir);
-    if (!extensionsDir.empty()) cmd += L" -ExtensionsDir " + QuotePsSingle(extensionsDir);
-    if (!userDataDir.empty()) cmd += L" -UserDataDir " + QuotePsSingle(userDataDir);
-    if (!injectedProxy.empty()) cmd += L" -InjectedProxy " + QuotePsSingle(injectedProxy);
-    cmd += L" } catch { Write-Host $_ -ForegroundColor Red }; Read-Host " + QuotePsSingle(closePrompt);
+    std::wstring callArgs = L" -ExtensionOnly -InstallDir " + QuotePsSingle(installDir);
+    if (!extensionsDir.empty()) callArgs += L" -ExtensionsDir " + QuotePsSingle(extensionsDir);
+    if (!userDataDir.empty()) callArgs += L" -UserDataDir " + QuotePsSingle(userDataDir);
+    if (!injectedProxy.empty()) callArgs += L" -InjectedProxy " + QuotePsSingle(injectedProxy);
+
+    // 逐个地址尝试：变量名不能叫 $script（PowerShell 保留自动变量，赋值无效）。
+    // 使用 WebRequest 并设置 8000 ms 超时，避免国内直连 raw.githubusercontent.com 挂起近 100 秒（WebClient 默认超时）。
+    // 先校验脚本尾部标志（exit $script:ExitCode 仅出现于脚本末尾，避免 .DESCRIPTION 里的示例误匹配截断响应），
+    // 再在 try 内调用 Create 解析，确保 HTML 错误页或截断脚本会继续回退下一源；确认命中后打印实际来源 URL。
+    std::wstring cmd = L"try { [Net.ServicePointManager]::SecurityProtocol=3072; $ps1=$null; foreach ($u in @(";
+    const auto urls = OnlineScriptUrls();
+    for (size_t i = 0; i < urls.size(); ++i) {
+        if (i > 0) cmd += L",";
+        cmd += QuotePsSingle(urls[i]);
+    }
+    cmd += L")) { try { $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; "
+           L"$p=$r.GetResponse(); try { $t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd() } "
+           L"finally { $p.Dispose() }; "
+           L"if ($t -and $t.Contains('exit $script:ExitCode')) { $ps1=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; break } } catch { } }; "
+           L"if (-not $ps1) { throw " + QuotePsSingle(L"无法下载在线安装脚本（直连与镜像均失败，或返回内容不是完整安装脚本）") + L" }; "
+           L"& $ps1" + callArgs +
+           L" } catch { Write-Host $_ -ForegroundColor Red }; Read-Host " + QuotePsSingle(closePrompt);
     return cmd;
 }
 
