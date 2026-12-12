@@ -60,6 +60,9 @@
 .PARAMETER InjectedProxy
     内部参数：由 DLL 启动本脚本、且已把代理补丁注入当前 PowerShell 进程时传入（值为 config.json 中的代理地址，仅用于显示）。
     此时所有流量都经该代理，下载顺序为 GitHub（经代理）→ 镜像（经代理），不再探测其它本地代理。
+
+.PARAMETER NoRun
+    只加载函数定义与常量，不执行主流程；供 test-install-online.ps1 点源引用。
 #>
 [CmdletBinding()]
 param(
@@ -75,7 +78,8 @@ param(
     [string]$InjectedProxy = "",
     [switch]$Uninstall,
     [switch]$Lite,
-    [switch]$Purge
+    [switch]$Purge,
+    [switch]$NoRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,24 +87,31 @@ $ErrorActionPreference = "Stop"
 # 作为 .ps1 文件运行时才用 exit 返回退出码；经 scriptblock 在线执行时 exit 会关掉用户的 PowerShell 窗口
 $script:RunAsFile = [bool]$MyInvocation.MyCommand.Path
 $script:ExitCode = 0
+# CI / 计划任务 / 无控制台时 Read-Host 会抛错，询问改为按默认值继续
+$script:Interactive = [Environment]::UserInteractive
+$script:WarnedNonInteractive = $false
 
 $script:Repo = "yuaotian/antigravity-proxy"
 $script:Root = Join-Path $env:LOCALAPPDATA "antigravity-proxy"
 # GitHub 代理站（镜像），与 DLL 更新检查 updates.mirrors 默认值一致；路线顺序见 Get-Routes。
-# 实测（2026-11）：wget.la 可转发 api.github.com 与 Release 下载；fastgit.cc / boki / ednovas 只能下载 Release
+# 实测（2026-11-29）：
+#   gh-proxy.com / wget.la  API + Release 均可用
+#   rapidgit.jjda.de5.net   官网维护中（503），先保留
+#   fastgit.cc / github.ednovas.xyz 只有 Release 下载可用
+# 已移除：gitproxy.mrhjx.cn（持续 429 限流）、github.boki.moe（持续 403）
 # 注意：经 wget.la 获取本脚本时，它会改写脚本内的 GitHub 地址字面量（加上自身前缀），由 Invoke-Sources 入口统一剥除
 $script:Mirrors = @(
+    "https://gh-proxy.com/",
     "https://wget.la/",
     "https://rapidgit.jjda.de5.net/",
     "https://fastgit.cc/",
-    "https://gitproxy.mrhjx.cn/",
-    "https://github.boki.moe/",
     "https://github.ednovas.xyz/"
 )
 $script:WebProxy = $null
 $script:WebProxyLabel = ""
 $script:PreferredRoute = ""
 $script:ReleaseAssets = @()
+$script:RegistryInstallDirs = $null
 
 # ---------------------------------------------------------------------------
 # 三语提示：zh* → 中文，ru* → 俄文，其余英文。先看界面语言，不是中/俄时再看区域格式
@@ -159,6 +170,9 @@ $script:Msg = @{
     ProductMissing  = @("未检测到指定产品：{0}", "Requested product not found: {0}", "Указанный продукт не найден: {0}")
     SelectPrompt    = @("输入要安装的序号（多个用逗号分隔，直接回车 = 全部）", "Enter numbers to install (comma separated, Enter = all)", "Введите номера для установки (через запятую, Enter = все)")
     NothingSelected = @("未选择任何产品。", "Nothing selected.", "Ничего не выбрано.")
+    NonInteractive  = @("当前会话没有可交互的控制台，所有询问按默认值继续（等同于 -Yes）。",
+                        "No interactive console in this session; all prompts use their defaults (equivalent to -Yes).",
+                        "В этом сеансе нет интерактивной консоли; все запросы используют значения по умолчанию (как -Yes).")
     ArchSkip        = @("{0} 是 {1} 程序，暂无对应补丁，已跳过。", "{0} is a {1} binary; no matching build, skipped.", "{0} — сборка {1}, подходящего патча нет, пропущено.")
     ResolvingTag    = @("获取最新版本...", "Fetching latest version...", "Получение последней версии...")
     # 最新 Release 的校验清单取不到时，改用 GitHub API 获取版本（见 Resolve-ReleaseTag）
@@ -183,6 +197,9 @@ $script:Msg = @{
     Verified        = @("  已下载并通过 SHA256 校验（来源：{0}）", "  Downloaded and SHA256 verified (from {0})", "  Загружено, SHA256 проверен (источник: {0})")
     NotVerified     = @("  已下载（来源：{0}，未校验）", "  Downloaded (from {0}, not verified)", "  Загружено (источник: {0}, без проверки)")
     DownloadFailed  = @("{0} 下载失败：所有下载源均不可用。", "{0}: download failed on all sources.", "{0}: загрузка не удалась ни с одного источника.")
+    PkgAssetMissing = @("{0} 未发布该架构的安装包（{1}），请用 -Version 指定其它版本或检查 -Product / 架构。",
+                        "{0} has no package for this architecture ({1}); pass another -Version or check -Product / arch.",
+                        "В {0} нет пакета для этой архитектуры ({1}); укажите другую -Version или проверьте -Product / архитектуру.")
     Extracted       = @("  已解压到 {0}", "  Extracted to {0}", "  Распаковано в {0}")
     DoctorFallback  = @("  该版本发布包不含 doctor.ps1，改用仓库最新的部署脚本。", "  This release has no doctor.ps1; using the latest one from the repository.", "  В этом релизе нет doctor.ps1; используется последняя версия из репозитория.")
     DoctorMissing   = @("无法获取部署脚本 doctor.ps1。", "Cannot obtain deployment script doctor.ps1.", "Не удалось получить скрипт развёртывания doctor.ps1.")
@@ -195,6 +212,7 @@ $script:Msg = @{
     ResultOk        = @("完成", "done", "готово")
     ResultWarn      = @("已部署，有需要留意的提示（见上方输出）", "deployed, with warnings (see output above)", "развёрнуто, есть предупреждения (см. вывод выше)")
     ResultFail      = @("失败（doctor 退出码 {0}）", "failed (doctor exit code {0})", "ошибка (код выхода doctor {0})")
+    ResultPackageFail = @("失败（发布包下载失败，未部署）", "failed (release package download failed, nothing deployed)", "ошибка (не удалось загрузить пакет, развёртывание не выполнялось)")
     ResultSkip      = @("已跳过", "skipped", "пропущено")
     NextRestart     = @("重启对应应用后生效。", "Restart the application(s) to take effect.", "Перезапустите приложение(я), чтобы изменения вступили в силу.")
     NextIde         = @("Antigravity IDE：已安装配套插件，点击底部状态栏即可设置代理；IDE 更新冲掉补丁时插件会自动恢复。",
@@ -219,6 +237,48 @@ $script:Msg = @{
 }
 
 function T([string]$Key) { return $script:Msg[$Key][$script:LangIndex] }
+
+# 交互询问：无控制台时直接返回空串（调用方按"直接回车"处理），只提示一次
+function Read-Answer([string]$Prompt) {
+    if (-not $script:Interactive) {
+        if (-not $script:WarnedNonInteractive) {
+            Write-Dim (T "NonInteractive")
+            $script:WarnedNonInteractive = $true
+        }
+        return ""
+    }
+    try {
+        return (Read-Host $Prompt)
+    } catch {
+        $script:Interactive = $false
+        $script:WarnedNonInteractive = $false
+        return (Read-Answer $Prompt)
+    }
+}
+
+# 代理地址用于显示时去掉 userinfo（http://user:pass@host:port → http://host:port），避免口令进控制台/日志；
+# 密码里含未编码的 '/' 或 '@' 时 [Uri] 解析会失败或误拆，兜底正则按最后一个 '@' 剥除凭据段。
+function Get-DisplayUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $Url }
+    try {
+        $uri = [Uri]$Url
+        if (-not [string]::IsNullOrWhiteSpace($uri.UserInfo)) {
+            $builder = New-Object UriBuilder($uri)
+            $builder.UserName = ""
+            $builder.Password = ""
+            return $builder.Uri.AbsoluteUri.TrimEnd('/')
+        }
+        if ($Url -match '^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]*:\d+/[^@]*@([^/?#]+(?:/.*)?)$') {
+            return ($Matches[1] + $Matches[2]).TrimEnd('/')
+        }
+        return $Url
+    } catch {
+        if ($Url -match '^([a-zA-Z][a-zA-Z0-9+.-]*://).*@([^/@]+(?::\d+)?(?:/.*)?)$') {
+            return ($Matches[1] + $Matches[2]).TrimEnd('/')
+        }
+        return ($Url -replace '//[^@]*@', '//')
+    }
+}
 
 function Write-Info([string]$Text) { Write-Host $Text -ForegroundColor Cyan }
 function Write-Ok([string]$Text) { Write-Host $Text -ForegroundColor Green }
@@ -254,8 +314,9 @@ function Test-TcpPort([string]$HostName, [int]$Port) {
 function Initialize-WebProxy {
     # 已注入代理补丁：进程内所有连接都由 DLL 转发到 config.json 中的代理，WebRequest 不能再叠加其它代理
     if (-not [string]::IsNullOrWhiteSpace($InjectedProxy)) {
-        $script:WebProxyLabel = (T "ViaProxy") -f $InjectedProxy
-        Write-Dim ((T "ProxyInjected") -f $InjectedProxy)
+        $shown = Get-DisplayUrl $InjectedProxy
+        $script:WebProxyLabel = (T "ViaProxy") -f $shown
+        Write-Dim ((T "ProxyInjected") -f $shown)
         return
     }
     $candidates = @()
@@ -287,12 +348,12 @@ function Initialize-WebProxy {
         try {
             $uri = [Uri]$c.Url
             if (-not (Test-TcpPort $uri.Host $uri.Port)) {
-                Write-Dim ((T "ProxyDown") -f $c.Url, $c.From)
+                Write-Dim ((T "ProxyDown") -f (Get-DisplayUrl $c.Url), $c.From)
                 continue
             }
             $script:WebProxy = New-Object Net.WebProxy($c.Url, $true)
             $script:WebProxyLabel = (T "ViaProxy") -f $uri.Authority
-            Write-Dim ((T "ProxyUse") -f $c.Url, $c.From)
+            Write-Dim ((T "ProxyUse") -f (Get-DisplayUrl $c.Url), $c.From)
             return
         } catch { }
     }
@@ -302,7 +363,7 @@ function Initialize-WebProxy {
         if (-not [string]::IsNullOrWhiteSpace([string]$ie.AutoConfigURL)) {
             $script:WebProxy = [Net.WebRequest]::GetSystemWebProxy()
             $script:WebProxyLabel = (T "ViaProxy") -f "PAC"
-            Write-Dim ((T "ProxyUse") -f $ie.AutoConfigURL, (T "SystemProxy"))
+            Write-Dim ((T "ProxyUse") -f (Get-DisplayUrl $ie.AutoConfigURL), (T "SystemProxy"))
             return
         }
     } catch { }
@@ -463,7 +524,16 @@ function Get-ReleaseChecksums([string]$Tag) {
     foreach ($line in ([Text.Encoding]::ASCII.GetString($result.Bytes) -split "`r?`n")) {
         if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$') { $map[$Matches[2]] = $Matches[1].ToUpperInvariant() }
     }
+    # 清单由 release.yml 用 `sha256sum *.zip *.vsix` 生成，等于完整资产名录；
+    # 从 SHA256SUMS.txt 解析版本或显式 -Version 时没有调 API，这里补上，资产预检才不至于失效
+    if ($script:ReleaseAssets.Count -eq 0 -and $map.Count -gt 0) { $script:ReleaseAssets = @($map.Keys) }
     return $map
+}
+
+# 发布包是否发布过该资产：清单（SHA256SUMS.txt 或 API）已知时给出确定答案，未知时返回 $true 交给下载环节判定
+function Test-AssetPublished([string]$Asset) {
+    if ($script:ReleaseAssets.Count -eq 0) { return $true }
+    return ($script:ReleaseAssets -contains $Asset)
 }
 
 # 下载 Release 资产并校验（zip 与 vsix 都是 zip 格式）：镜像出错时可能返回 200 + HTML 错误页，先看魔数 PK；
@@ -531,11 +601,12 @@ function Install-ReleasePackage([string]$Tag, [string]$Variant, [string]$Arch, $
 
 # Key 区分产品（ide = Antigravity IDE、desktop = 桌面客户端、cli = Antigravity CLI），配套插件按 Key 检测；
 # Variant 只表示下载哪个补丁包：IDE 与桌面客户端都用 ide 包（version.dll），CLI 用 cli 包
+$script:Pf86 = ${env:ProgramFiles(x86)}
 $script:ProductDefs = @(
     [pscustomobject]@{ Key = "ide"; Name = "Antigravity IDE"; Exe = "Antigravity IDE.exe"; Proc = "Antigravity IDE"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity IDE" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "desktop"; Name = "Antigravity"; Exe = "Antigravity.exe"; Proc = "Antigravity"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "cli"; Name = "Antigravity CLI"; Exe = "agy.exe"; Proc = "agy"; Variant = "cli"
         Dirs = @((Join-Path $env:LOCALAPPDATA "agy\bin"), (Join-Path $env:LOCALAPPDATA "Programs\Antigravity CLI"), (Join-Path $env:ProgramFiles "Antigravity CLI")) }
 )
@@ -565,6 +636,29 @@ function Get-PeArch([string]$Path) {
     }
 }
 
+# 解析符号链接的真实位置。WinGet（以及 scoop 等包管理器）会把可执行文件放进
+# Links 之类的目录并软链到 Packages\<hash>\，补丁必须放在真实目录才生效。
+# 先确认 LinkType 为 SymbolicLink 再取 .Target：PS 5.1 里带硬链接的普通文件 .Target 也会返回其它路径。
+function Resolve-RealPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.LinkType -ne 'SymbolicLink') { return $Path }
+        $target = $item.Target
+        if ($target) {
+            if ($target -is [array]) { $target = $target[0] }
+            if (-not [string]::IsNullOrWhiteSpace($target)) {
+                if (-not [IO.Path]::IsPathRooted($target)) {
+                    $target = Join-Path (Split-Path -Parent $item.FullName) $target
+                }
+                $target = [IO.Path]::GetFullPath($target)
+                if (Test-Path -LiteralPath $target) { return $target }
+            }
+        }
+    } catch { }
+    return $Path
+}
+
 function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) {
     $candidates = New-Object System.Collections.Generic.List[string]
     # 正在运行的进程最能代表用户实际使用的安装
@@ -573,10 +667,20 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
     }
     if ($Def.Key -eq "cli") {
         Get-Command -Name "agy.exe" -CommandType Application -All -ErrorAction SilentlyContinue |
-            ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
+            ForEach-Object {
+                $candidates.Add((Split-Path -Parent $_.Source))
+                if (-not $AllMatches) {
+                    $real = Resolve-RealPath $_.Source
+                    if ($real -and $real -ne $_.Source) { $candidates.Add((Split-Path -Parent $real)) }
+                }
+            }
     }
     foreach ($d in $Def.Dirs) { $candidates.Add($d) }
-    # 普通安装保留原有首选目录；维护时还要检查同一产品的其它安装。
+    # 普通安装复用经 Assert-LocalPath 校验过的注册表安装路径；维护模式继续由 Get-MaintenanceTargets 传入 $ExtraDirs。
+    if (-not $AllMatches) {
+        if ($null -eq $script:RegistryInstallDirs) { $script:RegistryInstallDirs = @(Get-RegistryInstallDirs) }
+        foreach ($d in $script:RegistryInstallDirs) { $candidates.Add($d) }
+    }
     foreach ($d in $ExtraDirs) { $candidates.Add($d) }
 
     # ~/.gemini/bin 下的 agy.exe 由 IDE 下载并自动更新（IDE 的 version.dll 会注入它），不单独部署
@@ -587,7 +691,11 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
         $dir = $dir.TrimEnd('\')
         if (Test-PathUnder $dir $ideManaged) { continue }
         if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) {
-            if (-not $AllMatches) { return $dir }
+            if (-not $AllMatches) {
+                $realDir = Split-Path -Parent (Resolve-RealPath (Join-Path $dir $Def.Exe))
+                if ($realDir -and (Test-Path -LiteralPath (Join-Path $realDir $Def.Exe) -PathType Leaf)) { return $realDir }
+                return $dir
+            }
             $dir
         }
     }
@@ -661,7 +769,7 @@ function Select-Targets($Targets) {
     }
     if ($Product -eq "all" -or $Yes -or $Targets.Count -eq 1) { return $Targets }
 
-    $answer = Read-Host (T "SelectPrompt")
+    $answer = Read-Answer (T "SelectPrompt")
     if ([string]::IsNullOrWhiteSpace($answer)) { return $Targets }
     $picked = @()
     foreach ($token in ($answer -split '[,，\s]+')) {
@@ -740,6 +848,28 @@ function Assert-LocalTree([string]$Dir, [string]$Parent) {
     }
 }
 
+# 复用本地路径校验遍历 Uninstall 注册表，供普通安装与维护模式共用（避免未校验路径进入维护范围）。
+function Get-RegistryInstallDirs {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($key in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+        $entries = Get-ItemProperty -Path "$key\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue
+        foreach ($entry in $entries) {
+            $dir = ([string]$entry.InstallLocation).Trim().Trim('"').Trim()
+            if ($entry.DisplayName -notlike '*Antigravity*' -or $dir -notmatch '^[a-z]:[\\/][^:*?"<>|]+$') { continue }
+            try { $dir = [IO.Path]::GetFullPath($dir); Assert-LocalPath $dir } catch { continue }
+            $dirs.Add($dir)
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                try {
+                    Get-ChildItem -LiteralPath $dir -Directory -ErrorAction Stop | ForEach-Object {
+                        try { Assert-LocalPath $_.FullName; $dirs.Add($_.FullName) } catch { }
+                    }
+                } catch { }
+            }
+        }
+    }
+    return $dirs.ToArray()
+}
+
 function Get-MaintenanceTargets($State) {
     # 与 doctor 的发现范围对齐，但不把注册表路径或 state 里的 source_dir 直接传给清理函数。
     $extra = @((Join-Path $env:LOCALAPPDATA 'Antigravity'))
@@ -749,18 +879,7 @@ function Get-MaintenanceTargets($State) {
     foreach ($record in @($State.sources)) {
         if ($record.install_dir -match '^[a-z]:[\\/].') { $extra += [IO.Path]::GetFullPath($record.install_dir) }
     }
-    foreach ($key in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
-        $entries = Get-ItemProperty -Path "$key\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue
-        foreach ($entry in $entries) {
-            $dir = ([string]$entry.InstallLocation).Trim().Trim('"')
-            if ($entry.DisplayName -notlike '*Antigravity*' -or $dir -notmatch '^[a-z]:[\\/][^:*?"<>|]+$') { continue }
-            try { $dir = [IO.Path]::GetFullPath($dir); Assert-LocalPath $dir } catch { continue }
-            $extra += $dir
-            if (Test-Path -LiteralPath $dir -PathType Container) {
-                $extra += @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
-            }
-        }
-    }
+    $extra += @(Get-RegistryInstallDirs)
     $explicit = if ($InstallDir) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { '' }
     $seen = @{}
     foreach ($def in $script:ProductDefs) {
@@ -1901,8 +2020,8 @@ function Invoke-OnlineInstall {
     Write-Host ""
     Write-Host (T "Title") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
 
+    # 先做本地检测与参数校验：目录无效时立即退出，不必先探测代理
     $targets = @(Find-Targets)
     if ($targets.Count -eq 0) { $script:ExitCode = 3; return }
     $targets = @(Select-Targets $targets)
@@ -1916,6 +2035,9 @@ function Invoke-OnlineInstall {
     }
     if ($supported.Count -eq 0) { $script:ExitCode = 3; return }
 
+    # 确定要下载了，再探测代理（会输出代理日志）
+    Initialize-WebProxy
+
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
 
@@ -1923,7 +2045,7 @@ function Invoke-OnlineInstall {
     Write-Host ((T "Plan") -f $tag) -ForegroundColor White
     foreach ($t in $supported) { Write-Host ("  - {0} ({1})  {2}" -f $t.Def.Name, $t.Arch, $t.Dir) }
     if (-not $Yes) {
-        $answer = Read-Host (T "Confirm")
+        $answer = Read-Answer (T "Confirm")
         if ($answer -and $answer -notmatch '^\s*(y|yes|是|д|да)\s*$') {
             Write-Warn (T "Cancelled")
             return
@@ -1940,18 +2062,24 @@ function Invoke-OnlineInstall {
         # 同一架构的 IDE 与桌面版共用 ide 包，只下载一次
         $pkgKey = "$($t.Def.Variant)-$($t.Arch)"
         if (-not $packages.ContainsKey($pkgKey)) {
-            $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $checksums
+            $pkgAsset = "antigravity-proxy-$tag-$($t.Def.Variant)-win-$($t.Arch).zip"
+            if (-not (Test-AssetPublished $pkgAsset)) {
+                Write-Err ((T "PkgAssetMissing") -f $tag, $pkgAsset)
+                $packages[$pkgKey] = ""
+            } else {
+                $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $checksums
+            }
         }
         $pkgDir = $packages[$pkgKey]
         if (-not $pkgDir) {
-            $results += [pscustomobject]@{ Name = $name; Status = "fail"; Code = -1; Pkg = ""; Key = $t.Def.Key }
+            $results += [pscustomobject]@{ Name = $name; Status = "nopkg"; Code = 0; Pkg = ""; Key = $t.Def.Key }
             continue
         }
 
         if ((Get-RunningFrom $t).Count -gt 0) {
             Write-Warn ((T "Running") -f $name)
             if (-not $Yes) {
-                $answer = Read-Host ((T "RunningPrompt") -f $name)
+                $answer = Read-Answer ((T "RunningPrompt") -f $name)
                 if ($answer -match '^\s*s') {
                     $results += [pscustomobject]@{ Name = $name; Status = "skip"; Code = 0; Pkg = $pkgDir; Key = $t.Def.Key }
                     continue
@@ -1971,10 +2099,11 @@ function Invoke-OnlineInstall {
     Write-Host ("==== {0} ====" -f (T "Summary")) -ForegroundColor White
     foreach ($r in $results) {
         switch ($r.Status) {
-            "ok"   { Write-Ok   ("  {0}: {1}" -f $r.Name, (T "ResultOk")) }
-            "warn" { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultWarn")) }
-            "skip" { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultSkip")) }
-            default { Write-Err ("  {0}: {1}" -f $r.Name, ((T "ResultFail") -f $r.Code)) }
+            "ok"     { Write-Ok   ("  {0}: {1}" -f $r.Name, (T "ResultOk")) }
+            "warn"   { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultWarn")) }
+            "skip"   { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultSkip")) }
+            "nopkg"  { Write-Err  ("  {0}: {1}" -f $r.Name, (T "ResultPackageFail")) }
+            default  { Write-Err  ("  {0}: {1}" -f $r.Name, ((T "ResultFail") -f $r.Code)) }
         }
     }
 
@@ -1998,7 +2127,7 @@ function Invoke-OnlineInstall {
         # 新版本已部署成功（doctor 也已记下新的源目录）后再清理旧版本目录
         Remove-OldPackages $tag
     }
-    if (@($results | Where-Object { $_.Status -eq "fail" }).Count -gt 0) { $script:ExitCode = 2 }
+    if (@($results | Where-Object { $_.Status -eq "fail" -or $_.Status -eq "nopkg" }).Count -gt 0) { $script:ExitCode = 2 }
 }
 
 # 只装插件：IDE 运行中 version.dll 被占用，完整部署（doctor Setup 先替换 DLL）会失败，因此单独下载 VSIX 安装
@@ -2006,8 +2135,8 @@ function Invoke-ExtensionOnlyInstall {
     Write-Host ""
     Write-Host (T "ExtTitle") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
 
+    # 先做本地检测与参数校验：目录 / 命令行工具缺失时立即退出，不必先探测代理
     $def = $script:ProductDefs | Where-Object { $_.Key -eq "ide" } | Select-Object -First 1
     $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { Find-ProductDir $def }
     if (-not $dir -or -not (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf)) {
@@ -2028,15 +2157,17 @@ function Invoke-ExtensionOnlyInstall {
         return
     }
 
+    Initialize-WebProxy
+
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
     $asset = "antigravity-proxy-$tag-ide-extension-win-$arch.vsix"
-    if ($script:ReleaseAssets.Count -gt 0 -and $script:ReleaseAssets -notcontains $asset) {
+    $checksums = Get-ReleaseChecksums $tag
+    if (-not (Test-AssetPublished $asset)) {
         Write-Err ((T "ExtAssetMissing") -f $tag)
         $script:ExitCode = 3
         return
     }
-    $checksums = Get-ReleaseChecksums $tag
     $bytes = Get-VerifiedAsset -Tag $tag -Asset $asset -Checksums $checksums
     if (-not $bytes) { $script:ExitCode = 2; return }
 
@@ -2068,27 +2199,29 @@ function Invoke-ExtensionOnlyInstall {
     }
 }
 
-# 只有裸入口显示菜单；旧版 DLL 的 -ExtensionOnly 和静默安装参数均保持直达。
-if (-not $PSBoundParameters.Count -and [Environment]::UserInteractive) {
-    $choice = Read-Host (T 'Mode')
-    switch ($choice.Trim()) {
-        '2' { $Lite = $true }
-        '3' {
-            $Uninstall = $true
-            # 卸载默认保留配置与备份；只有明确选择才彻底清除
-            if ((Read-Host (T 'PurgeAsk')) -match '^\s*(y|yes|是|д|да)\s*$') { $Purge = $true }
+if (-not $NoRun) {
+    # 只有裸入口显示菜单；旧版 DLL 的 -ExtensionOnly 和静默安装参数均保持直达。
+    if (-not $PSBoundParameters.Count -and [Environment]::UserInteractive) {
+        $choice = Read-Host (T 'Mode')
+        switch ($choice.Trim()) {
+            '2' { $Lite = $true }
+            '3' {
+                $Uninstall = $true
+                # 卸载默认保留配置与备份；只有明确选择才彻底清除
+                if ((Read-Host (T 'PurgeAsk')) -match '^\s*(y|yes|是|д|да)\s*$') { $Purge = $true }
+            }
+            '1' { }
+            ''  { }
+            default { Write-Warn (T 'Cancelled'); return }
         }
-        '1' { }
-        ''  { }
-        default { Write-Warn (T 'Cancelled'); return }
     }
+    # -Purge 只清用户数据，必须伴随卸载；单独给出时等价于 -Uninstall -Purge
+    if ($Purge) { $Uninstall = $true }
+    if (($ExtensionOnly -and ($Uninstall -or $Lite)) -or ($Lite -and $Uninstall)) {
+        Write-Err (T 'ModeConflict')
+        $script:ExitCode = 3
+    } elseif ($Uninstall -or $Lite) {
+        Invoke-Maintenance
+    } elseif ($ExtensionOnly) { Invoke-ExtensionOnlyInstall } else { Invoke-OnlineInstall }
+    if ($script:RunAsFile) { exit $script:ExitCode }
 }
-# -Purge 只清用户数据，必须伴随卸载；单独给出时等价于 -Uninstall -Purge
-if ($Purge) { $Uninstall = $true }
-if (($ExtensionOnly -and ($Uninstall -or $Lite)) -or ($Lite -and $Uninstall)) {
-    Write-Err (T 'ModeConflict')
-    $script:ExitCode = 3
-} elseif ($Uninstall -or $Lite) {
-    Invoke-Maintenance
-} elseif ($ExtensionOnly) { Invoke-ExtensionOnlyInstall } else { Invoke-OnlineInstall }
-if ($script:RunAsFile) { exit $script:ExitCode }

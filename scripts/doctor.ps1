@@ -702,13 +702,13 @@ function Find-InstallDirs {
         }
     }
 
-    $knownPaths = @(
+    $knownPaths = @(@(
         (Join-Path $env:LOCALAPPDATA "Programs\antigravity"),
         (Join-Path $env:ProgramFiles "Antigravity"),
         (Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"),
         (Join-Path $env:ProgramFiles "Antigravity IDE"),
-        (Join-Path ${env:ProgramFiles(x86)} "Antigravity IDE")
-    )
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Antigravity IDE" })
+    ) | Where-Object { $_ })
     foreach ($path in $knownPaths) { Add-Candidate $path }
 
     # 正在运行的主进程最能代表用户实际使用的入口。
