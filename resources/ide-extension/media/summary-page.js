@@ -38,7 +38,8 @@
   // 版本 25：账号浮层可切换已保存账号（经数据桥 /v1/account-vault）；速度侧栏切会话即重取、缺测耗时标「≥」。
   // 版本 26：账号条与浮层显示头像（数据桥缓存的 data: 图片）、Pro 蓝环 / Ultra 金环与右上角套餐角标；浮层可在浏览器里添加账号（不影响当前登录）。
   // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
-  const VERSION = "27"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 28：桌面标题栏摘要靠右紧贴 ⋮ 排列；上下文占用改用渐变进度圆环。
+  const VERSION = "28"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -510,8 +511,9 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-ord{flex:0 0 auto;width:16px;font-size:11px;color:var(--agp-fg3);text-align:right;font-variant-numeric:tabular-nums}
 .agp-fl-act{display:flex;justify-content:flex-end;gap:6px}
 .agp-slot.agp-at-bar{margin:0 2px 0 0}
+.agp-slot.agp-at-bar.agp-k-title,.agp-slot.agp-at-bar.agp-k-usage{margin:0 6px 0 auto}
 .agp-slot.agp-at-bar+.agp-slot.agp-at-bar{margin-left:0}
-.agp-slot.agp-at-bar.agp-k-usage{margin-right:6px}
+.agp-slot.agp-at-bar.agp-k-usage{margin-right:4px}
 .agp-pop.agp-docked{border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
 .agp-pop.agp-light.agp-docked{box-shadow:0 4px 16px rgba(60,64,67,.12)}
 .agp-slot .agp-rail-btn{appearance:none;position:relative;flex:0 0 auto;display:inline-grid;place-items:center;width:24px;height:24px;margin-left:2px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--agp-fg2);cursor:pointer;vertical-align:middle}
@@ -1170,7 +1172,48 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   /** 单个分段的完整形态与简写形态（简写为 null 表示无法再缩短） */
+  let ctxRingSeq = 0;
+  function ctxRing(frac) {
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const ns = "http://www.w3.org/2000/svg";
+    const r = 6;
+    const c = 2 * Math.PI * r;
+    const gid = "agp-ctx-g-" + (++ctxRingSeq);
+    const [c0, c1] = f >= 0.8 ? ["#fb923c", "#ef4444"] : f >= 0.6 ? ["#fbbf24", "#f97316"] : ["#34d399", "#38bdf8"];
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "agp-ring agp-ctx-ring");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.width = "14px"; svg.style.height = "14px"; svg.style.flexShrink = "0"; svg.style.marginRight = "1px";
+    const defs = document.createElementNS(ns, "defs");
+    const lg = document.createElementNS(ns, "linearGradient");
+    lg.setAttribute("id", gid);
+    lg.setAttribute("x1", "0%"); lg.setAttribute("y1", "0%");
+    lg.setAttribute("x2", "100%"); lg.setAttribute("y2", "100%");
+    const s0 = document.createElementNS(ns, "stop"); s0.setAttribute("offset", "0%"); s0.setAttribute("stop-color", c0);
+    const s1 = document.createElementNS(ns, "stop"); s1.setAttribute("offset", "100%"); s1.setAttribute("stop-color", c1);
+    lg.appendChild(s0); lg.appendChild(s1); defs.appendChild(lg); svg.appendChild(defs);
+    const bg = document.createElementNS(ns, "circle");
+    bg.setAttribute("class", "agp-bg"); bg.setAttribute("cx", "8"); bg.setAttribute("cy", "8"); bg.setAttribute("r", String(r));
+    bg.style.strokeWidth = "2.2";
+    const fg = document.createElementNS(ns, "circle");
+    fg.setAttribute("class", "agp-fg"); fg.setAttribute("cx", "8"); fg.setAttribute("cy", "8"); fg.setAttribute("r", String(r));
+    fg.setAttribute("stroke-dasharray", (c * f).toFixed(2) + " " + c.toFixed(2));
+    fg.style.stroke = "url(#" + gid + ")";
+    fg.style.strokeWidth = "2.2";
+    svg.appendChild(bg); svg.appendChild(fg);
+    return svg;
+  }
+
   function segParts(kind, id, v, style) {
+    if (kind === "title" && id === "ctx") {
+      const mkRing = () => (typeof v.frac === "number" ? ctxRing(v.frac) : null);
+      if (style === "c") return { full: [mkRing() || icon(Core.FIELDS[kind][id].icon, 13), num(v.val)], short: null };
+      if (style === "d" && typeof v.frac === "number") return { full: [mkRing(), lab(v.lab), meter(v.frac), num(v.val)], short: [mkRing(), lab(v.lab), num(v.val)] };
+      return { full: [mkRing(), lab(v.lab), num(v.val)], short: [mkRing(), num(v.val)] };
+    }
     if (kind === "title" && id === "io") {
       if (style === "c") return { full: [v.pre ? lab(v.pre) : null, icon("up", 12), num(v.in), icon("down", 12), num(v.out)], short: null };
       return { full: [v.pre ? lab(v.pre) : null, lab(L("lab_input")), num(v.in), lab("·"), lab(L("lab_output")), num(v.out)], short: [v.pre ? lab(v.pre) : null, num(v.in), lab("/"), num(v.out)] };
