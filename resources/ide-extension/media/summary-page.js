@@ -38,7 +38,8 @@
   // 版本 25：账号浮层可切换已保存账号（经数据桥 /v1/account-vault）；速度侧栏切会话即重取、缺测耗时标「≥」。
   // 版本 26：账号条与浮层显示头像（数据桥缓存的 data: 图片）、Pro 蓝环 / Ultra 金环与右上角套餐角标；浮层可在浏览器里添加账号（不影响当前登录）。
   // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
-  const VERSION = "27"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 28：左侧栏 Agy-Proxy 新增「界面设置」入口，不依赖聊天窗格即可直接打开设置浮层。
+  const VERSION = "28"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -199,7 +200,7 @@
   // 有悬浮项时不再自动打开右侧固定面板，避免与悬浮面板重复；右侧固定按面板种类分别判断
   const isDockKind = (kind) => placementOf(kind) === "dock" && !floatOn("title") && !floatOn("usage");
   const isDock = () => isDockKind("title") || isDockKind("usage");
-  const openIsDock = () => Boolean(state.open) && isDockKind(state.open.kind);
+  const openIsDock = () => Boolean(state.open) && !state.open.fromNav && isDockKind(state.open.kind);
   /** 只提示本端插件状态，不要求启动对端。 */
   const bridgeDownText = () => L(state.bridgeAmbiguous ? "ambiguousClient" : state.client ? "noBridgeClient" : "bridgeDown");
   let confirmedConfig = Core.sanitizeConfig({});
@@ -1604,6 +1605,13 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const editing = Boolean(state.open && state.open.editing);
     const merged = mergedOf(state.open);
     let sub;
+    if (state.open && state.open.fromNav) {
+      return h("header", { class: "agp-pop-h" },
+        h("span", { class: "agp-pop-ic", "aria-hidden": "true" }, icon("tune", 16)),
+        h("div", { class: "agp-pop-t" }, h("b", { text: L("navUiSettings") }), h("span", { class: "agp-pop-sub", text: "Agy-Proxy" })),
+        langButton(),
+        h("button", { type: "button", class: "agp-ib", "data-act": "close", "data-fkey": "close", "aria-label": L("close") }, icon("close", 16)));
+    }
     if (isTop) {
       const cached = pane.id ? state.sessions.get(pane.id) : null;
       const s = cached ? cached.data : null;
@@ -1635,7 +1643,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 语义优化的消耗（本机用量账本，按会话缓存，内部去抖）
     refreshOpenOpt();
     const o = state.open;
-    if (!o || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
+    if (!o || !o.pane || o.kind !== "title" || !o.pane.activityExpanded || o.editing || !o.pane.id || document.visibilityState !== "visible") return;
     const id = o.pane.id;
     const source = state.client ? "desktop" : "ide";
     // 快速反复收展或刚好撞上 10 秒轮询，仅保留一次双端点读取。
@@ -1689,7 +1697,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   async function loadBreakdown() {
     const o = state.open;
     // 只在会话概览（或合并面板）打开且已绑定会话时请求（桌面端与 IDE 端都显示 Token 统计）；新对话没有会话库，不请求
-    if (!o || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
+    if (!o || !o.pane || !(o.kind === "title" || mergedOf(o)) || o.editing || !o.pane.id || paneIsNew(o.pane) || document.visibilityState !== "visible") return;
     const id = o.pane.id;
     // 去抖：同一会话 8 秒内只请求一次
     if (o.breakdownKey === id && Date.now() - o.breakdownAt < 8000) return;
@@ -2183,7 +2191,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   /** 建立 / 更新 / 移除侧栏：只在本会话概览展开时存在；内容没变化时不重建，保持滚动位置 */
   function renderSpeed() {
     const o = state.open;
-    const want = Boolean(o && o.speedOpen && !o.editing && o.kind === "title" && popEl && o.pane.id && !paneIsNew(o.pane));
+    const want = Boolean(o && o.pane && o.speedOpen && !o.editing && o.kind === "title" && popEl && o.pane.id && !paneIsNew(o.pane));
     if (!want) { if (speedEl) { speedEl.remove(); speedEl = null; } return; }
     const d = speedData && speedData.id === o.pane.id ? speedData.data : null;
     const over = !speedFitsLeft();
@@ -2320,7 +2328,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       // 步骤内 MCP 调用详情：需要读取会话正文列，默认关闭
       state.client ? h("div", { class: "agp-opt" }, h("span", { text: L("mcpDetailOpt") }), seg("mcpDetail", [["1", L("optOn")], ["0", L("optOff")]], c.clientMcpDetail ? "1" : "0")) : null,
       // 合并面板里同时有两组字段：先选要编辑哪一组
-      mergedOf(state.open) ? h("div", { class: "agp-opt" }, h("span", { text: L("editFields") }), seg("editKind", [["title", L("overview")], ["usage", L("usage")]], kind)) : null);
+      (mergedOf(state.open) || (state.open && state.open.fromNav)) ? h("div", { class: "agp-opt" }, h("span", { text: L("editFields") }), seg("editKind", [["title", L("overview")], ["usage", L("usage")]], kind)) : null);
     let ord = 0;
     const items = list.map((x, i) => {
       const f = Core.FIELDS[kind][x.id];
@@ -2348,6 +2356,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   function chipOf(open) {
     if (!open) return null;
+    if (open.fromNav) return navEl ? navEl.querySelector('a[data-agp-nav="uiSettings"]') : null;
+    if (!open.pane) return null;
     const slot = open.kind === "title" ? open.pane.titleSlot : open.pane.usageSlot;
     return slot.querySelector(".agp-sum");
   }
@@ -2393,7 +2403,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const pane = Array.from(state.panes.values()).find((p) => p.bar.isConnected);
     if (!pane) return;
     const o = state.open;
-    if (o && o.pane === pane && !(o.kind === "title" && sessionUnavailable(pane))) return;
+    if (o && (o.fromNav || (o.pane === pane && !(o.kind === "title" && sessionUnavailable(pane))))) return;
     // 只有一个摘要位设为右侧固定时打开它；两个都固定时，新对话（概览只有今日合计）与会话摘要不可用时打开额度与用量，开始对话后由用户自行切换
     const want = isDockKind("title") && isDockKind("usage") ? (sessionUnavailable(pane) || paneIsNew(pane) ? "usage" : "title") : isDockKind("usage") ? "usage" : "title";
     if (want === "title" && sessionUnavailable(pane)) return;
@@ -2406,12 +2416,13 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     state.open = null;
     state.note = "";
     // 右侧固定模式下手动关闭后不再自动打开，直到用户再次点击摘要
-    if (o && isDockKind(o.kind) && byUser) state.dockClosed = true;
+    if (o && !o.fromNav && isDockKind(o.kind) && byUser) state.dockClosed = true;
     if (popEl) { popEl.remove(); popEl = null; }
     // 吐字速度明细侧栏随弹层一起收起
     if (speedEl) { speedEl.remove(); speedEl = null; }
     if (o) {
-      renderPane(o.pane);
+      if (o.pane) renderPane(o.pane);
+      if (o.fromNav) updateNav();
       const chip = chipOf(o);
       if (refocus && chip) chip.focus({ preventScroll: true });
     }
@@ -2419,6 +2430,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   /** 面板内容的指纹：数据和设置都没变时不重建，保持悬停提示与滚动位置 */
   function popKey(o) {
+    if (o.fromNav || !o.pane) {
+      const c = state.config;
+      return JSON.stringify(["fromNav", o.editKind || "title", c.style, c.unit, Core.serializeFields(fieldList("title")), Core.serializeFields(fieldList("usage")), placementOf("title"), placementOf("usage"), floatOn("title"), floatOn("usage"), c.clientAutoSide, c.clientRailPinned, c.priceSync, c.clientMcpDetail, state.lang, isLight(), state.note, state.bridgeDown]);
+    }
     const s = o.pane.id ? state.sessions.get(o.pane.id) : null;
     const d = s ? s.data : null;
     const t = state.today;
@@ -2434,7 +2449,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   function renderPop() {
     const o = state.open;
     if (!o) return;
-    if (!o.pane.bar.isConnected || (o.kind === "title" && sessionUnavailable(o.pane)) || !state.config.enabled) { closePop(false, false); return; }
+    if (!o.fromNav && (!o.pane || !o.pane.bar.isConnected || (o.kind === "title" && sessionUnavailable(o.pane)) || !state.config.enabled)) { closePop(false, false); return; }
     const key = popKey(o);
     if (!popEl || o.key !== key) {
       const active = /** @type {HTMLElement | null} */ (document.activeElement);
@@ -2443,8 +2458,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       const scrollTop = prevScroll ? prevScroll.scrollTop : 0;
       const parts = o.editing ? editorBody(editKindOf(o)) : mergedOf(o) ? mergedBody(o.pane) : o.kind === "title" ? topBody(o.pane) : bottomBody(o.pane);
       const el = popEl || createPop();
-      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${isDockKind(o.kind) ? " agp-docked" : ""}`;
-      el.setAttribute("aria-label", L(o.kind === "title" ? "overview" : "usage"));
+      el.className = `agp-scope agp-pop${isLight() ? " agp-light" : ""}${(!o.fromNav && isDockKind(o.kind)) ? " agp-docked" : ""}`;
+      el.setAttribute("aria-label", o.fromNav ? L("navUiSettings") : L(o.kind === "title" ? "overview" : "usage"));
       // 编辑页没有底栏时 foot 为 null，replaceChildren 会把 null 当成文字插入，这里过滤掉
       el.replaceChildren(...[popHead(o.kind, o.pane), h("div", { class: "agp-pop-scroll" }, parts.body), parts.foot].filter(Boolean));
       const scroller = el.querySelector(".agp-pop-scroll");
@@ -2481,6 +2496,19 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     const o = state.open;
     if (!o || !popEl) return;
     const pane = o.pane;
+    if (o.fromNav || !pane) {
+      const nr = navEl ? navEl.getBoundingClientRect() : { right: 256, top: 80 };
+      const w = Math.min(430, innerWidth - 24);
+      const left = Math.max(8, Math.min(nr.right + 12, innerWidth - w - 8));
+      const top = Math.max(40, Math.min(nr.top - 24, innerHeight - 260));
+      popEl.style.width = w + "px";
+      popEl.style.left = left + "px";
+      popEl.style.top = top + "px";
+      popEl.style.bottom = "";
+      popEl.style.height = "";
+      popEl.style.maxHeight = Math.max(240, Math.min(680, innerHeight - top - 16)) + "px";
+      return;
+    }
     const box = (pane.root || pane.bar.parentElement || document.body).getBoundingClientRect();
     // 悬浮卡片与宿主 Overview 卡片同量级（约 320px），不使用普通面板的 400px
     // 编辑页的「位置」分段有四项，340px 会被裁切，编辑时仍用 400px
@@ -2596,7 +2624,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         if (!o.editing && state.client && !state.configLoaded) state.note = bridgeDownText();
         else o.editing = !o.editing;
         break;
-      case "done": o.editing = false; break;
+      case "done": if (o.fromNav) { closePop(false); return; } o.editing = false; break;
       case "reset": c[listKey] = Core.sanitizeFields(editKindOf(o), null, state.client ? Core.CLIENT_DEFAULT_FIELDS : undefined); saveConfig(listKey); break;
       case "placeT": case "placeU":
         // 客户端分别切换会话概览 / 额度与用量的显示位置：摘要位在下一次扫描时移到新位置；切到右侧固定时面板保持打开
@@ -3421,8 +3449,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       extra || null);
     const head = item({ href: `/view/${encodeURIComponent(navViewId(NAV_VIEWS[0].tool))}`, "data-agp-nav": "head", "aria-expanded": String(navExpanded), "aria-label": `Agy-Proxy · ${L("navToggle")}` },
       "shield", "Agy-Proxy", h("span", { class: "agp-nav-chev", "aria-hidden": "true" }, icon("chevDown", 16)));
+    const uiSetItem = item({ href: "#agp-ui-settings", "data-agp-nav": "uiSettings", "data-agp-label": "navUiSettings" }, "tune", L("navUiSettings"));
     const kids = h("div", { class: "agp-nav-kids", role: "group", "aria-label": "Agy-Proxy", hidden: !navExpanded },
-      NAV_VIEWS.map((v) => item({ href: `/view/${encodeURIComponent(navViewId(v.tool))}`, "data-agp-nav": v.key, "data-agp-label": v.label }, v.icon, L(v.label))));
+      [...NAV_VIEWS.map((v) => item({ href: `/view/${encodeURIComponent(navViewId(v.tool))}`, "data-agp-nav": v.key, "data-agp-label": v.label }, v.icon, L(v.label))), uiSetItem]);
     const root = h("div", { class: "agp-nav", "data-agp": "nav", translate: "no", "data-lang": state.lang }, head, kids);
     root.addEventListener("click", (e) => {
       const a = e.target && e.target.closest ? e.target.closest("a[data-agp-nav]") : null;
@@ -3435,6 +3464,16 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
         // 收起时：展开并打开「代理设置」；展开时：只收起（不跳转）
         navExpanded = !navExpanded;
         if (navExpanded) openNavView(NAV_VIEWS[0].tool);
+      } else if (key === "uiSettings") {
+        if (state.open && state.open.fromNav) { closePop(false); }
+        else {
+          if (popEl) { popEl.remove(); popEl = null; }
+          if (speedEl) { speedEl.remove(); speedEl = null; }
+          state.open = { kind: "title", pane: null, editing: true, editKind: "title", fromNav: true, period: "", key: "" };
+          state.note = state.client && !state.configLoaded ? bridgeDownText() : "";
+          renderAll();
+          if (popEl) popEl.focus({ preventScroll: true });
+        }
       } else {
         const v = NAV_VIEWS.find((x) => x.key === key);
         if (v) openNavView(v.tool);
@@ -3455,7 +3494,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     for (const a of navEl.querySelectorAll("a[data-agp-nav]")) {
       const key = a.getAttribute("data-agp-nav");
       // 子项高亮当前视图；收起时由父项代为高亮
-      const on = key === "head" ? Boolean(active) && !navExpanded : key === active;
+      const on = key === "uiSettings" ? Boolean(state.open && state.open.fromNav) : (key === "head" ? Boolean(active) && !navExpanded : key === active);
       if (on !== a.hasAttribute("aria-current")) { if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
     }
     if (navEl.getAttribute("data-lang") !== state.lang) {
@@ -4425,7 +4464,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (sec % 15 === 0) publishDirectCalls();
     if (sec % 10 === 0) void loadActivity();
     // 吐字速度明细侧栏展开期间：每 10 秒刷新逐轮数据（只在展开时读，平时不增加轮询负担）
-    if (sec % 10 === 0 && state.open && state.open.speedOpen && state.open.pane.id) void loadSpeedTurns(state.open.pane.id);
+    if (sec % 10 === 0 && state.open && state.open.pane && state.open.speedOpen && state.open.pane.id) void loadSpeedTurns(state.open.pane.id);
     if (sec % (SESSION_POLL_MS / 1000) === 0) {
       const ids = new Set(Array.from(state.panes.values()).map((p) => p.id).filter(Boolean));
       for (const id of ids) loadSession(id).then(renderAll);
@@ -4457,7 +4496,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       if (rp) refreshLocal(rp);
       if (rp && rp.id && (state.rail.open || rp.running)) loadRail(rp).then(renderAll);
       const so = state.open && state.open.subOpen;
-      if (so && (state.open.pane.running || railKidRows(state.open.pane.id).some((x) => x.id === so && subState(x) === "run"))) loadSubProgress(so).then(renderAll);
+      if (so && state.open.pane && (state.open.pane.running || railKidRows(state.open.pane.id).some((x) => x.id === so && subState(x) === "run"))) loadSubProgress(so).then(renderAll);
     }
     if (state.open) positionPop();
     // 联网自检：到点检查（首查在加载 12 秒后；异常时 20 秒后复查）
@@ -4497,7 +4536,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       state.sessions.clear(); inflight.clear(); state.rail.progress.clear(); state.rail.calls.clear(); state.today = null; state.todayAt = 0;
       state.periods = null; state.periodsAt = 0; state.periodsFailed = false;
       state.note = clean.length ? "" : bridgeDownText();
-      if (state.open) state.open.editing = false;
+      if (state.open && !state.open.fromNav) state.open.editing = false;
     }
     state.bridges = clean;
     state.bridgeIdx = 0;

@@ -1312,3 +1312,14 @@ test("主进程钩子：新旧插件窗口并存时，任一在线数据桥登�
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("侧栏「界面设置」入口：三语词表齐全且页面脚本统一走 L(\"navUiSettings\")，不构造假窗格", () => {
+  assert.equal(Core.t("zh", "navUiSettings"), "界面设置");
+  assert.equal(Core.t("en", "navUiSettings"), "UI settings");
+  assert.equal(Core.t("ru", "navUiSettings"), "Настройки интерфейса");
+  const pageSrc = fs.readFileSync(path.join(__dirname, "..", "media", "summary-page.js"), "utf8");
+  assert.match(pageSrc, /L\("navUiSettings"\)/);
+  assert.match(pageSrc, /"data-agp-label": "navUiSettings"/);
+  assert.equal(pageSrc.includes("Настройки интерфейса"), false, "文案应走 summary-core.js 三语表而非硬编码");
+  assert.match(pageSrc, /pane: null, editing: true, editKind: "title", fromNav: true/);
+});
