@@ -47,6 +47,12 @@ jobs:
       shell: pwsh
       run: .\build.ps1 -Clean -Config Release -Arch ${{ matrix.arch }} -RunTests
 
+    # 在线安装脚本离线自测（-NoRun 点源引用，不联网），独立于 build.ps1 发布门禁运行。
+    - name: 运行在线安装脚本离线自测
+      if: matrix.arch == 'x64'
+      shell: powershell
+      run: .\scripts\test-install-online.ps1
+
     # Lite 精简构建（#195）：只编译并校验产物，防止完整版改动破坏 AGP_LITE 的空实现（src/ide/AgpLiteStubs.hpp）签名。
     - name: 编译 Lite 精简版（校验）
       shell: pwsh
