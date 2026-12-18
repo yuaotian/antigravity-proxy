@@ -90,7 +90,8 @@ function listHubs(opts = {}) {
 }
 
 /**
- * 选择与页面同源的语言服务器：IDE 聊天页是 http 端口，客户端主界面是 https 端口；匹配不到时取最新的一个。
+ * 选择与页面同源的语言服务器：按页面端口匹配 httpPort / httpsPort（IDE 聊天页与 2.40 起的客户端主界面走 http 端口，
+ * 2.39 及更早的客户端主界面走 https 端口）；匹配不到时取最新的一个。
  * @param {ReturnType<typeof listHubs>} hubs @param {number} [pagePort]
  */
 function pickHub(hubs, pagePort) {

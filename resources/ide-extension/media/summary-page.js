@@ -2,7 +2,7 @@
  * 会话摘要位 · Agent 聊天页注入脚本（由 version.dll 生成的 IDE 主进程钩子注入，见 docs/conversation-title-summary.md）。
  *
  * 运行位置：Agent 面板的 jetski iframe（http://127.0.0.1:<hub>/c/<会话ID>?extensionView=true）；
- *           以及桌面客户端主界面（https://127.0.0.1:<端口>/，由 version.dll 生成的客户端主进程钩子注入，见 src/ide/ClientHookJs.hpp）。
+ *           以及桌面客户端主界面（http(s)://127.0.0.1:<端口>/，2.40 起为 http；由 version.dll 生成的客户端主进程钩子注入，见 src/ide/ClientHookJs.hpp）。
  *           客户端与 IDE 聊天页是同一套组件；客户端模式下两个摘要位挨在一起，按设置放在标题栏 / 输入框最右侧或右侧固定面板。
  * 职责：
  * - 在每个窗格的标题行与输入框工具栏各插入一个摘要按钮，点击展开“会话概览 / 额度与用量”面板；

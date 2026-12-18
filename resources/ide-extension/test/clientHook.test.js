@@ -154,20 +154,25 @@ function loadHub(opts) {
   }
 }
 
-test("客户端钩子：主界面下发翻译与摘要；webview、非回环地址、http 页面一律不碰", () => {
+test("客户端钩子：主界面下发翻译与摘要；webview、非回环地址一律不碰", () => {
   const home = setup({ bridges: [{ pid: process.pid, port: 51234 }, { pid: 999999, port: 1 }] });
   const hook = runHook(home);
   try {
     const hub = fakeWc("https://127.0.0.1:14119/");
+    // 客户端 2.40 起主界面改为 http（#221），同样要下发
+    const httpHub = fakeWc("http://127.0.0.1:17653/");
     const others = [
       fakeWc("https://127.0.0.1:14119/", "webview"),
-      fakeWc("http://127.0.0.1:14119/"),
+      fakeWc("http://127.0.0.1:17653/", "webview"),
+      fakeWc("http://localhost:17653/"),
       fakeWc("https://example.com/"),
       fakeWc("https://127.0.0.1.evil.com:1234/"),
+      fakeWc("http://127.0.0.1.evil.com:1234/"),
     ];
-    for (const wc of [hub, ...others]) { hook.open(wc); hook.domReady(wc); }
+    for (const wc of [hub, httpHub, ...others]) { hook.open(wc); hook.domReady(wc); }
     for (const wc of others) assert.equal(wc.executed.length, 0);
     assert.equal(hub.executed.length, 2);
+    assert.deepEqual(httpHub.executed, hub.executed, "http 主界面与 https 主界面下发内容一致");
     const [i18n, summary] = hub.executed;
     assert.match(i18n, /start\(p\.dict,p\.opts\)/);
     assert.ok(i18n.includes("设置") && i18n.includes("/*CORE*/"));

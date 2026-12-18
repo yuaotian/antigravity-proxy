@@ -5,7 +5,7 @@
  * CDP 注入核心：定位调试端口、筛选主界面页面、经 WebSocket 把翻译引擎注入页面（零外部依赖，需要 Node 22+ 内置 WebSocket）。
  *
  * 安全约束：
- * - 只连接 127.0.0.1 / localhost；只处理 type=page 且地址为回环 HTTPS 的主界面目标，内嵌浏览器加载的外部网站一律排除；
+ * - 只连接 127.0.0.1 / localhost；只处理 type=page 且地址为回环 HTTP(S)（2.40 起为 http）的主界面目标，内嵌浏览器加载的外部网站一律排除；
  * - 只取 DevToolsActivePort 的端口号，不读取、不记录其中的 WebSocket 密钥路径；
  * - Page.addScriptToEvaluateOnNewDocument 的注册随 CDP 会话存在，会话断开即失效，
  *   所以调用方必须保持返回的 client 连接，并在断线后重连。
@@ -42,11 +42,11 @@ function isLocalWsUrl(raw) {
   }
 }
 
-/** 主界面由本机语言服务器经回环 HTTPS 提供（主机必须精确等于 127.0.0.1，端口不限） */
+/** 主界面由本机语言服务器经回环地址提供：2.39 及更早为 HTTPS，2.40 起为 HTTP（#221）；主机必须精确等于 127.0.0.1，端口不限 */
 function isMainPageUrl(raw) {
   try {
     const u = new URL(String(raw));
-    return u.protocol === 'https:' && u.hostname === '127.0.0.1';
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname === '127.0.0.1';
   } catch {
     return false;
   }
