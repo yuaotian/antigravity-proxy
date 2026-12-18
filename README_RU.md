@@ -118,9 +118,9 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 [Моя ситуация] Установленные продукты: IDE / настольная версия / CLI (если не уверен — определи сам); адрес и порт моего прокси: ____ (если не знаю — помоги найти порт моего прокси-клиента)
 
 [Шаги]
-1. Открой PowerShell (обычных прав достаточно) и запусти онлайн-установщик:
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
-   Только один продукт: добавь в конец команды -Product ide (или desktop / cli); без вопросов: добавь -Yes.
+1. Открой PowerShell (обычных прав достаточно) и запусти онлайн-установщик (напрямую с GitHub, тайм-аут 8 с):
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw 'Неполный или неожиданный скрипт установки'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
+   Только один продукт: добавь в конец команды -Product ide (или desktop / cli); без вопросов: добавь -Yes. Если прямое подключение не отвечает по тайм-ауту, сначала уточни у меня перед запуском команды через зеркало из «Способа 2».
 2. Скрипт сам находит установленные продукты Antigravity, скачивает пакет релиза, проверяет его и разворачивает. Порядок загрузки: локальный прокси -> зеркала -> напрямую. Зеркала: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
 3. Если скрипт не сработал: открой https://github.com/yuaotian/antigravity-proxy/releases , скачай последний пакет релиза (x64 или x86 по архитектуре системы), распакуй и запусти в PowerShell файл doctor.ps1 -Action Setup из пакета.
 4. Только расширение для IDE: найди Antigravity Proxy в списке расширений Antigravity IDE или открой https://open-vsx.org/extension/yuaotian/antigravity-proxy ; можно также добавить -ExtensionOnly -Yes к команде из шага 1.
@@ -152,12 +152,20 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 Вставьте в PowerShell и выполните:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw 'Неполный или неожиданный скрипт установки'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
+```
+
+Команда по умолчанию загружает скрипт напрямую с GitHub (тайм-аут 8 секунд, проверяет окончание файла и выводит использованный URL), без автоматического запуска кода со сторонних зеркал.
+
+Если прямое подключение не срабатывает по тайм-ауту и вы хотите вручную использовать стороннее зеркало (`gh-proxy.com` / `wget.la`):
+
+```powershell
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.TrimEnd().EndsWith('# agp-eof')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw 'Не удалось загрузить корректный скрипт через зеркала'}; & $s @args }
 ```
 
 Скрипт сам определит установленные продукты, скачает нужную версию с проверкой SHA256, развернёт патч и `config.json`, а для Antigravity IDE заодно установит расширение. Существующий `config.json` не перезаписывается. Порядок загрузки: локальный прокси (переменная окружения или системный прокси, только если порт доступен) → зеркала → напрямую GitHub, до 3 попыток на каждый источник.
 
-Параметры добавляйте в конец команды, например `... install-online.ps1'))) -Product ide`:
+Параметры добавляйте в конец команды, например `... & $s @args } -Product ide`:
 
 | Параметр | Описание |
 |:--|:--|
@@ -292,10 +300,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 (замените версию на актуальную; можно также скачать VSIX из GitHub Releases и указать его путь.)
 
-**Если всё ещё не работает: онлайн-скрипт (только расширение, напрямую GitHub):**
+**Если всё ещё не работает: онлайн-скрипт (только расширение, напрямую GitHub; вариант через зеркало см. в «Способе 2»):**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw 'Неполный или неожиданный скрипт установки'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args } -ExtensionOnly -Yes
 ```
 
 | Строка состояния | Значение |
