@@ -121,6 +121,39 @@ test("脱敏：Bearer / sk- / apiKey / api-key 头整条替换，记录里不残
   assert.ok(item.res.text.includes("结果"));
 });
 
+test("脱敏：Authorization 头的 Bearer/Basic 令牌本体不残留（大小写/空白/JSON/各字段）", () => {
+  const cases = [
+    "Authorization: Bearer fakeTokenBody123",
+    "authorization: bearer fakeTokenBody123",
+    "AUTHORIZATION:\tBasic ZmFrZVVzZXI6ZmFrZVBhc3M=",
+    "Authorization:   Bearer   fakeTokenBody123",
+    '{"authorization":"Bearer fakeTokenBody123"}',
+    '{"Authorization": "Basic ZmFrZVVzZXI6ZmFrZVBhc3M="}',
+    "curl -H 'Authorization: Bearer fakeTokenBody123' https://example.invalid",
+  ];
+  for (const raw of cases) {
+    const out = Log.redact(raw);
+    assert.equal(out.includes("fakeTokenBody123"), false, `${raw} → ${out}`);
+    assert.equal(out.includes("ZmFrZVVzZXI6ZmFrZVBhc3M="), false, `${raw} → ${out}`);
+    assert.ok(out.includes("[已脱敏]"), `${raw} → ${out}`);
+  }
+  // system / messages / body / 响应文本四处都过 redact，虚构凭据不落盘
+  const home = tmpDir("agp-reqlog-auth-");
+  const book = Log.createRequestLog({ home, now: () => T0 });
+  book.append(rec({
+    req: {
+      system: "Authorization: Bearer fakeSystemToken1",
+      messages: [{ role: "user", content: "authorization: basic ZmFrZU1zZzpwYXNz" }],
+      body: '{"authorization":"Bearer fakeBodyToken22"}',
+    },
+    res: { text: "响应里贴了 Authorization: Basic ZmFrZVJlc3A6cGFzcw==", truncated: false, sse: null },
+  }));
+  const dump = JSON.stringify(book.item(TODAY, ID1));
+  for (const secret of ["fakeSystemToken1", "ZmFrZU1zZzpwYXNz", "fakeBodyToken22", "ZmFrZVJlc3A6cGFzcw=="]) {
+    assert.equal(dump.includes(secret), false, secret);
+  }
+});
+
 test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版元数据", () => {
   const home = tmpDir("agp-reqlog-keep-");
   let t = T0;

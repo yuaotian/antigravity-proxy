@@ -82,9 +82,11 @@ const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Nu
  */
 function redact(text) {
   let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
-  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
+  // 先处理 Bearer/Basic 方案加令牌本体：若先走键值正则，Authorization 后面的 Bearer/Basic
+  // 会被当成值吃掉，令牌本体反而留在原文里。
+  s = s.replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password|cookie)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password|cookie)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
   s = s.replace(/\bsk-[A-Za-z0-9_-]{3,}/gi, "sk-[已脱敏]");
   return s;
 }
