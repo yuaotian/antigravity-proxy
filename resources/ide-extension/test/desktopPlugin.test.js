@@ -310,3 +310,31 @@ test("桌面插件更新工具：状态只读、检查走自更新、状态文�
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test("tools/list 全部工具的 inputSchema 满足 Gemini 工具声明校验（#220）", async () => {
+  const stateDir = makeTmpDir("agp-desktop-schema-");
+  const server = DesktopServer.createDesktopMcpServer({ stateDir, home: stateDir, usageClient: { getConfig: () => ({ lang: "zh-cn" }) } });
+  try {
+    const tools = (await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result.tools;
+    // app-only 工具同样会被 agy CLI 放进 GenerateContentRequest.tools，所以逐个检查，不按 visibility 过滤
+    assert.ok(tools.length >= 20, `工具数 ${tools.length}`);
+    /** 递归检查一个 schema 节点，返回违规描述列表 */
+    const check = (node, at) => {
+      if (!node || typeof node !== "object") return [];
+      const bad = [];
+      if ("const" in node) bad.push(`${at}: 不支持 const`);
+      if (Array.isArray(node.enum)) {
+        if (node.type !== "string") bad.push(`${at}: enum 缺少 type: "string"`);
+        node.enum.forEach((v, i) => { if (typeof v !== "string" || v === "") bad.push(`${at}.enum[${i}]: 不能为空`); });
+      }
+      if (node.type === "array" && !node.items) bad.push(`${at}: array 缺少 items`);
+      for (const [k, v] of Object.entries(node.properties || {})) bad.push(...check(v, `${at}.properties.${k}`));
+      if (node.items) bad.push(...check(node.items, `${at}.items`));
+      return bad;
+    };
+    const problems = tools.flatMap((t) => check(t.inputSchema, t.name));
+    assert.deepEqual(problems, []);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

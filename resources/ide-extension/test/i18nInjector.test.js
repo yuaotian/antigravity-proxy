@@ -44,11 +44,14 @@ test('端口解析：只取首行端口号，非法值返回 0', () => {
   }
 });
 
-test('目标筛选：只放行回环 HTTPS 主界面的 page 目标', () => {
+test('目标筛选：只放行回环 HTTP(S) 主界面的 page 目标', () => {
   assert.equal(Inj.isMainTarget(MAIN), true);
+  // 客户端 2.40 起主界面改为 http（#221）
+  assert.equal(Inj.isMainTarget({ ...MAIN, url: 'http://127.0.0.1:17653/' }), true);
   assert.equal(Inj.isMainTarget({ ...MAIN, url: 'https://example.com/' }), false);
   assert.equal(Inj.isMainTarget({ ...MAIN, url: 'https://127.0.0.1.evil.com/' }), false);
-  assert.equal(Inj.isMainTarget({ ...MAIN, url: 'http://127.0.0.1:5173/' }), false);
+  assert.equal(Inj.isMainTarget({ ...MAIN, url: 'http://localhost:17653/' }), false);
+  assert.equal(Inj.isMainTarget({ ...MAIN, url: 'ws://127.0.0.1:17653/' }), false);
   assert.equal(Inj.isMainTarget({ ...MAIN, type: 'webview' }), false);
   assert.equal(Inj.isMainTarget({ ...MAIN, webSocketDebuggerUrl: 'ws://10.0.0.5:9222/x' }), false);
   assert.equal(Inj.isMainTarget(null), false);

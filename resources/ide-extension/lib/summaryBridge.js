@@ -25,7 +25,7 @@ const { HostObservations } = require("./hostObservations");
 // 桌面插件打包时与本文件同放 shared/，IDE 插件同放 lib/，同目录引用两种布局都成立
 const { handleOptimizerRoute } = require("./optimizerRoutes");
 
-// IDE 聊天页是 http://127.0.0.1:<端口>，桌面客户端主界面是 https://127.0.0.1:<端口>；两者都只认回环地址
+// IDE 聊天页是 http://127.0.0.1:<端口>；桌面客户端主界面 2.39 及更早是 https，2.40 起是 http（#221）；都只认回环地址
 const ORIGIN_RE = /^https?:\/\/127\.0\.0\.1:\d{2,5}$/;
 const SESSION_ID_RE = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,80}$/;
 const MAX_BODY = 16 * 1024;
@@ -193,9 +193,14 @@ class SummaryBridge {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
-  /** IDE 与桌面均使用回环地址，但两个页面来源不能互写配置。 @param {string} origin */
+  /**
+   * 来源只认回环地址。桌面桥同时接受 http / https（客户端 2.40 起主界面改为 http，#221）；IDE 桥只接受 http。
+   * 协议已不能区分两个宿主，两边页面互不能写配置靠令牌保证：桌面主界面只拿到 desktop-summary-bridge 的令牌，
+   * IDE 聊天页只拿到 summary-bridge 的令牌（见 ClientHookJs.hpp / ConversationSummaryHookJs.hpp）。
+   * @param {string} origin
+   */
   acceptsOrigin(origin) {
-    return ORIGIN_RE.test(origin) && origin.startsWith(this.host === "desktop" ? "https:" : "http:");
+    return ORIGIN_RE.test(origin) && (this.host === "desktop" || origin.startsWith("http:"));
   }
 
   /** @param {http.IncomingMessage} req @param {number} [max] 请求体上限，默认 16 KB；提示词优化接口传 256 KB */

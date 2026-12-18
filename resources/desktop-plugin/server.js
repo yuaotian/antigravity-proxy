@@ -410,14 +410,15 @@ function createDesktopMcpServer(opts = {}) {
       name: "monitor_get_host_meta",
       title: "Read Host Measurements",
       description: "App-only read of recent numeric quota and optional direct subagent metadata. No conversation text.",
-      inputSchema: { type: "object", properties: { panelId: { type: "string", maxLength: 96 }, hostSource: { type: "string", enum: ["ide", "desktop", ""] }, sessionId: { type: "string", maxLength: 81 }, childId: { type: "string", maxLength: 81 } }, additionalProperties: false },
+      // Gemini 工具声明不允许 enum 含空串（#220）：空串表示未指定，取值由处理函数按白名单判断
+      inputSchema: { type: "object", properties: { panelId: { type: "string", maxLength: 96 }, hostSource: { type: "string", maxLength: 16 }, sessionId: { type: "string", maxLength: 81 }, childId: { type: "string", maxLength: 81 } }, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
       name: "monitor_get_usage",
       title: "Get Usage View (Read-Only)",
       description: "App-only read of local usage, prices and desktop-owned summary settings.",
-      inputSchema: { type: "object", properties: { lang: { enum: ["zh-cn", "en", "ru"] } }, additionalProperties: false },
+      inputSchema: { type: "object", properties: { lang: { type: "string", enum: ["zh-cn", "en", "ru"] } }, additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
     {
@@ -429,8 +430,9 @@ function createDesktopMcpServer(opts = {}) {
         properties: {
           date: { type: "string", maxLength: 10 },
           q: { type: "string", maxLength: 200 },
-          kind: { enum: ["", "chat", "optimizer"] },
-          ok: { enum: ["", "ok", "err"] },
+          // 空串表示不筛选（#220：Gemini 不接受含空串的 enum），取值由处理函数按白名单判断
+          kind: { type: "string", maxLength: 16 },
+          ok: { type: "string", maxLength: 8 },
         },
         additionalProperties: false,
       },
@@ -526,7 +528,7 @@ function createDesktopMcpServer(opts = {}) {
       inputSchema: {
         type: "object",
         properties: {
-          lang: { enum: ["zh-cn", "en", "ru"] },
+          lang: { type: "string", enum: ["zh-cn", "en", "ru"] },
           enabled: { type: "boolean" },
           style: { type: "string" },
           unit: { type: "string" },
@@ -541,11 +543,10 @@ function createDesktopMcpServer(opts = {}) {
           clientUsageFloat: { type: "boolean" },
           clientAutoSide: { type: "boolean" },
           clientRailPinned: { type: "boolean" },
-          clientMcpDetail: { type: "boolean" },
-          priceSync: { type: "boolean" },
-          clientUiLang: { enum: ["auto", "zh", "en", "ru"] },
-          clientTitleFields: { type: "array" },
-          clientUsageFields: { type: "array" },
+          clientUiLang: { type: "string", enum: ["auto", "zh", "en", "ru"] },
+          // 数组必须声明元素类型（#220：Gemini 报 items missing field）；字段名由 summary-core 的 sanitizeFields 再过滤
+          clientTitleFields: { type: "array", items: { type: "string" } },
+          clientUsageFields: { type: "array", items: { type: "string" } },
           prices: { type: "object" },
         },
         additionalProperties: false,
@@ -578,7 +579,7 @@ function createDesktopMcpServer(opts = {}) {
       name: "monitor_set_translation",
       title: "Set Client UI Translation",
       description: "App-only tool writing the shared UI translation preference (zh-cn / ru / off) used by the desktop client hook.",
-      inputSchema: { type: "object", properties: { lang: { enum: ["zh-cn", "ru", "off"] } }, required: ["lang"], additionalProperties: false },
+      inputSchema: { type: "object", properties: { lang: { type: "string", enum: ["zh-cn", "ru", "off"] } }, required: ["lang"], additionalProperties: false },
       _meta: { ui: { visibility: ["app"] } },
     },
   ];

@@ -43,7 +43,7 @@ require(path.join(process.resourcesPath, "app.asar", "{{MAIN}}"));
 
 inline const char* HookScript() {
     return R"AGPJS(// 桌面客户端 · 主进程钩子（antigravity-proxy 的 version.dll 生成，勿手改）
-// 作用：客户端主界面（https://127.0.0.1:<端口>/）加载后注入
+// 作用：客户端主界面（http(s)://127.0.0.1:<端口>/；2.40 起为 http，此前为 https）加载后注入
 //   1) 界面翻译：语言取 ~/.gemini/antigravity-proxy/i18n-pref.json（IDE 插件按界面语言写入；zh-cn / ru 注入词典，off 还原英文）；
 //   2) 会话摘要：只从已安装桌面插件的固定资源加载，配置和指标仅来自桌面插件自己的桥；
 //   3) 渲染端代理：客户端就绪前按客户端目录的 config.json 给 Chromium 加代理开关（见 applyChromiumProxy）。
@@ -74,8 +74,9 @@ inline const char* HookScript() {
   const PREF = path.join(ROOT, "i18n-pref.json");
   const BRIDGE_DIR = path.join(ROOT, "desktop-summary-bridge");
   const LOG = path.join(BRIDGE_DIR, "client-hook.log");
-  // 主界面由本机语言服务器经回环 HTTPS 提供；主机必须精确等于 127.0.0.1
-  const PAGE_RE = /^https:\/\/127\.0\.0\.1:\d{2,5}\//;
+  // 主界面由本机语言服务器经回环地址提供：2.39 及更早为 HTTPS，2.40 起改为 HTTP（#221），两者都认；
+  // 主机必须精确等于 127.0.0.1，内置浏览器等 webview 由 isHub 另行排除
+  const PAGE_RE = /^https?:\/\/127\.0\.0\.1:\d{2,5}\//;
   const LANGS = ["zh-cn", "ru"];
   const MAX_SCRIPT = 1024 * 1024;
   const STOP_I18N = "(function(){try{var e=globalThis.__AGP_I18N_ENGINE__;if(e)e.stopActive(true)}catch(x){}})();";
@@ -303,7 +304,7 @@ inline const char* HookScript() {
     return out.filter((p) => p.code);
   }
 
-  /** 只认主界面：webview（内置浏览器）一律排除，地址必须是本机回环 HTTPS */
+  /** 只认主界面：webview（内置浏览器）一律排除，地址必须是本机回环 HTTP(S) */
   function isHub(wc) {
     try {
       if (!wc || wc.isDestroyed()) return false;
