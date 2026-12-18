@@ -46,8 +46,9 @@ function tool(name, description, properties, required, appOnly = false) {
 const tools = [
   tool("ag_proxy_report_progress", "Report the start or completion of real work. Use checkId only for an explicit Ag-Proxy self-check.", { phase: { type: "string", enum: ["started", "completed"] }, checkId: checkIdSchema }, ["phase"]),
   tool("ag_proxy_get_subagents", "Read observed direct subagents of an explicitly bound session; never creates subagents. No verified binding returns unknown.", { checkId: checkIdSchema }, []),
-  tool("monitor_self_check", "Check locally packaged integration assets, start or read a short-lived self-check.", { action: { enum: ["inspect", "begin", "status"] }, checkId: checkIdSchema }, ["action"], true),
-  tool("monitor_get_session_activity", "Read only recent, session-bound PostToolUse projections for a desktop panel.", { panelId: { type: "string", maxLength: 96 }, hostSource: { const: "desktop" }, sessionId: { type: "string", maxLength: 81 } }, ["hostSource", "sessionId"], true),
+  tool("monitor_self_check", "Check locally packaged integration assets, start or read a short-lived self-check.", { action: { type: "string", enum: ["inspect", "begin", "status"] }, checkId: checkIdSchema }, ["action"], true),
+  // Gemini 工具声明不支持 const（#220），用单值 enum 表达同一约束
+  tool("monitor_get_session_activity", "Read only recent, session-bound PostToolUse projections for a desktop panel.", { panelId: { type: "string", maxLength: 96 }, hostSource: { type: "string", enum: ["desktop"] }, sessionId: { type: "string", maxLength: 81 } }, ["hostSource", "sessionId"], true),
 ];
 
 function checkPrompt(id) {
