@@ -121,6 +121,66 @@ test("脱敏：Bearer / sk- / apiKey / api-key 头整条替换，记录里不残
   assert.ok(item.res.text.includes("结果"));
 });
 
+test("脱敏：Authorization 头的 Bearer/Basic 令牌本体不残留（大小写/空白/JSON/各字段）", () => {
+  const cases = [
+    "Authorization: Bearer fakeTokenBody123",
+    "authorization: bearer fakeTokenBody123",
+    "AUTHORIZATION:\tBasic ZmFrZVVzZXI6ZmFrZVBhc3M=",
+    "Authorization:   Bearer   fakeTokenBody123",
+    '{"authorization":"Bearer fakeTokenBody123"}',
+    '{"Authorization": "Basic ZmFrZVVzZXI6ZmFrZVBhc3M="}',
+    "curl -H 'Authorization: Bearer fakeTokenBody123' https://example.invalid",
+  ];
+  for (const raw of cases) {
+    const out = Log.redact(raw);
+    assert.equal(out.includes("fakeTokenBody123"), false, `${raw} → ${out}`);
+    assert.equal(out.includes("ZmFrZVVzZXI6ZmFrZVBhc3M="), false, `${raw} → ${out}`);
+    assert.ok(out.includes("[已脱敏]"), `${raw} → ${out}`);
+  }
+  // system / messages / body / 响应文本四处都过 redact，虚构凭据不落盘
+  const home = tmpDir("agp-reqlog-auth-");
+  const book = Log.createRequestLog({ home, now: () => T0 });
+  book.append(rec({
+    req: {
+      system: "Authorization: Bearer fakeSystemToken1",
+      messages: [{ role: "user", content: "authorization: basic ZmFrZU1zZzpwYXNz" }],
+      body: '{"authorization":"Bearer fakeBodyToken22"}',
+    },
+    res: { text: "响应里贴了 Authorization: Basic ZmFrZVJlc3A6cGFzcw==", truncated: false, sse: null },
+  }));
+  const dump = JSON.stringify(book.item(TODAY, ID1));
+  for (const secret of ["fakeSystemToken1", "ZmFrZU1zZzpwYXNz", "fakeBodyToken22", "ZmFrZVJlc3A6cGFzcw=="]) {
+    assert.equal(dump.includes(secret), false, secret);
+  }
+});
+
+test("脱敏反例：正文里的 basic/Basic 原样保留，多字段 Cookie 整行不残留", () => {
+  // basic 是普通英文词，脱离 authorization 上下文时不能误伤正文
+  for (const raw of [
+    "Here is a basic example of usage",
+    "Visual Basic project setup",
+    "basic knowledge and Basic principles",
+  ]) {
+    assert.equal(Log.redact(raw), raw, raw);
+  }
+  // 独立出现的 Bearer 仍然脱敏
+  assert.equal(Log.redact("Bearer fakeStandaloneToken1").includes("fakeStandaloneToken1"), false);
+
+  // Cookie 多个字段用分号分隔，整行替换，后续字段不能残留，下一行保留
+  const cookie = Log.redact("Cookie: sid=fakeSid123; theme=dark; token=fakeCookieToken456\n下一行保留");
+  assert.equal(cookie, "[已脱敏]\n下一行保留");
+  for (const residue of ["fakeSid123", "theme", "dark", "fakeCookieToken456"]) {
+    assert.equal(cookie.includes(residue), false, residue);
+  }
+  // 等号写法与 Set-Cookie 同样整行处理；JSON 引号写法只替换 cookie 本身，不误伤同行其它字段
+  assert.equal(Log.redact("cookie=sid=fakeSid123; theme=dark").includes("dark"), false);
+  assert.equal(Log.redact("Set-Cookie: sid=fakeSid123; Path=/; HttpOnly\nok"), "Set-[已脱敏]\nok");
+  const json = Log.redact('{"cookie":"sid=fakeSid123; theme=dark","model":"m-1"}');
+  assert.equal(json.includes("fakeSid123"), false, json);
+  assert.equal(json.includes("dark"), false, json);
+  assert.ok(json.includes('"model":"m-1"'), json);
+});
+
 test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版元数据", () => {
   const home = tmpDir("agp-reqlog-keep-");
   let t = T0;

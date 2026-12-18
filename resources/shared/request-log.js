@@ -82,8 +82,15 @@ const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Nu
  */
 function redact(text) {
   let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
+  // Cookie 的多个字段用分号分隔，只替换第一个键值对会残留后续字段：带引号的值（JSON 写法）
+  // 替换到收尾引号，裸值整行替换到行尾，下一行不受影响。
+  s = s.replace(/"?\bcookie"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
+  s = s.replace(/"?\bcookie"?[ \t]*[:=][ \t]*[^\r\n]+/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
+  // Bearer/Basic 方案只在 authorization 这类凭据键值上下文里连令牌本体一起替换：若值部分
+  // 只吃 Bearer/Basic 本身，令牌本体反而留在原文里。basic 是普通英文词，不能脱离上下文
+  // 匹配，否则正文里的 basic example、Visual Basic 这类说法会被误伤；独立的 Bearer 保持原样匹配。
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password)"?\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?[^\s,;}"'\r\n]+/gi, "[已脱敏]");
   s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
   s = s.replace(/\bsk-[A-Za-z0-9_-]{3,}/gi, "sk-[已脱敏]");
   return s;
