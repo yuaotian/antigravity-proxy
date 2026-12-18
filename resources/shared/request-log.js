@@ -82,9 +82,12 @@ const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Nu
  */
 function redact(text) {
   let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
-  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
+  // Strip Bearer/Basic credentials first. If the key/value regex runs first on
+  // `Authorization: Bearer <token>`, it consumes only `Bearer` as the value and
+  // leaves the token itself in the log.
+  s = s.replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password|cookie)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
+  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key|password|cookie)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
   s = s.replace(/\bsk-[A-Za-z0-9_-]{3,}/gi, "sk-[已脱敏]");
   return s;
 }
