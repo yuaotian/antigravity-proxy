@@ -1172,17 +1172,65 @@ function Test-ConfigContent {
 
     $proxyHost = [string]$config.proxy.host
     $proxyPort = [int]$config.proxy.port
+    $configuredType = Get-NormalizedProxyType ([string]$config.proxy.type)
+    $activeHost = ""
+    $activePort = 0
+    $activeType = $configuredType
+    $activeBackupIdx = 0
+
     if (Test-TcpPort -ComputerName $proxyHost -Port $proxyPort) {
-        Add-Finding -Level "Pass" -Code "ProxyPortReachable" `
-            -Message ("本地代理端口可达: {0}:{1}（{2}）" -f $proxyHost, $proxyPort, $config.proxy.type)
+        $activeHost = $proxyHost
+        $activePort = $proxyPort
+    } elseif ($config.proxy.PSObject.Properties.Name -contains "backup_hosts" -and $config.proxy.backup_hosts) {
+        $idx = 0
+        foreach ($rawBackup in @($config.proxy.backup_hosts)) {
+            $idx++
+            $entry = [string]$rawBackup
+            if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+            $entry = $entry.Trim()
+            $bType = $configuredType
+            $bHost = ""
+            $bPort = $proxyPort
+            $rest = $entry
+            if ($rest -match '^(?i)(socks5|https?)://(.+)$') {
+                $bType = Get-NormalizedProxyType $Matches[1]
+                $rest = $Matches[2].TrimEnd('/')
+            }
+            if ($rest -match '^[^@]*@(.+)$') { $rest = $Matches[1] }
+            if ($rest -match '^\[([^\]]+)\](?::(\d+))?$') {
+                $bHost = $Matches[1]
+                if ($Matches[2]) { $bPort = [int]$Matches[2] }
+            } elseif (($rest.Split(':').Count - 1) -eq 1) {
+                $parts = $rest.Split(':')
+                $bHost = $parts[0]
+                if ($parts[1] -match '^\d+$') { $bPort = [int]$parts[1] }
+            } else {
+                $bHost = $rest
+            }
+            if ($bHost -and $bPort -gt 0 -and $bPort -le 65535 -and (Test-TcpPort -ComputerName $bHost -Port $bPort)) {
+                $activeHost = $bHost
+                $activePort = $bPort
+                $activeType = $bType
+                $activeBackupIdx = $idx
+                break
+            }
+        }
+    }
+
+    if ($activeHost) {
+        $reachMsg = if ($activeBackupIdx -gt 0) {
+            ("主代理 {0}:{1} 不可达，已命中备用代理 #{2}: {3}:{4}（{5}）" -f $proxyHost, $proxyPort, $activeBackupIdx, $activeHost, $activePort, $activeType)
+        } else {
+            ("本地代理端口可达: {0}:{1}（{2}）" -f $activeHost, $activePort, $activeType)
+        }
+        Add-Finding -Level "Pass" -Code "ProxyPortReachable" -Message $reachMsg
         # 端口通但协议不符时 DLL 每次握手都失败，应用侧只看到 “198.18.x.x 被拒绝 / 超时”，必须在这里点明
-        $configuredType = Get-NormalizedProxyType ([string]$config.proxy.type)
-        $detectedType = Test-ProxyProtocol -ComputerName $proxyHost -Port $proxyPort
-        if ($detectedType -and $configuredType -and $detectedType -ne $configuredType) {
+        $detectedType = Test-ProxyProtocol -ComputerName $activeHost -Port $activePort
+        if ($detectedType -and $activeType -and $detectedType -ne $activeType) {
             Add-Finding -Level "Fail" -Code "ProxyTypeMismatch" `
-                -Message ("端口 {0} 实际是 {1} 代理，但 config.json 的 proxy.type = {2}。" -f $proxyPort, $detectedType, $config.proxy.type) `
-                -Hint ("把 proxy.type 改为 {0}（或改用代理软件的混合端口），保存后重启应用。" -f $detectedType)
-            Add-Verdict ("代理类型与端口不符：把 proxy.type 改为 {0}。" -f $detectedType)
+                -Message ("端口 {0} 实际是 {1} 代理，但配置类型为 {2}。" -f $activePort, $detectedType, $activeType) `
+                -Hint ("把代理类型改为 {0}（或改用代理软件的混合端口），保存后重启应用。" -f $detectedType)
+            Add-Verdict ("代理类型与端口不符：把代理类型改为 {0}。" -f $detectedType)
         }
     } else {
         $listenCandidates = @($script:CommonProxyPorts | Where-Object { Test-TcpPort -ComputerName $proxyHost -Port $_ })

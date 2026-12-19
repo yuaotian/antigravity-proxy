@@ -28,6 +28,7 @@
 #include "../network/Socks5Udp.hpp"
 #include "../network/UdpAssociateBackoff.hpp"
 #include "../network/HttpConnect.hpp"
+#include "../network/ProxyFailover.hpp"
 #include "../network/SocketIo.hpp"
 #include "../network/SocketFamily.hpp"
 #include "../network/LocalTargetPolicy.hpp"
@@ -192,8 +193,40 @@ struct ConnectExContext {
     DWORD sendLen;
     LPDWORD bytesSent;
     bool isUdp = false;      // 是否为 UDP ConnectEx（用于 QUIC/HTTP3 的透明代理）
+    size_t proxyIndex = 0;   // 本次连接选用的代理候选下标（用于失败时触发自动切换）
+    Core::ProxyEndpoint proxyEndpoint; // 本次连接对应的代理端点（供异步完成握手使用）
     ULONGLONG createdTick; // 记录创建时间，便于清理超时上下文
 };
+
+// 全局代理故障切换管理器（主代理 + 备用代理地址自动探测与切换）
+static Network::ProxyFailoverManager g_proxyFailover;
+
+static Network::ProxyFailoverManager::ProbeFns MakeRawProbeFns() {
+    Network::ProxyFailoverManager::ProbeFns fns{};
+    fns.socketFn = fpSocket ? fpSocket : &::socket;
+    fns.connectFn = fpConnect ? fpConnect : &::connect;
+    fns.closeSocketFn = fpCloseSocket ? fpCloseSocket : &::closesocket;
+    fns.getAddrInfoFn = fpGetAddrInfo ? fpGetAddrInfo : &::getaddrinfo;
+    return fns;
+}
+
+static Network::ProxyFailoverManager::ActiveSelection GetActiveProxySelection() {
+    const auto& config = Core::Config::Instance();
+    return g_proxyFailover.GetActive(config.proxy, MakeRawProbeFns(), config.timeout.connect_ms);
+}
+
+static bool NotifyProxyConnectFailure(size_t failedIndex,
+                                      Network::ProxyFailoverManager::ActiveSelection* outNew = nullptr) {
+    const auto& config = Core::Config::Instance();
+    if (!config.proxy.HasBackupProxies()) return false;
+    const int savedWsaErr = WSAGetLastError();
+    const DWORD savedLastErr = GetLastError();
+    const bool switched = g_proxyFailover.NotifyFailureAndFailover(
+        failedIndex, config.proxy, MakeRawProbeFns(), config.timeout.connect_ms, outNew);
+    SetLastError(savedLastErr);
+    WSASetLastError(savedWsaErr);
+    return switched;
+}
 
 static std::unordered_map<LPOVERLAPPED, ConnectExContext> g_connectExPending;
 static std::mutex g_connectExMtx;
@@ -254,7 +287,7 @@ struct UdpOverlappedRecvCtx {
 static std::unordered_map<LPWSAOVERLAPPED, std::shared_ptr<UdpOverlappedSendCtx>> g_udpOvlSend;
 static std::unordered_map<LPWSAOVERLAPPED, std::shared_ptr<UdpOverlappedRecvCtx>> g_udpOvlRecv;
 static std::mutex g_udpOvlMtx;
-static SOCKET ConnectTcpToProxyServer(const Core::ProxyConfig& proxy);
+static SOCKET ConnectTcpToActiveProxyServer(Core::ProxyEndpoint* outEndpoint = nullptr);
 
 // 为了避免日志被大量非目标进程淹没，这里仅首次记录“跳过注入”的进程名
 static std::unordered_map<std::string, bool> g_loggedSkipProcesses;
@@ -272,9 +305,10 @@ static std::once_flag g_acpServerCompatLogOnce;
 static std::once_flag g_agentIpDiagnosisThreadOnce;
 
 static Core::UdpAction GetEffectiveUdpAction(const Core::Config& config) {
+    const auto active = GetActiveProxySelection();
     return Core::ResolveUdpAction(
         config.rules.udp_mode,
-        config.proxy.type,
+        active.endpoint.type,
         config.rules.udp_fallback);
 }
 
@@ -514,7 +548,7 @@ static bool LooksLikeDatacenterOrg(const std::string& org) {
     return false;
 }
 
-static std::string BuildIpInfoHttpRequest(bool viaHttpProxy) {
+static std::string BuildIpInfoHttpRequest(bool viaHttpProxy, const Core::ProxyEndpoint& proxy) {
     std::ostringstream oss;
     oss << "GET ";
     if (viaHttpProxy) {
@@ -527,7 +561,6 @@ static std::string BuildIpInfoHttpRequest(bool viaHttpProxy) {
     // HTTP 代理走明文转发（非 CONNECT），配置了账密时需在本请求中直接携带 Proxy-Authorization，
     // 否则开启认证的上游代理会返回 407，导致出口 IP 诊断误报失败（与 HttpConnectClient 保持一致）。
     if (viaHttpProxy) {
-        const auto& proxy = Core::Config::Instance().proxy;
         if (!proxy.username.empty() || !proxy.password.empty()) {
             oss << "Proxy-Authorization: Basic "
                 << Network::HttpConnectClient::Base64Encode(proxy.username + ":" + proxy.password) << "\r\n";
@@ -588,7 +621,8 @@ static AgentExitIpEvidence ProbeProxyExitIpEvidence() {
         return evidence;
     }
 
-    SOCKET sock = ConnectTcpToProxyServer(config.proxy);
+    Core::ProxyEndpoint usedEndpoint{};
+    SOCKET sock = ConnectTcpToActiveProxyServer(&usedEndpoint);
     if (sock == INVALID_SOCKET) {
         evidence.error = "connect proxy failed, WSA=" + std::to_string(WSAGetLastError());
         return evidence;
@@ -598,13 +632,13 @@ static AgentExitIpEvidence ProbeProxyExitIpEvidence() {
     wrapped.SetTimeouts(config.timeout.recv_ms, config.timeout.send_ms);
 
     bool ready = false;
-    const std::string proxyType = ToLowerAsciiCopy(config.proxy.type);
+    const std::string proxyType = ToLowerAsciiCopy(usedEndpoint.type);
     if (proxyType == "socks5") {
-        ready = Network::Socks5Client::Handshake(sock, "ipinfo.io", 80);
+        ready = Network::Socks5Client::Handshake(sock, "ipinfo.io", 80, usedEndpoint);
     } else if (proxyType == "http") {
         ready = true;
     } else {
-        evidence.error = "unsupported proxy.type=" + config.proxy.type;
+        evidence.error = "unsupported proxy.type=" + usedEndpoint.type;
     }
 
     if (!ready) {
@@ -615,7 +649,7 @@ static AgentExitIpEvidence ProbeProxyExitIpEvidence() {
         return evidence;
     }
 
-    const std::string request = BuildIpInfoHttpRequest(proxyType == "http");
+    const std::string request = BuildIpInfoHttpRequest(proxyType == "http", usedEndpoint);
     if (!Network::SocketIo::SendAll(sock, request.c_str(), (int)request.size(), config.timeout.send_ms)) {
         evidence.error = "send ip probe failed, WSA=" + std::to_string(WSAGetLastError());
         CloseSocketCompat(sock);
@@ -1172,7 +1206,7 @@ static std::wstring Utf8ToWide(const std::string& input) {
 }
 
 static bool IsProxySelfTarget(const std::string& host, uint16_t port, const Core::ProxyConfig& proxy) {
-    return port == proxy.port && (host == proxy.host || host == "127.0.0.1");
+    return Core::IsAnyProxyEndpointTarget(host, port, proxy);
 }
 
 static std::string ProxyEndpointToString(const sockaddr_storage& ss) {
@@ -1222,7 +1256,7 @@ static bool AppendProxyEndpoint(const sockaddr* addr, int addrLen, int desiredFa
     return true;
 }
 
-static bool ResolveProxyEndpoints(const Core::ProxyConfig& proxy, int desiredFamily,
+static bool ResolveProxyEndpoints(const Core::ProxyEndpoint& proxy, int desiredFamily,
                                   std::vector<sockaddr_storage>* out, std::vector<int>* outLens) {
     if (!out || !outLens) return false;
     out->clear();
@@ -1289,7 +1323,7 @@ static bool ResolveProxyEndpoints(const Core::ProxyConfig& proxy, int desiredFam
     return true;
 }
 
-static bool BuildProxyAddr(const Core::ProxyConfig& proxy, sockaddr_in* proxyAddr, const sockaddr_in* baseAddr) {
+static bool BuildProxyAddr(const Core::ProxyEndpoint& proxy, sockaddr_in* proxyAddr, const sockaddr_in* baseAddr) {
     if (!proxyAddr) return false;
     if (baseAddr) {
         *proxyAddr = *baseAddr;
@@ -1307,7 +1341,7 @@ static bool BuildProxyAddr(const Core::ProxyConfig& proxy, sockaddr_in* proxyAdd
     return true;
 }
 
-static bool BuildProxyAddrV6(const Core::ProxyConfig& proxy, sockaddr_in6* proxyAddr, const sockaddr_in6* baseAddr) {
+static bool BuildProxyAddrV6(const Core::ProxyEndpoint& proxy, sockaddr_in6* proxyAddr, const sockaddr_in6* baseAddr) {
     if (!proxyAddr) return false;
     if (baseAddr) {
         *proxyAddr = *baseAddr;
@@ -1440,7 +1474,7 @@ static bool BuildUdpRelayAddrForSocketFamily(int socketFamily, const sockaddr_st
     return false;
 }
 
-static SOCKET ConnectTcpToProxyServer(const Core::ProxyConfig& proxy) {
+static SOCKET ConnectTcpToProxyEndpoint(const Core::ProxyEndpoint& proxy) {
     // 说明：UDP Associate 需要一个到代理的 TCP 控制连接
     // 使用 AF_UNSPEC 解析并逐个候选尝试，支持 hyperv.mshome.net 这类 DHCP/本地域名。
     std::vector<sockaddr_storage> endpoints;
@@ -1453,7 +1487,8 @@ static SOCKET ConnectTcpToProxyServer(const Core::ProxyConfig& proxy) {
     int lastErr = 0;
     for (size_t i = 0; i < endpoints.size(); ++i) {
         const int family = endpoints[i].ss_family;
-        SOCKET tcpSock = socket(family, SOCK_STREAM, IPPROTO_TCP);
+        SOCKET tcpSock = fpSocket ? fpSocket(family, SOCK_STREAM, IPPROTO_TCP)
+                                  : socket(family, SOCK_STREAM, IPPROTO_TCP);
         if (tcpSock == INVALID_SOCKET) {
             lastErr = WSAGetLastError();
             Core::Logger::Warn("SOCKS5 UDP: 创建 TCP 控制连接失败, endpoint=" + ProxyEndpointToString(endpoints[i]) +
@@ -1499,6 +1534,24 @@ static SOCKET ConnectTcpToProxyServer(const Core::ProxyConfig& proxy) {
     if (lastErr != 0) WSASetLastError(lastErr);
     Core::Logger::Error("SOCKS5 UDP: 所有代理候选均连接失败, proxy=" + proxy.host + ":" + std::to_string(proxy.port) +
                         (lastErr ? ", 最后WSA错误码=" + std::to_string(lastErr) : std::string("")));
+    return INVALID_SOCKET;
+}
+
+static SOCKET ConnectTcpToActiveProxyServer(Core::ProxyEndpoint* outEndpoint) {
+    auto active = GetActiveProxySelection();
+    SOCKET s = ConnectTcpToProxyEndpoint(active.endpoint);
+    if (s != INVALID_SOCKET) {
+        if (outEndpoint) *outEndpoint = active.endpoint;
+        return s;
+    }
+    Network::ProxyFailoverManager::ActiveSelection next{};
+    if (NotifyProxyConnectFailure(active.index, &next)) {
+        s = ConnectTcpToProxyEndpoint(next.endpoint);
+        if (s != INVALID_SOCKET) {
+            if (outEndpoint) *outEndpoint = next.endpoint;
+            return s;
+        }
+    }
     return INVALID_SOCKET;
 }
 
@@ -1571,9 +1624,10 @@ static bool EnsureUdpProxyReady(
     }
 
     // UDP 代理仅支持 SOCKS5（HTTP 代理没有标准的 UDP 转发能力）
-    if (config.proxy.type != "socks5") {
+    const auto activeProxy = GetActiveProxySelection();
+    if (activeProxy.endpoint.type != "socks5") {
         if (ShouldLogUdpProxyFail()) {
-            Core::Logger::Warn("UDP 代理仅支持 SOCKS5 (UDP Associate)。当前 proxy.type=" + config.proxy.type +
+            Core::Logger::Warn("UDP 代理仅支持 SOCKS5 (UDP Associate)。当前 proxy.type=" + activeProxy.endpoint.type +
                                "；若需 QUIC/HTTP3 请改用 socks5。将按 udp_fallback=" + config.rules.udp_fallback + " 处理。");
         }
         WSASetLastError(WSAEACCES);
@@ -1607,7 +1661,8 @@ static bool EnsureUdpProxyReady(
         created.udpSock = udpSock;
         created.createdTick = nowTick;
 
-        SOCKET tcp = ConnectTcpToProxyServer(config.proxy);
+        Core::ProxyEndpoint udpProxyEndpoint{};
+        SOCKET tcp = ConnectTcpToActiveProxyServer(&udpProxyEndpoint);
         if (tcp == INVALID_SOCKET) {
             NoteUdpAssociateUnavailable("无法连接代理服务器");
             WSASetLastError(WSAECONNREFUSED);
@@ -1615,7 +1670,7 @@ static bool EnsureUdpProxyReady(
         }
 
         Network::Socks5Udp::UdpAssociateResult assoc{};
-        if (!Network::Socks5Udp::UdpAssociate(tcp, nullptr, 0, &assoc)) {
+        if (!Network::Socks5Udp::UdpAssociate(tcp, nullptr, 0, udpProxyEndpoint, &assoc)) {
             if (fpCloseSocket) fpCloseSocket(tcp);
             else closesocket(tcp);
             NoteUdpAssociateUnavailable("代理拒绝或不支持 UDP ASSOCIATE");
@@ -2043,7 +2098,7 @@ static const sockaddr* ResolveDirectTarget(const sockaddr* name, int namelen, co
     return name;
 }
 
-static bool DoProxyHandshake(SOCKET s, const std::string& host, uint16_t port) {
+static bool DoProxyHandshake(SOCKET s, const std::string& host, uint16_t port, const Core::ProxyEndpoint& proxyEndpoint) {
     // FIX-2: 预检确保 socket 已成功连接到代理服务器，避免在未连接的 socket 上发送数据
     sockaddr_storage peerAddr{};
     int peerLen = sizeof(peerAddr);
@@ -2064,26 +2119,29 @@ static bool DoProxyHandshake(SOCKET s, const std::string& host, uint16_t port) {
     }
     if (Core::Logger::IsEnabled(Core::LogLevel::Debug)) {
         Core::Logger::Debug("代理握手: 开始, sock=" + std::to_string((unsigned long long)s) +
-                            ", type=" + config.proxy.type +
+                            ", type=" + proxyEndpoint.type +
+                            ", 代理=" + proxyEndpoint.host + ":" + std::to_string(proxyEndpoint.port) +
                             ", 目标=" + host + ":" + std::to_string(port) +
                             ", 预算=" + std::to_string(handshakeBudgetMs) + "ms");
     }
-    if (config.proxy.type == "socks5") {
-        if (!Network::Socks5Client::Handshake(s, host, port, handshakeBudgetMs)) {
+    if (proxyEndpoint.type == "socks5") {
+        if (!Network::Socks5Client::Handshake(s, host, port, proxyEndpoint, handshakeBudgetMs)) {
             Core::Logger::Error("SOCKS5 握手失败, sock=" + std::to_string((unsigned long long)s) +
+                                ", 代理=" + proxyEndpoint.host + ":" + std::to_string(proxyEndpoint.port) +
                                 ", 目标=" + host + ":" + std::to_string(port));
             WSASetLastError(WSAECONNREFUSED);
             return false;
         }
-    } else if (config.proxy.type == "http") {
-        if (!Network::HttpConnectClient::Handshake(s, host, port, handshakeBudgetMs)) {
+    } else if (proxyEndpoint.type == "http") {
+        if (!Network::HttpConnectClient::Handshake(s, host, port, proxyEndpoint, handshakeBudgetMs)) {
             Core::Logger::Error("HTTP CONNECT 握手失败, sock=" + std::to_string((unsigned long long)s) +
+                                ", 代理=" + proxyEndpoint.host + ":" + std::to_string(proxyEndpoint.port) +
                                 ", 目标=" + host + ":" + std::to_string(port));
             WSASetLastError(WSAECONNREFUSED);
             return false;
         }
     } else {
-        Core::Logger::Error("未知代理类型: " + config.proxy.type +
+        Core::Logger::Error("未知代理类型: " + proxyEndpoint.type +
                             ", sock=" + std::to_string((unsigned long long)s) +
                             ", 目标=" + host + ":" + std::to_string(port));
         WSASetLastError(WSAECONNREFUSED);
@@ -2095,8 +2153,8 @@ static bool DoProxyHandshake(SOCKET s, const std::string& host, uint16_t port) {
     
     // 隧道就绪日志：始终打印，便于排查问题（如"隧道建立成功但后续不通"）
     Core::Logger::Info("代理隧道就绪: sock=" + std::to_string((unsigned long long)s) +
-                       ", type=" + config.proxy.type +
-                       ", 代理=" + config.proxy.host + ":" + std::to_string(config.proxy.port) +
+                       ", type=" + proxyEndpoint.type +
+                       ", 代理=" + proxyEndpoint.host + ":" + std::to_string(proxyEndpoint.port) +
                        ", 目标=" + host + ":" + std::to_string(port));
     return true;
 }
@@ -2131,17 +2189,19 @@ static bool PopConnectExContext(LPOVERLAPPED ovl, ConnectExContext* out) {
 }
 
 static void DropConnectExContext(LPOVERLAPPED ovl) {
-    std::lock_guard<std::mutex> lock(g_connectExMtx);
-    g_connectExPending.erase(ovl);
+    ConnectExContext ctx{};
+    if (!PopConnectExContext(ovl, &ctx)) return;
+    if (!ctx.isUdp) {
+        NotifyProxyConnectFailure(ctx.proxyIndex);
+    }
 }
 
 // 连接代理服务器失败时的排障提示（Issue #154）：
 // 拒绝(10061)/超时(10060) 绝大多数是 proxy.port 与代理软件实际监听端口不一致或代理软件未启动；
 // 此时应用侧报错常显示为“连接 198.18.x.x(FakeIP) 被拒绝”，容易被误判为 FakeIP 故障，因此在日志中直接给出核对方向。
-static std::string BuildProxyConnectFailHint(int err) {
+static std::string BuildProxyConnectFailHint(int err, const Core::ProxyEndpoint& proxy) {
     if (err != WSAECONNREFUSED && err != WSAETIMEDOUT) return "";
-    const auto& proxy = Core::Config::Instance().proxy;
-    return "（提示：请核对 config.json 中 proxy.host:proxy.port=" + proxy.host + ":" + std::to_string(proxy.port) +
+    return "（提示：请核对 config.json 中代理地址 " + proxy.host + ":" + std::to_string(proxy.port) +
            " 是否与代理软件实际监听端口一致，并确认代理软件已启动）";
 }
 
@@ -2168,6 +2228,9 @@ static bool HandleConnectExCompletion(LPOVERLAPPED ovl, DWORD* outSentBytes) {
     ConnectExContext ctx{};
     if (!PopConnectExContext(ovl, &ctx)) return true;
     if (!UpdateConnectExContext(ctx.sock)) {
+        if (!ctx.isUdp) {
+            NotifyProxyConnectFailure(ctx.proxyIndex);
+        }
         return false;
     }
 
@@ -2203,7 +2266,8 @@ static bool HandleConnectExCompletion(LPOVERLAPPED ovl, DWORD* outSentBytes) {
     }
 
     // TCP ConnectEx：保持原逻辑（先握手，再可选发送首包）
-    if (!DoProxyHandshake(ctx.sock, ctx.host, ctx.port)) {
+    if (!DoProxyHandshake(ctx.sock, ctx.host, ctx.port, ctx.proxyEndpoint)) {
+        NotifyProxyConnectFailure(ctx.proxyIndex);
         return false;
     }
     if (ctx.sendBuf && ctx.sendLen > 0) {
@@ -2755,16 +2819,19 @@ int PerformProxyConnect(SOCKET s, const struct sockaddr* name, int namelen, bool
     
     // 如果配置了代理
     if (config.proxy.port != 0) {
+        const auto activeProxy = GetActiveProxySelection();
         if (ShouldLogRouteDecisionInfo()) {
             Core::Logger::Info("正重定向 " + originalHost + ":" + std::to_string(originalPort) +
-                               " 到代理, sock=" + std::to_string((unsigned long long)s));
+                               " 到代理 " + activeProxy.endpoint.ToDisplayString() +
+                               ", sock=" + std::to_string((unsigned long long)s));
         }
         
         // 修改目标地址为代理服务器（按地址族构造）
         int result = 0;
         if (name->sa_family == AF_INET6) {
             sockaddr_in6 proxyAddr6{};
-            if (!BuildProxyAddrV6(config.proxy, &proxyAddr6, (sockaddr_in6*)name)) {
+            if (!BuildProxyAddrV6(activeProxy.endpoint, &proxyAddr6, (sockaddr_in6*)name)) {
+                NotifyProxyConnectFailure(activeProxy.index);
                 WSASetLastError(WSAEINVAL);
                 return SOCKET_ERROR;
             }
@@ -2776,7 +2843,8 @@ int PerformProxyConnect(SOCKET s, const struct sockaddr* name, int namelen, bool
                 fpConnect(s, (sockaddr*)&proxyAddr6, sizeof(proxyAddr6));
         } else {
             sockaddr_in proxyAddr{};
-            if (!BuildProxyAddr(config.proxy, &proxyAddr, (sockaddr_in*)name)) {
+            if (!BuildProxyAddr(activeProxy.endpoint, &proxyAddr, (sockaddr_in*)name)) {
+                NotifyProxyConnectFailure(activeProxy.index);
                 WSASetLastError(WSAEINVAL);
                 return SOCKET_ERROR;
             }
@@ -2793,18 +2861,23 @@ int PerformProxyConnect(SOCKET s, const struct sockaddr* name, int namelen, bool
                     int waitErr = WSAGetLastError();
                     Core::Logger::Error("连接代理服务器失败, sock=" + std::to_string((unsigned long long)s) +
                                         ", WSA错误码=" + std::to_string(waitErr) +
-                                        BuildProxyConnectFailHint(waitErr));
+                                        BuildProxyConnectFailHint(waitErr, activeProxy.endpoint));
+                    NotifyProxyConnectFailure(activeProxy.index);
+                    WSASetLastError(waitErr);
                     return SOCKET_ERROR;
                 }
             } else {
                 Core::Logger::Error("连接代理服务器失败, sock=" + std::to_string((unsigned long long)s) +
                                     ", WSA错误码=" + std::to_string(err) +
-                                    BuildProxyConnectFailHint(err));
+                                    BuildProxyConnectFailHint(err, activeProxy.endpoint));
+                NotifyProxyConnectFailure(activeProxy.index);
+                WSASetLastError(err);
                 return result;
             }
         }
         
-        if (!DoProxyHandshake(s, originalHost, originalPort)) {
+        if (!DoProxyHandshake(s, originalHost, originalPort, activeProxy.endpoint)) {
+            NotifyProxyConnectFailure(activeProxy.index);
             return SOCKET_ERROR;
         }
         
@@ -3589,16 +3662,19 @@ BOOL PASCAL DetourConnectEx(
         return originalConnectEx(s, direct, directLen, lpSendBuffer, dwSendDataLength, lpdwBytesSent, lpOverlapped);
     }
     
+    const auto activeProxy = GetActiveProxySelection();
     if (ShouldLogRouteDecisionInfo()) {
         Core::Logger::Info("ConnectEx 正重定向 " + originalHost + ":" + std::to_string(originalPort) +
-                           " 到代理, sock=" + std::to_string((unsigned long long)s));
+                           " 到代理 " + activeProxy.endpoint.ToDisplayString() +
+                           ", sock=" + std::to_string((unsigned long long)s));
     }
     
     DWORD ignoredBytes = 0;
     BOOL result = FALSE;
     if (name->sa_family == AF_INET6) {
         sockaddr_in6 proxyAddr6{};
-        if (!BuildProxyAddrV6(config.proxy, &proxyAddr6, (sockaddr_in6*)name)) {
+        if (!BuildProxyAddrV6(activeProxy.endpoint, &proxyAddr6, (sockaddr_in6*)name)) {
+            NotifyProxyConnectFailure(activeProxy.index);
             WSASetLastError(WSAEINVAL);
             return FALSE;
         }
@@ -3609,7 +3685,8 @@ BOOL PASCAL DetourConnectEx(
                                   lpdwBytesSent ? lpdwBytesSent : &ignoredBytes, lpOverlapped);
     } else {
         sockaddr_in proxyAddr{};
-        if (!BuildProxyAddr(config.proxy, &proxyAddr, (sockaddr_in*)name)) {
+        if (!BuildProxyAddr(activeProxy.endpoint, &proxyAddr, (sockaddr_in*)name)) {
+            NotifyProxyConnectFailure(activeProxy.index);
             WSASetLastError(WSAEINVAL);
             return FALSE;
         }
@@ -3627,6 +3704,8 @@ BOOL PASCAL DetourConnectEx(
                 ctx.sendBuf = (const char*)lpSendBuffer;
                 ctx.sendLen = dwSendDataLength;
                 ctx.bytesSent = lpdwBytesSent;
+                ctx.proxyIndex = activeProxy.index;
+                ctx.proxyEndpoint = activeProxy.endpoint;
                 SaveConnectExContext(lpOverlapped, ctx);
             } else {
                 Core::Logger::Info("ConnectEx 返回 WSA_IO_PENDING 但未提供 Overlapped, sock=" + std::to_string((unsigned long long)s) +
@@ -3636,15 +3715,18 @@ BOOL PASCAL DetourConnectEx(
         }
         Core::Logger::Error("ConnectEx 连接代理服务器失败, sock=" + std::to_string((unsigned long long)s) +
                             ", WSA错误码=" + std::to_string(err) +
-                            BuildProxyConnectFailHint(err));
+                            BuildProxyConnectFailHint(err, activeProxy.endpoint));
+        NotifyProxyConnectFailure(activeProxy.index);
         WSASetLastError(err);
         return FALSE;
     }
     
     if (!UpdateConnectExContext(s)) {
+        NotifyProxyConnectFailure(activeProxy.index);
         return FALSE;
     }
-    if (!DoProxyHandshake(s, originalHost, originalPort)) {
+    if (!DoProxyHandshake(s, originalHost, originalPort, activeProxy.endpoint)) {
+        NotifyProxyConnectFailure(activeProxy.index);
         return FALSE;
     }
     
@@ -4881,7 +4963,7 @@ int WSAAPI DetourWSASendTo(
 // ============= Hook 管理 =============
 
 namespace Hooks {
-    // config.json 中的代理当前能否建立 TCP 连接（复用 ConnectTcpToProxyServer：多候选地址 + connect 超时）。
+    // config.json 中的代理（含备用代理）当前能否建立 TCP 连接（复用 ConnectTcpToActiveProxyServer：多候选自动切换 + connect 超时）。
     // 供插件在线安装窗口决定“先走本地代理”还是“直接走镜像 / 直连”
     bool IsProxyReachable() {
         const auto& proxy = Core::Config::Instance().proxy;
@@ -4889,7 +4971,7 @@ namespace Hooks {
         // WSAStartup 有引用计数，调用方线程未必已初始化 Winsock，这里成对调用保证可用
         WSADATA wsa{};
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-        SOCKET s = ConnectTcpToProxyServer(proxy);
+        SOCKET s = ConnectTcpToActiveProxyServer();
         const bool ok = s != INVALID_SOCKET;
         if (ok) CloseSocketCompat(s);
         WSACleanup();

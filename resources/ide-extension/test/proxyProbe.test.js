@@ -116,3 +116,26 @@ test("tcpOnly 与端口 0", async () => {
   const zero = await probeProxy({ host: "127.0.0.1", port: 0, type: "socks5" });
   assert.equal(zero.stage, "config");
 });
+
+test("备用代理地址：主地址不可达时自动回退到可用备用地址并返回多候选明细", async () => {
+  const dead = await startFake(() => {});
+  const deadPort = dead.port;
+  dead.close();
+  const backupHttp = await startFake((s) => s.once("data", () => s.write("HTTP/1.1 200 Connection established\r\n\r\n")));
+  await new Promise((r) => setTimeout(r, 50));
+
+  const r = await probeProxy({
+    host: "127.0.0.1",
+    port: deadPort,
+    type: "socks5",
+    backup_hosts: [`http://127.0.0.1:${backupHttp.port}`],
+  }, { timeoutMs: 3000 });
+
+  backupHttp.close();
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.fallbackIndex, 1);
+  assert.match(r.message, /备用 #1/);
+  assert.equal(r.candidates.length, 2);
+  assert.equal(r.candidates[0].ok, false);
+  assert.equal(r.candidates[1].ok, true);
+});
