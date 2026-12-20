@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Antigravity-Proxy Windows 在线安装与维护：完整版、只用 Lite、完全卸载，或仅安装 IDE 插件。
 
@@ -64,7 +64,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "",
-    [ValidateSet("", "all", "ide", "desktop", "cli")]
+    [ValidateSet("", "all", "ide", "desktop", "cli", "gemini")]
     [string]$Product = "",
     [string]$InstallDir = "",
     [int]$ProxyPort = 0,
@@ -150,12 +150,12 @@ $script:Msg = @{
                         "All download sources failed ({0} sources, up to {1} attempts each). Check your network: start your proxy app (or its system proxy) and run again.",
                         "Все источники загрузки недоступны ({0} шт., до {1} попыток каждый). Проверьте сеть: запустите прокси-клиент (или его системный прокси) и повторите.")
     Detecting       = @("检测已安装的产品...", "Detecting installed products...", "Поиск установленных продуктов...")
-    NoneFound       = @("未检测到 Antigravity IDE / Antigravity / Antigravity CLI。可用 -InstallDir 指定安装目录（与主程序同级）。",
-                        "No Antigravity IDE / Antigravity / Antigravity CLI found. Use -InstallDir to specify the install folder (next to the main executable).",
-                        "Antigravity IDE / Antigravity / Antigravity CLI не найдены. Укажите каталог установки через -InstallDir (рядом с исполняемым файлом).")
-    InstallDirBad   = @("指定目录中没有 Antigravity IDE.exe / Antigravity.exe / agy.exe：{0}",
-                        "No Antigravity IDE.exe / Antigravity.exe / agy.exe in: {0}",
-                        "В каталоге нет Antigravity IDE.exe / Antigravity.exe / agy.exe: {0}")
+    NoneFound       = @("未检测到 Antigravity IDE / Antigravity / Antigravity CLI / Gemini Desktop。可用 -InstallDir 指定安装目录（与主程序同级）。",
+                        "No Antigravity IDE / Antigravity / Antigravity CLI / Gemini Desktop found. Use -InstallDir to specify the install folder (next to the main executable).",
+                        "Antigravity IDE / Antigravity / Antigravity CLI / Gemini Desktop не найдены. Укажите каталог установки через -InstallDir (рядом с исполняемым файлом).")
+    InstallDirBad   = @("指定目录中没有 Antigravity IDE.exe / Antigravity.exe / agy.exe / Gemini.exe：{0}",
+                        "No Antigravity IDE.exe / Antigravity.exe / agy.exe / Gemini.exe in: {0}",
+                        "В каталоге нет Antigravity IDE.exe / Antigravity.exe / agy.exe / Gemini.exe: {0}")
     ProductMissing  = @("未检测到指定产品：{0}", "Requested product not found: {0}", "Указанный продукт не найден: {0}")
     SelectPrompt    = @("输入要安装的序号（多个用逗号分隔，直接回车 = 全部）", "Enter numbers to install (comma separated, Enter = all)", "Введите номера для установки (через запятую, Enter = все)")
     NothingSelected = @("未选择任何产品。", "Nothing selected.", "Ничего не выбрано.")
@@ -529,15 +529,17 @@ function Install-ReleasePackage([string]$Tag, [string]$Variant, [string]$Arch, $
 # 产品检测
 # ---------------------------------------------------------------------------
 
-# Key 区分产品（ide = Antigravity IDE、desktop = 桌面客户端、cli = Antigravity CLI），配套插件按 Key 检测；
-# Variant 只表示下载哪个补丁包：IDE 与桌面客户端都用 ide 包（version.dll），CLI 用 cli 包
+# Key 区分产品（ide = Antigravity IDE、desktop = 桌面客户端、cli = Antigravity CLI、gemini = Gemini Desktop），配套插件按 Key 检测；
+# Variant 只表示下载哪个补丁包：IDE、桌面客户端与 Gemini Desktop 都用 ide 包（version.dll），CLI 用 cli 包
 $script:ProductDefs = @(
     [pscustomobject]@{ Key = "ide"; Name = "Antigravity IDE"; Exe = "Antigravity IDE.exe"; Proc = "Antigravity IDE"; Variant = "ide"
         Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE")) },
     [pscustomobject]@{ Key = "desktop"; Name = "Antigravity"; Exe = "Antigravity.exe"; Proc = "Antigravity"; Variant = "ide"
         Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity")) },
     [pscustomobject]@{ Key = "cli"; Name = "Antigravity CLI"; Exe = "agy.exe"; Proc = "agy"; Variant = "cli"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "agy\bin"), (Join-Path $env:LOCALAPPDATA "Programs\Antigravity CLI"), (Join-Path $env:ProgramFiles "Antigravity CLI")) }
+        Dirs = @((Join-Path $env:LOCALAPPDATA "agy\bin"), (Join-Path $env:LOCALAPPDATA "Programs\Antigravity CLI"), (Join-Path $env:ProgramFiles "Antigravity CLI")) },
+    [pscustomobject]@{ Key = "gemini"; Name = "Gemini Desktop"; Exe = "Gemini.exe"; Proc = "Gemini"; Variant = "ide"
+        Dirs = @() }
 )
 
 function Test-PathUnder([string]$Path, [string]$Parent) {
@@ -574,6 +576,18 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
     if ($Def.Key -eq "cli") {
         Get-Command -Name "agy.exe" -CommandType Application -All -ErrorAction SilentlyContinue |
             ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
+    }
+    if ($Def.Key -eq "gemini") {
+        # Gemini Desktop 安装在带版本号的子目录（%LOCALAPPDATA%\Google\Gemini\app-*），按版本号降序取最新
+        $geminiRoot = Join-Path $env:LOCALAPPDATA "Google\Gemini"
+        if (Test-Path -LiteralPath $geminiRoot -PathType Container) {
+            Get-ChildItem -LiteralPath $geminiRoot -Directory -Filter "app-*" -ErrorAction SilentlyContinue |
+                Sort-Object {
+                    $ver = $_.Name -replace '^app-', ''
+                    try { [version]$ver } catch { [version]"0.0" }
+                } -Descending |
+                ForEach-Object { $candidates.Add($_.FullName) }
+        }
     }
     foreach ($d in $Def.Dirs) { $candidates.Add($d) }
     # 普通安装保留原有首选目录；维护时还要检查同一产品的其它安装。
@@ -781,7 +795,7 @@ function Get-MaintenanceTargets($State) {
             }
             $seen[$full] = $def.Key
             # 旧启动器还会同步内置 bin；仅当有旧补丁时才纳入，避免给未部署的内置 CLI 新增补丁。
-            if ($def.Key -ne 'cli') {
+            if ($def.Key -in @('ide', 'desktop')) {
                 $bin = Join-Path $full 'resources\app\extensions\antigravity\bin'
                 if ((Test-Path -LiteralPath (Join-Path $bin 'antigravity_proxy.dll') -PathType Leaf) -or
                     (Test-Path -LiteralPath (Join-Path $bin 'dbghelp.dll') -PathType Leaf)) { $extra += $bin }
@@ -1008,7 +1022,7 @@ function Add-EntryRestore($Plan, [string]$Path, [string]$Marker, [string]$Backup
 }
 
 function Add-HostRestore($Plan, $Target) {
-    if ($Target.Def.Key -eq 'cli') { return }
+    if ($Target.Def.Key -notin @('ide', 'desktop')) { return }
     $res = Join-Path $Target.Dir 'resources'
     $app = Join-Path $res 'app'
     $pkg = Join-Path $app 'package.json'
@@ -1360,7 +1374,7 @@ function Add-CacheRemovals($Plan, $Scope) {
             if (@($protected | Where-Object { Test-PathUnder $_ $pkg }).Count) { continue }
             $variant = (Split-Path -Leaf $pkg).Split('-')[0]
             if ($variant -eq 'cli' -and (-not $Scope.Cli -or $Scope.OtherCli)) { continue }
-            if ($variant -eq 'ide' -and ($Scope.OtherIde -or $Scope.OtherDesktop -or -not ($Scope.Ide -or $Scope.Desktop))) { continue }
+            if ($variant -eq 'ide' -and ($Scope.OtherIde -or $Scope.OtherDesktop -or $Scope.OtherGemini -or -not ($Scope.Ide -or $Scope.Desktop -or $Scope.Gemini))) { continue }
             # 解压缓存里的启动器套件同样是本项目产物，与 DLL 一起清
             Add-LauncherFiles $Plan $pkg
             $names = @(Get-PatchNames $variant)
@@ -1526,7 +1540,7 @@ function Get-MaintenanceScope {
                 -not (Test-Path -LiteralPath $record.install_dir)) { $scope.StateDirs += $record.install_dir }
         }
     }
-    foreach ($key in @('ide','desktop','cli')) {
+    foreach ($key in @('ide','desktop','cli','gemini')) {
         $scope[$key] = $all -or $Product -eq $key -or @($targets | Where-Object { $_.Def.Key -eq $key }).Count -gt 0
         $scope["Other$key"] = @($allTargets | Where-Object { $_.Def.Key -eq $key -and $_.Dir -notin $scope.Dirs }).Count -gt 0
     }

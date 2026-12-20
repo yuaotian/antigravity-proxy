@@ -280,7 +280,7 @@
     child_injection: true,
     child_injection_mode: "filtered",
     child_injection_exclude: [],
-    target_processes: ["agy.exe", "language_server.exe", "language_server_windows", "Antigravity.exe", "Antigravity IDE.exe", "node.exe"],
+    target_processes: ["agy.exe", "language_server.exe", "language_server_windows", "Antigravity.exe", "Antigravity IDE.exe", "Gemini.exe", "node.exe"],
     proxy_rules: {
       allowed_ports: [80, 443],
       dns_mode: "direct",
