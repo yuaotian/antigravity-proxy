@@ -40,7 +40,8 @@
   // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
   // 版本 28：等待摘要容器就绪后再测量，变更位置时重挂；新增不含会话内容的布局诊断。
   // 版本 29：桌面左下角的原生设置收进账号条右侧。
-  const VERSION = "29"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 30：桌面标题栏内的摘要按钮单独接收点击，不改变周围的窗口拖动区域。
+  const VERSION = "30"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -514,6 +515,8 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-ord{flex:0 0 auto;width:16px;font-size:11px;color:var(--agp-fg3);text-align:right;font-variant-numeric:tabular-nums}
 .agp-fl-act{display:flex;justify-content:flex-end;gap:6px}
 .agp-slot.agp-at-bar{margin:0 2px 0 0}
+/* #216：摘要在宿主工具栏外，需为自己的交互区域显式取消拖动和鼠标穿透。 */
+.agp-slot.agp-at-bar,.agp-at-bar>.agp-sum,.agp-at-bar>.agp-rail-btn{-webkit-app-region:no-drag;app-region:no-drag;pointer-events:auto}
 .agp-slot.agp-at-bar+.agp-slot.agp-at-bar{margin-left:0}
 .agp-slot.agp-at-bar.agp-k-usage{margin-right:6px}
 .agp-pop.agp-docked{border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.18)}

@@ -18,6 +18,17 @@ function fixture(client) {
   window.__AGP_SUMMARY_BRIDGES = [bridge];
   window.config = { clientTitlePlacement: "model", clientUsagePlacement: "titlebar" };
   window.fetch = async (url) => ({ ok: true, json: async () => url.endsWith("/v1/config") ? { config } : {} });
+  const dragBar = document.getElementById("drag-bar");
+  if (dragBar) {
+    const id = "fixture-session";
+    dragBar.__reactFiber$fixture = { memoizedProps: { cascadeId: id } };
+    const replies = {
+      "/v1/config": { config: { clientTitlePlacement: "titlebar", clientUsagePlacement: "titlebar" } },
+      "/v1/session": { session: { id, found: true, reqs: 2, last: { contextTokens: 35, contextLimit: 100 }, totals: { input: 50, output: 22, total: 72 } } },
+      "/v1/today": { today: { reqs: 3, conversations: 1, totals: { input: 71, output: 22, total: 93 } } },
+    };
+    window.fetch = async (url) => ({ ok: true, json: async () => replies[new URL(url).pathname] || {} });
+  }
 }
 
 async function smoke(client) {
@@ -107,6 +118,60 @@ async function smoke(client) {
   } catch (e) { verdict.textContent = String(e.message); }
 }
 
+// 复现两个摘要值均已到达，但宿主标题栏把鼠标事件穿透给下方区域的情况。
+const dragHost = '<main><div id="drag-bar" class="@container/titlebar" style="display:flex;align-items:center;pointer-events:none;-webkit-app-region:drag;app-region:drag">'
+  + '<div id="blank" style="width:120px;height:32px"></div><div data-testid="pane-titlebar-toolbar"></div></div></main>';
+
+async function titlebarSmoke() {
+  const verdict = document.getElementById("verdict");
+  const q = (s) => document.querySelector(s);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const button = (kind) => q("#drag-bar .agp-at-bar.agp-k-" + kind + " > button.agp-sum");
+  const region = (el) => getComputedStyle(el).getPropertyValue("app-region") || getComputedStyle(el).getPropertyValue("-webkit-app-region");
+  const center = (el) => {
+    const r = el.getBoundingClientRect();
+    check(r.width > 0 && r.height > 0, "命中目标应有可见尺寸");
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  };
+  const opened = (kind) => {
+    const pop = q(".agp-pop:not(.agp-speed)");
+    check(button(kind).getAttribute("aria-expanded") === "true" && window.__agpSummary.debug().open?.kind === kind, "展开状态错误：" + kind);
+    check(pop && pop.contains(center(pop)) && document.activeElement === pop, "弹层应可见、未被覆盖并获得焦点：" + kind);
+  };
+  const escape = (kind) => {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    check(!q(".agp-pop") && document.activeElement === button(kind), "Esc 应收起并还焦到当前入口：" + kind);
+  };
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    check(button("title")?.textContent.includes("35%") && button("usage")?.textContent.includes("93"), "两个标题栏摘要都应显示合成数据");
+    const bar = q("#drag-bar");
+    check(getComputedStyle(bar).pointerEvents === "none" && !bar.contains(center(q("#blank"))), "宿主空白区应维持穿透");
+    if (!region(bar)) {
+      const css = q("#agp-summary-style").textContent;
+      check(/[.]agp-at-bar[^{}]*[{][^}]*app-region\s*:\s*no-drag/.test(css), "桌面标题栏摘要应声明 no-drag");
+    }
+    for (const kind of ["title", "usage", "title"]) {
+      const btn = button(kind), target = center(btn);
+      check(target?.closest("button") === btn, "标题栏中心未命中摘要：" + kind);
+      // 普通 Chromium 只检查 CSS 约束，真实窗口拖动仍需 Electron 实机确认。
+      if (region(bar)) check(region(bar) === "drag" && region(btn) === "no-drag", "仅摘要按钮应退出拖动区：" + kind);
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      opened(kind);
+    }
+    escape("title");
+    // 键盘激活原生 button 产生 detail=0 的 click，不能只处理 pointerdown。
+    button("usage").focus();
+    document.activeElement.click();
+    opened("usage"); escape("usage");
+    check(!errors.length, errors.join("; "));
+    verdict.dataset.result = "pass";
+  } catch (e) { verdict.textContent = String(e.message); }
+}
+
 // 左下角原生设置比两个无关入口更靠上，防止“按位置取最后一个含设置的按钮”误通过。
 const sidebar = '<aside style="position:fixed;left:0;bottom:8px;width:180px">'
   + '<button id="native" style="display:flex">设置</button><button id="proxy">代理设置</button>'
@@ -179,6 +244,7 @@ async function accountSmoke(client) {
 for (const [name, client, scenario, content] of [
   ["桌面摘要动态换位、点击、桥隔离与布局诊断", true, smoke],
   ["IDE 标题和输入区分别缺失、恢复", false, smoke],
+  ["桌面标题栏穿透与拖动区：双摘要中心命中、互换、弹层可见和键盘焦点", true, titlebarSmoke, dragHost],
   ["桌面账号和原生设置同排、三语换绑、焦点与卸载恢复", true, accountSmoke, sidebar],
   ["IDE 不接管原生设置", false, accountSmoke, sidebar],
 ]) test("Chromium 离线：" + name, { skip: !process.env.AGP_TEST_CHROMIUM }, () => {
