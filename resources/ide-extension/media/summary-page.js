@@ -39,7 +39,8 @@
   // 版本 26：账号条与浮层显示头像（数据桥缓存的 data: 图片）、Pro 蓝环 / Ultra 金环与右上角套餐角标；浮层可在浏览器里添加账号（不影响当前登录）。
   // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
   // 版本 28：等待摘要容器就绪后再测量，变更位置时重挂；新增不含会话内容的布局诊断。
-  const VERSION = "28"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 29：桌面左下角的原生设置收进账号条右侧。
+  const VERSION = "29"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -117,6 +118,8 @@
   // 费用用宿主同款 ReceiptLong 图标（折算账单）
   ICONS.cost = "M240-100q-41.92,0-70.96-29.04T140-200V-300H260V-852.31l55.38,47.69l56.15-47.69l56.15,47.69l56.15-47.69L540-804.61l56.15-47.69l56.15,47.69l56.15-47.69l56.15,47.69L820-852.31V-200q0,41.92-29.04,70.96T720-100H240Zm480-60q17,0 28.5-11.5T760-200V-760H320v460H680v100q0,17 11.5,28.5T720-160ZM367.69-610v-60H594.61v60H367.69Zm0,120v-60H594.61v60H367.69Zm310-114.61q-14.69,0-25.04-10.35T642.31-640t10.35-25.04t25.04-10.35t25.04,10.35T713.08-640t-10.35,25.04t-25.04,10.35Zm0,120q-14.69,0-25.04-10.35T642.31-520t10.35-25.04t25.04-10.35t25.04,10.35T713.08-520t-10.35,25.04t-25.04,10.35ZM240-160H620v-80H200v40q0,17 11.5,28.5T240-160Zm-40,0q0,0 0-11.5t0-28.5v-40v80Z";
   ICONS.swap = ICONS.up;
+  // 账号条齿轮：沿用原型的 24px 线框路径，缩放到本页图标坐标系。
+  ICONS.gear = "M360-800l40-80h160l40 80 80 40 80-20 100 160-60 60v160l60 60-100 160-80-20-80 40-40 80H400l-40-80-80-40-80 20-100-160 60-60v-160l-60-60 100-160 80 20Z M620-480a140 140 0 1 1-280 0 140 140 0 1 1 280 0";
   // 联网自检浮窗：步骤「已跳过 / 等待」用 Material Symbols「remove」（Apache-2.0）
   ICONS.dash = "M200-440v-80h560v80H200Z";
   // 侧栏「Agy-Proxy」菜单图标：Material Symbols「shield」（Apache-2.0），与宿主侧栏其它项同为 viewBox 0 -960 960 960 的线性图标
@@ -579,8 +582,21 @@ font-family:var(--font-sans,"Segoe UI",system-ui,sans-serif);box-sizing:border-b
 .agp-slot.agp-k-rail{gap:2px;margin:0 2px}
 .agp-slot.agp-k-rail .agp-rail-btn{margin-left:0}
 .agp-nav{display:flex;flex-direction:column;gap:6px}
-/* 客户端左下角账号条：外层用宿主按钮类名，这里只补内部布局与两段小进度条 */
-.agp-acc{display:flex;align-items:center;gap:9px;min-width:0;width:100%}
+/* 只在同一容器中两个独立入口都存在时隐藏原按钮，移除账号条或样式即自动还原。 */
+.agp-acc-host:has(> .agp-acc):has(> .agp-acc-settings) ~ [data-agp-native-settings]{display:none!important}
+.agp-acc-host{display:flex;align-items:center;flex:0 0 auto;gap:3px;width:100%;min-width:0;padding:3px 4px;border:1px solid var(--agp-line);border-radius:10px;background:var(--agp-bg);container-type:inline-size;-webkit-app-region:no-drag}
+.agp-acc-host>button{appearance:none;display:flex;align-items:center;border:0;border-radius:6px;color:var(--agp-fg);background:transparent;cursor:pointer}
+.agp-acc-host>button:hover,.agp-acc-host>button[aria-expanded="true"]{background:var(--agp-hover)}
+.agp-acc-host>.agp-acc-settings{flex:0 0 32px;width:32px;height:32px;padding:0;justify-content:center;color:var(--agp-fg2)}
+.agp-acc-host>.agp-acc-settings:hover{color:var(--agp-accent)}
+.agp-acc-settings .agp-ic{fill:none;stroke:currentColor;stroke-width:68;stroke-linecap:round;stroke-linejoin:round}
+.agp-acc{flex:1 1 0;justify-content:flex-start;gap:9px;min-width:0;min-height:42px;padding:4px 5px;text-align:start}
+.agp-acc>.agp-acc-txt{flex:1;overflow:hidden}
+.agp-acc .agp-acc-sub{white-space:nowrap}
+.agp-acc .agp-acc-bars{min-width:0}
+.agp-acc .agp-acc-pct{flex:none}
+@container (max-width:195px){.agp-acc .agp-acc-bar,.agp-acc .agp-acc-sub .agp-acc-plan{display:none}}
+@container (max-width:145px){.agp-acc .agp-acc-sub{display:none}}
 /* 头像：后台缓存的谷歌头像（data: 图片）或首字母；Pro 蓝色渐变环、Ultra 金色渐变环，右上角挂套餐角标 */
 .agp-acc-ava{position:relative;flex:0 0 auto;display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;line-height:1}
 .agp-acc-face{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;object-fit:cover;overflow:hidden;background:color-mix(in srgb,var(--agp-accent) 22%,var(--agp-bg));color:var(--agp-accent);font-size:11.5px;font-weight:600;user-select:none}
@@ -3517,46 +3533,49 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   // ============================================================
-  // 客户端左下角「账号」条（仅桌面客户端）：插在宿主「设置」按钮之前，类名沿用宿主按钮，
-  // 宿主换肤 / 深浅色切换时自动一致；宿主重渲染侧栏后由扫描循环放回原位。
+  // 桌面客户端左下角：账号与原生设置共用一行，保留宿主自己的设置节点和事件处理器。
   // 点击展开账号浮层：本机显示完整邮箱（用户明确要看），数据只来自本机同源的 GetUserStatus。
   // ============================================================
 
   /** 宿主「设置」按钮的文案 / 无障碍名称：只认这一个词，避免把别的入口当成锚点 */
-  const ACCOUNT_LABEL_RE = /设置|Settings/;
-  /** 找不到锚点时的退避（与 findHostRouter 一致）：30 秒内不重复遍历 DOM */
-  const ACCOUNT_MISS_MS = 30000;
+  const ACCOUNT_LABEL_RE = /^(设置|Settings|Настройки)$/i;
+  const ACCOUNT_MISS_MS = SCAN_MS;
   /** 回位最短间隔：与 placeNav 共用一个扫描循环，避免两者互相触发重排抖动 */
   const ACCOUNT_MOVE_MS = 500;
   let accountChip = null;
+  let accountRow = null;
+  let accountSettings = null;
   let accountPop = null;
   let accountAnchor = null;
   let accountMissAt = 0;
   let accountMovedAt = 0;
   let accountChipKey = "";
 
-  /**
-   * 运行时找宿主左下角的「设置」按钮：可见、在页面左半侧、文案 / aria-label / title 命中，取最靠下的一个。
-   * 不写死选择器：宿主换版本、换语言或改结构时只依赖可见文案。
-   */
+  function isNativeSettings(el) {
+    if (!el.isConnected || el.matches(':disabled,[aria-disabled="true"]')) return false;
+    if (el.closest('.agp-scope,.agp-nav,dialog,[role="dialog"],[role="menu"],[hidden],[aria-hidden="true"],[contenteditable="true"]')) return false;
+    if (el.closest('main,[role="main"]') && !el.closest('aside,nav,[role="navigation"]')) return false;
+    return [el.getAttribute("aria-label"), el.getAttribute("title"), el.textContent].some((s) => s && ACCOUNT_LABEL_RE.test(s.trim()));
+  }
+
+  // 原按钮被我们隐藏后尺寸为零，缓存只复核身份；宿主换绑节点时先释放旧标记。
   function findAccountAnchor() {
-    if (accountAnchor && accountAnchor.isConnected) return accountAnchor;
+    if (accountAnchor && isNativeSettings(accountAnchor)) return accountAnchor;
+    accountAnchor?.removeAttribute("data-agp-native-settings");
     accountAnchor = null;
     if (Date.now() - accountMissAt < ACCOUNT_MISS_MS) return null;
     const half = (window.innerWidth || 0) / 2;
     let best = null;
     let bestTop = -Infinity;
     for (const el of document.querySelectorAll("a,button")) {
-      // 不把本插件自己的账号条与「Agy-Proxy」菜单（含「代理设置」字样）当成锚点
-      if (el.closest(".agp-acc") || el.closest(".agp-nav")) continue;
-      const label = `${el.textContent || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("title") || ""}`;
-      if (!ACCOUNT_LABEL_RE.test(label)) continue;
+      if (!isNativeSettings(el)) continue;
       const r = el.getBoundingClientRect();
       // 隐藏（0 尺寸）的与主内容区里的入口都不算，只看左侧栏最靠下的那个
-      if (r.width <= 0 || r.height <= 0 || (half > 0 && r.left > half)) continue;
+      if (r.width <= 0 || r.height <= 0 || r.left < 0 || r.left > half || r.top < innerHeight / 2 || r.top >= innerHeight || getComputedStyle(el).visibility !== "visible") continue;
       if (r.top > bestTop) { bestTop = r.top; best = el; }
     }
     if (!best) { accountMissAt = Date.now(); return null; }
+    accountMissAt = 0;
     accountAnchor = best;
     return best;
   }
@@ -3796,10 +3815,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return save || add ? h("div", { class: "agp-acc-sw-act" }, save, add) : null;
   }
 
-  /** 外层沿用宿主按钮，内部只展示身份与两组周限，不添加第二套导航。 */
-  function buildAccountChip(hostBtn) {
-    // agp-scope：让账号条拿到本插件的主题变量（之前缺少时两段小进度条的底色与填充色都取不到，看不见）
-    const chip = h("button", { type: "button", class: hostBtn.className + " agp-scope agp-acc", "data-agp": "account", "data-lang": state.lang,
+  function buildAccountChip() {
+    const chip = h("button", { type: "button", class: "agp-acc", "data-agp": "account", "data-lang": state.lang,
       title: L("accountTitle"), "aria-haspopup": "dialog", "aria-expanded": "false" },
       accountAvatar("", "", "unknown", "", true, "ava"),
       h("span", { class: "agp-acc-txt" },
@@ -3831,7 +3848,9 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     // 头像整块替换（图片 / 首字母、环与角标都随套餐变化）；账号条跟随宿主深浅色
     field("ava")?.replaceWith(accountAvatar(src, a?.initial || "?", plan.tier, "", true, "ava"));
     accountChip.setAttribute("data-tier", plan.tier);
-    accountChip.classList.toggle("agp-light", light);
+    accountRow.classList.toggle("agp-light", light);
+    accountSettings.title = L("accountSettings");
+    accountSettings.setAttribute("aria-label", L("accountSettings"));
     put("name", name); put("plan", plan.label);
     field("plan")?.setAttribute("data-tier", plan.tier);
     const labels = [];
@@ -3855,27 +3874,39 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (accountPop) openAccountPop();
   }
 
-  /** 把账号条放到宿主「设置」按钮之前；已经在位就不写 DOM，找不到锚点时等待下次扫描 */
+  /** 账号按钮和齿轮独立接受点击和键盘焦点，不嵌套 button，也不复制宿主路由。 */
   function placeAccountChip() {
     if (!state.client || state.destroyed) return;
     const anchor = findAccountAnchor();
-    if (!accountChip) {
-      if (!anchor) return;
-      accountChip = buildAccountChip(anchor);
-    }
-    updateAccountChip();
     if (!anchor) {
-      if (accountChip.isConnected) accountChip.remove();
+      accountRow?.remove();
       closeAccountPop(false);
       return;
     }
+    if (!accountRow) {
+      accountChip = buildAccountChip();
+      const gear = icon("gear", 17);
+      accountSettings = h("button", { type: "button", class: "agp-acc-settings" }, gear);
+      accountSettings.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        closeAccountPop(false);
+        const current = findAccountAnchor();
+        if (current) current.click();
+      });
+      accountRow = h("div", { class: "agp-scope agp-acc-host", translate: "no" }, accountChip, accountSettings);
+    }
+    if (accountChip.parentElement !== accountRow || accountSettings.parentElement !== accountRow) accountRow.replaceChildren(accountChip, accountSettings);
+    updateAccountChip();
     // 同父且在本条之前即视为在位（同 placeNav：别的脚本插在中间时不反复挪动）
-    const inPlace = accountChip.parentElement === anchor.parentElement && (anchor.compareDocumentPosition(accountChip) & 2) !== 0;
+    const inPlace = accountRow.parentElement === anchor.parentElement && (anchor.compareDocumentPosition(accountRow) & 2) !== 0;
     if (!inPlace) {
-      if (Date.now() - accountMovedAt < ACCOUNT_MOVE_MS) return;
+      if (accountRow.isConnected && Date.now() - accountMovedAt < ACCOUNT_MOVE_MS) return;
       accountMovedAt = Date.now();
-      anchor.before(accountChip);
+      anchor.before(accountRow);
       if (accountPop) positionAccountPop();
+    }
+    if (!anchor.hasAttribute("data-agp-native-settings") && accountSettings.offsetWidth && accountSettings.offsetHeight) {
+      anchor.setAttribute("data-agp-native-settings", "");
     }
     if (accountChip.getAttribute("data-lang") !== state.lang) accountChip.setAttribute("data-lang", state.lang);
   }
@@ -4542,7 +4573,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     if (glowEl) glowEl.remove();
     if (navEl) navEl.remove();
     if (accountPop) accountPop.remove();
-    if (accountChip) accountChip.remove();
+    accountAnchor?.removeAttribute("data-agp-native-settings");
+    accountRow?.remove();
     if (netEl) netEl.remove();
     for (const pane of state.panes.values()) { pane.titleSlot.remove(); pane.usageSlot.remove(); pane.railSlot.remove(); }
     state.panes.clear();
