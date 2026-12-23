@@ -111,8 +111,8 @@ function pickCurrent(c) {
   return { ok: false, reason: c.keyring || c.file ? (k.reason === "empty" ? f.reason : k.reason) : "signedOut" };
 }
 
-/** "2.38.0.0" → "2.38"；取不到返回空串 @param {string} v */
-const majorMinor = (v) => (/^(\d+)\.(\d+)/.exec(String(v || "")) || []).slice(1, 3).join(".");
+/** 只接受完整的数字版本，避免把异常后缀或预览版当成已核验的正式版。@param {string} v */
+const majorMinor = (v) => /^(\d+\.\d+)(?:\.\d+){0,2}$/.exec(String(v || "").trim())?.[1] || "";
 
 /**
  * 重启器在客户端退出后执行的脚本（不含任何令牌，只含路径与短 ID）。
@@ -209,7 +209,7 @@ function createAccountVault(opts = {}) {
   // IDE 2.9 起的 agy 后台（与客户端共用登录）；不存在时两端都跳过结束后台这一步
   const agyExe = opts.agyExe || path.join(home, ".gemini", "bin", "agy.exe");
   const agyIfPresent = () => (fs.existsSync(agyExe) ? agyExe : "");
-  /** 客户端版本只在本进程读一次（版本变化必然伴随客户端重启，本进程也会重建） */
+  /** @type {{ key: string, version: string } | null} */
   let versionCache = null;
 
   const readJson = (/** @type {string} */ file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
@@ -241,13 +241,22 @@ function createAccountVault(opts = {}) {
     try { file = fs.readFileSync(fallbackFile, "utf8"); } catch { /* 不存在 */ }
     return { keyring: r.out ? Buffer.from(r.out, "base64").toString("utf8") : null, file };
   }
-  async function clientVersion() {
-    if (versionCache !== null) return versionCache;
-    const exe = opts.getClientExe ? opts.getClientExe() : "";
-    if (!exe) return "";
+  // #214：桌面更新可在插件存活期间替换程序；读失败或读取期间文件变化时不复用旧结论。
+  function clientKey(/** @type {string} */ exe) {
+    try {
+      const st = fs.statSync(exe);
+      return st.isFile() ? [exe, st.ino, st.size, st.mtimeMs, st.ctimeMs].join("|") : "";
+    } catch { return ""; }
+  }
+
+  async function clientVersion(/** @type {string} */ exe) {
+    const key = clientKey(exe);
+    if (!key) return "";
+    if (versionCache?.key === key) return versionCache.version;
     const r = await runPs(`$ProgressPreference='SilentlyContinue'; [Console]::Out.Write((Get-Item -LiteralPath ${psLit(exe)}).VersionInfo.ProductVersion)`);
-    versionCache = r.ok ? r.out : "";
-    return versionCache;
+    if (!r.ok || clientKey(exe) !== key || !majorMinor(r.out)) return "";
+    versionCache = { key, version: r.out };
+    return r.out;
   }
 
   /** agy 后台版本（agy 自己维护的 agy.version.json）；读不到为空串 */
@@ -256,20 +265,17 @@ function createAccountVault(opts = {}) {
     return j && typeof j.version === "string" ? j.version.slice(0, 40) : "";
   }
 
-  /** 不支持时的原因（空串表示可用） */
-  async function unsupported() {
-    if (platform !== "win32") return "platform";
-    if (host === "ide") {
-      // IDE 切换依赖 agy 后台与客户端共用登录；没有 agy 或版本未核验时不提供
-      if (!fs.existsSync(agyExe)) return "noAgy";
-      const v = majorMinor(agyVersion());
-      if (!v) return "noVersion";
-      return VERIFIED_AGY_VERSIONS.includes(v) ? "" : "unverifiedVersion";
-    }
-    if (!opts.getClientExe || !opts.getClientExe()) return "noClient";
-    const v = majorMinor(await clientVersion());
-    if (!v) return "noVersion";
-    return VERIFIED_VERSIONS.includes(v) ? "" : "unverifiedVersion";
+  /** 界面版本与门禁必须来自同一次读取；IDE 按 agy 版本核验而非 IDE 版本。 */
+  async function compatibility() {
+    if (platform !== "win32") return { reason: "platform", version: "" };
+    const ide = host === "ide";
+    const exe = ide ? agyExe : opts.getClientExe?.();
+    if (!exe || (ide && !fs.existsSync(exe))) return { reason: ide ? "noAgy" : "noClient", version: "" };
+    const version = ide ? agyVersion() : await clientVersion(exe);
+    const v = majorMinor(version);
+    if (!v) return { reason: "noVersion", version: "" };
+    const verified = ide ? VERIFIED_AGY_VERSIONS : VERIFIED_VERSIONS;
+    return { reason: verified.includes(v) ? "" : "unverifiedVersion", version };
   }
 
   /** 客户端主程序是否在本会话运行（IDE 宿主用：运行中时改去客户端切换） */
@@ -306,8 +312,8 @@ function createAccountVault(opts = {}) {
    * @returns {Promise<{ ok: boolean, id?: string, reason?: string }>}
    */
   async function saveCurrent(currentEmail = "") {
-    const why = await unsupported();
-    if (why) return { ok: false, reason: why };
+    const { reason } = await compatibility();
+    if (reason) return { ok: false, reason };
     let cur;
     try { cur = pickCurrent(await readCurrent()); } catch { return { ok: false, reason: "readFailed" }; }
     if (!cur.ok) return { ok: false, reason: cur.reason };
@@ -360,12 +366,12 @@ function createAccountVault(opts = {}) {
      * @param {string} [currentEmail]
      */
     async status(currentEmail = "") {
-      const reason = await unsupported();
+      const { reason, version } = await compatibility();
       const currentId = currentEmail ? accountId(String(currentEmail).trim().toLowerCase()) : "";
       const backup = readJson(backupFile);
       return {
         // 版本：桌面端是客户端主程序版本，IDE 端是 agy 后台版本（界面在「未核验版本」时显示）
-        supported: !reason, reason, version: platform !== "win32" ? "" : host === "ide" ? agyVersion() : await clientVersion(),
+        supported: !reason, reason, version,
         saved: savedList(), currentId, busy: busy(), last: lastState(),
         backup: backup && backup.v === 1 && Number.isFinite(backup.at) ? { fromId: ID_RE.test(String(backup.fromId)) ? backup.fromId : "", at: backup.at } : null,
       };
@@ -393,8 +399,8 @@ function createAccountVault(opts = {}) {
      */
     async switchTo(id, currentEmail = "") {
       if (!ID_RE.test(String(id))) return { ok: false, reason: "badId" };
-      const why = await unsupported();
-      if (why) return { ok: false, reason: why };
+      const { reason } = await compatibility();
+      if (reason) return { ok: false, reason };
       if (busy()) return { ok: false, reason: "busy" };
       if (!fs.existsSync(entry(id))) return { ok: false, reason: "notSaved" };
       // 先保存当前账号，保证切过去以后还能切回来；当前未登录时没有可保存的内容，直接切换
@@ -405,8 +411,8 @@ function createAccountVault(opts = {}) {
     },
     /** 恢复切换前的登录资料（去掉 writer_id，其余字段原样）并重启客户端 */
     async restore() {
-      const why = await unsupported();
-      if (why) return { ok: false, reason: why };
+      const { reason } = await compatibility();
+      if (reason) return { ok: false, reason };
       if (busy()) return { ok: false, reason: "busy" };
       const b = readJson(backupFile);
       if (!b || b.v !== 1) return { ok: false, reason: "noBackup" };

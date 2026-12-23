@@ -38,7 +38,8 @@
   // 版本 25：账号浮层可切换已保存账号（经数据桥 /v1/account-vault）；速度侧栏切会话即重取、缺测耗时标「≥」。
   // 版本 26：账号条与浮层显示头像（数据桥缓存的 data: 图片）、Pro 蓝环 / Ultra 金环与右上角套餐角标；浮层可在浏览器里添加账号（不影响当前登录）。
   // 版本 27：「打开账号页」直达账号页（open_account_page 视图）。
-  const VERSION = "27"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
+  // 版本 28：等待摘要容器就绪后再测量，变更位置时重挂；新增不含会话内容的布局诊断。
+  const VERSION = "28"; // 版本号变了才会替换已加载的旧页面，同版本重载只更新数据桥
   const prev = window.__agpSummary;
   const bridgesFromLoader = Array.isArray(window.__AGP_SUMMARY_BRIDGES) ? window.__AGP_SUMMARY_BRIDGES : [];
   // 钩子只标记宿主；桌面设置一律从其唯一的本端桥获取，不信任旧加载器缓存的 IDE 设置。
@@ -1000,7 +1001,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       else state.rail.pinApplied = false;
     }
     // 悬浮设置变化（例如在监控页改的）时，摘要位需要重新落脚与适配
-    if (layoutSig() !== floatBefore) for (const p of state.panes.values()) p.needFit = true;
+    if (layoutSig() !== floatBefore && state.panes.size) {
+      for (const p of state.panes.values()) p.needFit = true;
+      queueScan();
+    }
     // 暂存改动里含语言时，本地已按新语言显示，不用旧设置的语言覆盖
     if (!state.langPinned && typeof cfg.lang === "string" && !(deferred && "clientUiLang" in deferred)) state.lang = Core.resolveLang(cfg.lang);
     if (deferred) { const keys = Object.keys(deferred); setTimeout(() => { if (!state.destroyed) saveConfig(...keys); }, 0); }
@@ -1290,8 +1294,19 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     return { segs, iconNode, aria, key: keyParts.join("|") };
   }
 
+  // 配置可能先于宿主 DOM 到达；样式、测量和诊断只认当前实际挂载位置。
+  function slotHome(pane, slot) {
+    if (!slot.isConnected) return "none";
+    if (pane.footer?.isConnected && slot.parentElement === pane.footerLeft) return "left";
+    if (pane.footer?.isConnected && slot.parentElement === pane.footerRight) return "right";
+    const parent = state.client ? pane.toolbar?.parentElement : pane.barLeft;
+    return slot.parentElement === parent ? "bar" : "none";
+  }
+
   function renderChip(kind, pane) {
     const slot = kind === "title" ? pane.titleSlot : pane.usageSlot;
+    const home = slotHome(pane, slot);
+    if (home === "none") return false;
     // 两个面板都悬浮时合并到会话概览的图标，额度摘要位不再单独显示
     // 会话概览因数据桥不可用被隐藏时，额度摘要位仍单独显示（额度来自宿主，不依赖桥），避免两个入口同时消失
     const hide = !state.config.enabled || (kind === "title" && sessionUnavailable(pane)) || (kind === "usage" && mergedOn() && !sessionUnavailable(pane));
@@ -1302,11 +1317,11 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     }
     const chip = buildChip(kind, pane);
     const open = state.open && state.open.pane === pane && state.open.kind === kind;
-    const key = `${chip.key}|${open ? 1 : 0}`;
+    const key = `${chip.key}|${home}|${open ? 1 : 0}`;
     if (slot.dataset.key === key && slot.firstChild) return false;
     slot.dataset.key = key;
     // 摘要位挂在窗格标题栏（titlebar / dock）时用 at-bar 样式；挂在输入框内（composer / model 位置）不用
-    const atBar = state.client && (floatOn(kind) || clientHome(pane, kind) === "bar");
+    const atBar = state.client && home === "bar";
     slot.className = `agp-scope agp-slot agp-k-${kind} agp-style-${state.config.style}${isLight() ? " agp-light" : ""}${atBar ? " agp-at-bar" : ""}`;
     const hadFocus = slot.contains(document.activeElement);
     const btn = h("button", {
@@ -1469,23 +1484,20 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   }
 
   function fitPane(pane) {
-    if (!state.client) {
-      if (pane.titleSlot.firstChild) fitSlot(pane.titleSlot, () => titleBudget(pane));
-      if (pane.usageSlot.firstChild) fitSlot(pane.usageSlot, () => usageBudget(pane));
-      return;
-    }
-    // 客户端：两个摘要位挨在一起，会话摘要优先——先把额度摘要收起来测会话摘要，再用剩余宽度排额度摘要
-    // 按摘要位实际落脚处选预算：模型旁用左组余量，输入框右侧用右组余量，标题栏用标题栏余量
-    // 两个摘要位各取各自设置的位置；悬浮项恒落在标题栏
-    const homeOf = (slot) => { const kind = slot === pane.titleSlot ? "title" : "usage"; return floatOn(kind) ? "bar" : clientHome(pane, kind); };
-    const budget = (slot) => { const hm = homeOf(slot); return hm === "left" ? modelBudget(pane, slot) : hm === "right" ? usageBudget(pane, slot) : barBudget(pane, slot); };
-    // 悬浮项只显示图标，不参与宽度收缩；点击展开悬浮面板
-    const fitOne = (slot, kind) => { if (floatOn(kind)) { slot.hidden = false; slot.classList.add("agp-icon"); } else fitSlot(slot, () => budget(slot)); };
+    const fitOne = (slot, kind) => {
+      if (!slot.firstChild) return;
+      const home = slotHome(pane, slot);
+      if (home === "none") return;
+      if (floatOn(kind)) { slot.hidden = false; slot.classList.add("agp-icon"); return; }
+      const budget = home === "left" ? modelBudget : home === "right" ? usageBudget : state.client ? barBudget : titleBudget;
+      fitSlot(slot, () => budget(pane, slot));
+    };
+    // 桌面端两项可能共用一个容器：先给概览分配宽度，再把剩余宽度交给额度。
     const usageWasHidden = pane.usageSlot.hidden;
-    pane.usageSlot.hidden = true;
-    if (pane.titleSlot.firstChild) fitOne(pane.titleSlot, "title");
-    pane.usageSlot.hidden = usageWasHidden;
-    if (pane.usageSlot.firstChild) fitOne(pane.usageSlot, "usage");
+    if (state.client) pane.usageSlot.hidden = true;
+    try { fitOne(pane.titleSlot, "title"); }
+    finally { if (state.client) pane.usageSlot.hidden = usageWasHidden; }
+    fitOne(pane.usageSlot, "usage");
   }
 
   // ============================================================
@@ -2699,7 +2711,10 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   function attachPane(pane, single) {
     const bar = pane.bar;
     const toolbar = bar.querySelector('[data-testid="pane-titlebar-toolbar"]');
-    pane.barLeft = Array.from(bar.children).find((c) => c !== toolbar && !c.contains(toolbar)) || bar.firstElementChild;
+    pane.toolbar = toolbar;
+    // 宿主替换工具栏时不要把上轮挂载的摘要自己误当成标题容器。
+    const parts = Array.from(bar.children).filter((c) => c !== toolbar && !c.classList.contains("agp-slot"));
+    pane.barLeft = parts.find((c) => !c.contains(toolbar)) || parts[0] || null;
     pane.crumb = pane.barLeft ? Array.from(pane.barLeft.children).find((c) => c.querySelector("nav, [data-testid='breadcrumb-segment']")) || null : null;
     pane.root = paneRootOf(bar);
     const footer = pane.root ? pane.root.querySelector(".agy-composer-footer") : single ? document.querySelector(".agy-composer-footer") : null;
@@ -2728,7 +2743,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       pane.footerRight.prepend(pane.usageSlot);
       pane.needFit = true;
     }
-    pane.usageHome = Boolean(pane.footerRight);
+    if (!pane.barLeft) pane.titleSlot.remove();
+    if (!pane.footerRight) pane.usageSlot.remove();
   }
 
   /**
@@ -2772,13 +2788,14 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       let prev = groups.right[0];
       for (const s of groups.right.slice(1)) { if (prev.nextElementSibling !== s) { prev.after(s); pane.needFit = true; } prev = s; }
     }
-    const hu = homeOf("usage");
-    pane.usageHome = hu === "bar" ? Boolean(toolbar) : hu === "left" ? Boolean(anchor) : Boolean(pane.footerRight);
+    // 位置切换或容器临时丢失时，清掉旧位置的摘要；下次扫描会复用原节点重挂。
+    if (!toolbar) for (const slot of groups.bar) slot.remove();
+    if (!right) for (const slot of groups.right) slot.remove();
   }
 
   /** 「进度」「子智能体」两个图标放在宿主「Open IDE」按钮之后；找不到该按钮时放在工具栏之后。每次扫描都确认位置，宿主重渲染挤走时放回去 */
   function placeRailSlot(pane, toolbar) {
-    if (!toolbar) return;
+    if (!toolbar) { pane.railSlot.remove(); return; }
     const s = pane.railSlot;
     const openBtn = toolbar.querySelector('[data-testid="open-editor-single"]');
     const ref = openBtn || toolbar;
@@ -2788,9 +2805,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
   function newPane(bar) {
     const pane = {
       bar, id: "", running: false, needFit: true,
-      root: null, barLeft: null, crumb: null, footer: null, footerLeft: null, footerRight: null,
-      /** 额度摘要位是否找到了落脚处（IDE：输入框工具栏；客户端：按放置位置） */
-      usageHome: false,
+      root: null, toolbar: null, barLeft: null, crumb: null, footer: null, footerLeft: null, footerRight: null,
       // translate=no：桌面客户端的界面翻译引擎跳过摘要位
       titleSlot: h("span", { class: "agp-scope agp-slot agp-k-title", hidden: true, "data-agp": "title", translate: "no" }),
       usageSlot: h("span", { class: "agp-scope agp-slot agp-k-usage", hidden: true, "data-agp": "usage", translate: "no" }),
@@ -2814,7 +2829,7 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
 
   function renderPane(pane) {
     const a = renderChip("title", pane);
-    const b = pane.usageHome ? renderChip("usage", pane) : false;
+    const b = renderChip("usage", pane);
     renderRailIcons(pane);
     if (a || b || pane.needFit) {
       pane.needFit = false;
@@ -4498,6 +4513,8 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
       state.periods = null; state.periodsAt = 0; state.periodsFailed = false;
       state.note = clean.length ? "" : bridgeDownText();
       if (state.open) state.open.editing = false;
+      // 断桥会恢复默认布局；即使没有后续配置响应，也要让仍可用的额度入口及时回位。
+      if (state.panes.size) queueScan();
     }
     state.bridges = clean;
     state.bridgeIdx = 0;
@@ -4537,6 +4554,15 @@ body:has([data-agp-nav]) [data-testid="plugins-section"]:has([data-entry-key^="$
     version: VERSION,
     setBridges,
     destroy,
+    /** 可公开反馈的布局快照：只含计数、布尔值和落点枚举，不读取会话标识或页面文本。 */
+    layout: () => ({
+      bridges: state.bridges.length, bridgeDown: state.bridgeDown, bridgeAmbiguous: state.bridgeAmbiguous,
+      configLoaded: state.configLoaded, enabled: state.config.enabled,
+      panes: Array.from(state.panes.values()).map((p) => ({
+        toolbar: Boolean(p.toolbar?.isConnected), footer: Boolean(p.footer?.isConnected),
+        title: slotHome(p, p.titleSlot), usage: slotHome(p, p.usageSlot),
+      })),
+    }),
     /** 验收与排障用：只返回窗格状态和适配结果，不含令牌 */
     debug: () => ({
       panes: Array.from(state.panes.values()).map((p) => ({
