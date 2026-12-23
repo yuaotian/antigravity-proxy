@@ -121,6 +121,39 @@ test("脱敏：Bearer / sk- / apiKey / api-key 头整条替换，记录里不残
   assert.ok(item.res.text.includes("结果"));
 });
 
+test("redact 清掉 Authorization 头写法里的 Bearer/Basic 令牌本体（#225）", () => {
+  const cases = [
+    ["Authorization: Bearer abc123token456", "abc123token456"],
+    ["Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+    ["authorization: Bearer sk-live-zzz999", "sk-live-zzz999"],
+    ["Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "eyJhbGciOiJIUzI1NiJ9.payload.sig"],
+    ['{"Authorization":"Bearer abc123token456"}', "abc123token456"],
+    ["password: hunter2", "hunter2"],
+    ["Cookie: session=abcdef123456", "session=abcdef123456"],
+  ];
+  for (const [raw, secret] of cases) {
+    const out = Log.redact(raw);
+    assert.equal(out.includes(secret), false, `${raw} → ${out}`);
+    assert.equal(/Bearer|Basic/i.test(out), false, `${raw} → ${out}`);
+    assert.ok(out.includes("[已脱敏]"), `${raw} → ${out}`);
+  }
+
+  // 整型日志里的正文也必须不带令牌本体。
+  const home = tmpDir("agp-reqlog-auth-");
+  const book = Log.createRequestLog({ home, now: () => T0 });
+  book.append(rec({
+    req: {
+      system: "curl -H 'Authorization: Bearer secret-token-123' https://example.com",
+      messages: [{ role: "user", content: "Authorization: Basic dXNlcjpwYXNz" }],
+      body: "Authorization: Bearer abc123token456",
+    },
+  }));
+  const dump = JSON.stringify(book.item(TODAY, ID1));
+  for (const secret of ["secret-token-123", "dXNlcjpwYXNz", "abc123token456"]) {
+    assert.equal(dump.includes(secret), false, secret);
+  }
+});
+
 test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版元数据", () => {
   const home = tmpDir("agp-reqlog-keep-");
   let t = T0;
