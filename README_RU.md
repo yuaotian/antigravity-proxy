@@ -121,7 +121,7 @@ Antigravity-Proxy — это патч прокси (DLL), который нач�
 1. Открой PowerShell (обычных прав достаточно) и запусти онлайн-установщик:
 [Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
    Только один продукт: добавь в конец команды -Product ide (или desktop / cli); без вопросов: добавь -Yes.
-2. Скрипт сам находит установленные продукты Antigravity, скачивает пакет релиза, проверяет его и разворачивает. Порядок загрузки: локальный прокси -> зеркала -> напрямую. Зеркала: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
+2. Скрипт сам находит установленные продукты Antigravity, скачивает пакет релиза, проверяет его и разворачивает. Порядок загрузки: локальный прокси -> зеркала -> напрямую. Зеркала: https://gh-proxy.com/ , https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://github.ednovas.xyz/
 3. Если скрипт не сработал: открой https://github.com/yuaotian/antigravity-proxy/releases , скачай последний пакет релиза (x64 или x86 по архитектуре системы), распакуй и запусти в PowerShell файл doctor.ps1 -Action Setup из пакета.
 4. Только расширение для IDE: найди Antigravity Proxy в списке расширений Antigravity IDE или открой https://open-vsx.org/extension/yuaotian/antigravity-proxy ; можно также добавить -ExtensionOnly -Yes к команде из шага 1.
 5. Перезапусти Antigravity; в расширении открой настройки прокси, введи мой адрес и порт, сначала проверь соединение, затем сохрани и перезапусти ещё раз.
