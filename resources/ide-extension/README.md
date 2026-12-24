@@ -117,8 +117,8 @@ You are my Windows install assistant. Please install Antigravity-Proxy (a patch 
 [My setup] Installed products: IDE / desktop / CLI (detect them if I am not sure); my proxy address and port: ____ (if I do not know, help me find the port of my local proxy app)
 
 [Steps]
-1. Open PowerShell (normal privileges are fine) and run the online installer:
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+1. Open PowerShell (normal privileges are fine) and run the online installer (direct GitHub with 8 s timeout):
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw 'Incomplete or unexpected install script'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
    Install only one product: add -Product ide (or desktop / cli) at the end; skip the prompts: add -Yes.
 2. The script detects the installed Antigravity products, downloads the release package, verifies it and deploys it. Download order: local proxy -> mirrors -> direct. Mirrors: https://wget.la/ , https://rapidgit.jjda.de5.net/ , https://fastgit.cc/ , https://gitproxy.mrhjx.cn/ , https://github.boki.moe/ , https://github.ednovas.xyz/
 3. If the script fails: open https://github.com/yuaotian/antigravity-proxy/releases , download the latest release package (x64 or x86 to match the system), unzip it and run doctor.ps1 -Action Setup from the package in PowerShell.
