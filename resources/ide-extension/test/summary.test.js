@@ -613,6 +613,11 @@ test("内置默认价目：未配置时 Gemini 模型有折算费用，用户同
   // 展示名（含括号档位、空格）与带档位后缀的 slug 都沿用基础型号价目
   assert.equal(summarize(["Gemini 4 Neon (XHigh)"], defaults).cost, 18.15);
   assert.equal(summarize(["gemini-4-neon-xhigh"], defaults).cost, 18.15);
+  // 桌面客户端记录的省略代数写法（如 "Gemini Neon (High)"、"Gemini Hydrogen (High)"）也沿用对应 4 系价目
+  assert.equal(summarize(["Gemini Neon (High)"], defaults).cost, 18.15);
+  assert.equal(summarize(["Gemini Hydrogen (High)"], defaults).cost, 9.075);
+  assert.equal(summarize(["Gemini Carbon (Medium)"], defaults).cost, 24.2);
+  assert.equal(summarize(["Gemini Argon (Low)"], defaults).cost, 24.2);
   // 用户同名项覆盖内置，且内置同名项不会重复出现在合并后的价目里
   const merged = Core.sanitizeConfig({ prices: { "Gemini 4 Neon (High)": { input: 1, cacheRead: 0, output: 0 } } }).prices;
   assert.equal(summarize(["gemini-4-neon"], merged).cost, 1);

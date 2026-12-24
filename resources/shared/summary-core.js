@@ -507,6 +507,10 @@
   }
 
   const price = (input, cacheRead, output) => Object.freeze({ input, cacheRead, output });
+  const GEMINI_4_CARBON = price(4, 0.2, 20);
+  const GEMINI_4_ARGON = price(4, 0.2, 20);
+  const GEMINI_4_NEON = price(3, 0.15, 15);
+  const GEMINI_4_HYDROGEN = price(1.5, 0.075, 7.5);
   const GEMINI_31_PRO = price(2, 0.2, 12);
 
   /**
@@ -517,10 +521,15 @@
    * 未收录的模型不计入费用并标记 partial；用户在 antigravityProxy.summary.prices 里的同名项优先。
    */
   const DEFAULT_PRICES = Object.freeze({
-    "gemini-4-carbon": price(4, 0.2, 20),
-    "gemini-4-argon": price(4, 0.2, 20),
-    "gemini-4-neon": price(3, 0.15, 15),
-    "gemini-4-hydrogen": price(1.5, 0.075, 7.5),
+    "gemini-4-carbon": GEMINI_4_CARBON,
+    "gemini-4-argon": GEMINI_4_ARGON,
+    "gemini-4-neon": GEMINI_4_NEON,
+    "gemini-4-hydrogen": GEMINI_4_HYDROGEN,
+    // 桌面客户端记录的模型名省略代数（如 "Gemini Neon (High)"），价目与对应 4 系条目相同
+    "gemini-carbon": GEMINI_4_CARBON,
+    "gemini-argon": GEMINI_4_ARGON,
+    "gemini-neon": GEMINI_4_NEON,
+    "gemini-hydrogen": GEMINI_4_HYDROGEN,
     "gemini-3.8-flash": price(1.5, 0.15, 7.5),
     "gemini-3.6-flash": price(1.5, 0.15, 7.5),
     "gemini-3.5-flash-lite": price(0.3, 0.03, 2.5),
