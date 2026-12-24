@@ -183,20 +183,12 @@ async function httpConnect(socket, reader, proxy, target) {
  * 注意：调用方负责在失败时销毁 socket；本函数成功返回后不再设置 socket 超时，
  * 由上层（httpClient）按请求需要重新设置。
  *
- * @param {{ host: string, port: number, type?: string, username?: string, password?: string }} proxy
+ * @param {{ host: string, port: number, type?: string, username?: string, password?: string, backup_hosts?: string[] }} proxy
  * @param {{ host: string, port: number }} target
  * @param {{ timeoutMs?: number }} [opts]
  * @returns {Promise<net.Socket>}
  */
-async function createTunnel(proxy, target, opts = {}) {
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!proxy || !proxy.host || !Number.isInteger(proxy.port) || proxy.port <= 0 || proxy.port > 65535) {
-    throw new TunnelError("config", "invalid proxy address");
-  }
-  if (!target || !target.host || !Number.isInteger(target.port) || target.port <= 0) {
-    throw new TunnelError("config", "invalid target");
-  }
-
+async function createSingleTunnel(proxy, target, timeoutMs) {
   /** @type {net.Socket} */
   const socket = net.connect({ host: proxy.host, port: proxy.port });
   socket.setNoDelay(true);
@@ -231,6 +223,40 @@ async function createTunnel(proxy, target, opts = {}) {
   clearTimeout(timer);
   socket.setTimeout(0);
   return socket;
+}
+
+function loadConfigCoreForTunnel() {
+  for (const spec of ["./config-core", "../media/config-core", "../../shared/config-core"]) {
+    try { return require(spec); } catch { /* try next */ }
+  }
+  return null;
+}
+const TunnelConfigCore = loadConfigCoreForTunnel();
+
+async function createTunnel(proxy, target, opts = {}) {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!proxy || !proxy.host || !Number.isInteger(proxy.port) || proxy.port <= 0 || proxy.port > 65535) {
+    throw new TunnelError("config", "invalid proxy address");
+  }
+  if (!target || !target.host || !Number.isInteger(target.port) || target.port <= 0) {
+    throw new TunnelError("config", "invalid target");
+  }
+
+  const candidates = (TunnelConfigCore && Array.isArray(proxy.backup_hosts) && proxy.backup_hosts.length > 0)
+    ? TunnelConfigCore.getProxyCandidates(proxy)
+    : [proxy];
+
+  /** @type {any} */
+  let lastErr = null;
+  const perAttemptMs = candidates.length > 1 ? Math.min(timeoutMs, 2500) : timeoutMs;
+  for (const ep of candidates) {
+    try {
+      return await createSingleTunnel(ep, target, perAttemptMs);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new TunnelError("connect", "all proxy candidates failed");
 }
 
 module.exports = { createTunnel, TunnelError, DEFAULT_TIMEOUT_MS };

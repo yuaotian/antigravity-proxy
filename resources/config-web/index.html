@@ -398,6 +398,23 @@
                   <div class="field-error" data-error-for="proxy.host"></div>
                 </div>
 
+                <div class="field md:col-span-2">
+                  <div class="flex items-center justify-between">
+                    <label class="field-label">
+                      <span class="font-mono">proxy.backup_hosts</span>
+                      <span class="tip">
+                        <i class="fa-solid fa-circle-info"></i>
+                        <span class="tip-pop">作用：备用代理地址列表，主地址不可达时自动按顺序切换（适合多办公场地来回切）。取值：IP/域名（复用主端口和协议）、host:port 或 socks5://host:port / http://host:port。</span>
+                      </span>
+                    </label>
+                    <button id="btnProxyBackupHostsAdd" class="btn btn-ghost btn-sm" type="button">
+                      <i class="fa-solid fa-plus"></i><span>添加备用地址</span>
+                    </button>
+                  </div>
+                  <div id="proxyBackupHostsList" class="mt-2 space-y-2"></div>
+                  <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">支持只填 IP（如 <span class="font-mono">192.168.3.5</span>），也可写 <span class="font-mono">10.0.0.2:7897</span> 或 <span class="font-mono">http://10.0.0.3:8080</span>。</div>
+                </div>
+
                 <div class="field">
                   <label class="field-label" for="proxy_port">
                     <span class="font-mono">proxy.port</span>
@@ -1462,6 +1479,7 @@
           "_build.arch",
           "log_level",
           "proxy.host",
+          "proxy.backup_hosts[]",
           "proxy.port",
           "proxy.type",
           "proxy.username",
@@ -1512,6 +1530,7 @@
           "_build.arch",
           "log_level",
           "proxy.host",
+          "proxy.backup_hosts[]",
           "proxy.port",
           "proxy.type",
           "proxy.username",
@@ -1543,6 +1562,7 @@
         ];
 
         const REQUIRED_LIST_CONTAINERS = {
+          "proxy.backup_hosts[]": "proxyBackupHostsList",
           "proxy_rules.allowed_ports[]": "allowedPortsList",
           "target_processes[]": "targetProcessesList",
           "child_injection_exclude[]": "childExcludeList",
@@ -1642,6 +1662,7 @@
             "_build.arch",
             "log_level",
             "proxy.host",
+            "proxy.backup_hosts",
             "proxy.port",
             "proxy.type",
             "fake_ip.enabled",
@@ -2249,6 +2270,7 @@
           setFormToInputs();
           validateAll();
           renderAllowedPorts();
+          renderProxyBackupHosts();
           renderUpdateMirrors();
           renderTargetProcesses();
           renderChildExclude();
@@ -2260,6 +2282,9 @@
         // -------------------------
         // Per-section list renderers
         // -------------------------
+        const renderProxyBackupHosts = () => {
+          renderSimpleList($("proxyBackupHostsList"), "proxy.backup_hosts", "text");
+        };
         const renderAllowedPorts = () => {
           renderSimpleList($("allowedPortsList"), "proxy_rules.allowed_ports", "number");
         };
@@ -2586,11 +2611,19 @@
             renderAllowedPorts();
             renderAllLight();
           });
+          $("btnProxyBackupHostsAdd")?.addEventListener("click", () => {
+            state.form.proxy.backup_hosts.push("");
+            markDirty();
+            validateAll();
+            renderProxyBackupHosts();
+            renderAllLight();
+          });
           $("btnUpdateMirrorsAdd")?.addEventListener("click", () => {
             state.form.updates.mirrors.push("https://");
             markDirty();
             validateAll();
-            renderUpdateMirrors();
+            renderProxyBackupHosts();
+          renderUpdateMirrors();
             renderAllLight();
           });
           $("btnTargetProcessesAdd")?.addEventListener("click", () => {

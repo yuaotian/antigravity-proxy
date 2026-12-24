@@ -360,4 +360,14 @@ if(BUILD_TESTS)
   )
   target_link_libraries(proxy_auth_tests PRIVATE ws2_32)
   add_test(NAME proxy_auth_tests COMMAND proxy_auth_tests)
+
+  add_executable(proxy_backup_tests
+    "tests/test_proxy_backup.cpp"
+  )
+  target_include_directories(proxy_backup_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  )
+  target_link_libraries(proxy_backup_tests PRIVATE ws2_32)
+  add_test(NAME proxy_backup_tests COMMAND proxy_backup_tests)
 endif()

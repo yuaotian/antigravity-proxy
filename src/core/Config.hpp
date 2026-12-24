@@ -16,13 +16,212 @@
 #include "UdpPolicy.hpp"
 
 namespace Core {
+    struct ProxyEndpoint {
+        std::string host = "127.0.0.1";
+        int port = 7890;
+        std::string type = "socks5";
+        std::string username;
+        std::string password;
+
+        static std::string ToLowerAscii(std::string s) {
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            return s;
+        }
+
+        bool Equals(const ProxyEndpoint& other) const {
+            return port == other.port &&
+                   ToLowerAscii(type) == ToLowerAscii(other.type) &&
+                   ToLowerAscii(host) == ToLowerAscii(other.host) &&
+                   username == other.username &&
+                   password == other.password;
+        }
+
+        std::string ToDisplayString() const {
+            const bool isV6 = host.find(':') != std::string::npos &&
+                              (host.empty() || host.front() != '[');
+            return type + "://" + (isV6 ? ("[" + host + "]") : host) + ":" + std::to_string(port);
+        }
+    };
+
     struct ProxyConfig {
         std::string host = "127.0.0.1";
         int port = 7890;
         std::string type = "socks5";
         std::string username;
         std::string password;
+        std::vector<std::string> backup_hosts;
+        std::vector<ProxyEndpoint> candidates;
+
+        ProxyEndpoint PrimaryEndpoint() const {
+            return ProxyEndpoint{ host, port, type, username, password };
+        }
+
+        bool HasBackupProxies() const {
+            return candidates.size() > 1;
+        }
     };
+
+    // 解析单条备用代理配置：
+    // - 支持纯主机/IP（"192.168.3.5"、"::1"、"[::1]"），自动继承主代理的 type/port/auth；
+    // - 支持 host:port（"192.168.3.5:7897"、"[::1]:7897"），覆盖 host 与 port，继承 type/auth；
+    // - 支持完整 URL（"socks5://[user:pass@]host[:port]"、"http://..."、"https://..." 按 http 处理）。
+    inline bool ParseProxyBackupEntry(const std::string& raw, const ProxyEndpoint& defaults,
+                                      ProxyEndpoint* out, std::string* errReason = nullptr) {
+        auto fail = [&](const char* reason) {
+            if (errReason) *errReason = reason;
+            return false;
+        };
+        if (!out) return fail("null output");
+
+        // 去除首尾空白
+        size_t begin = 0;
+        while (begin < raw.size() && std::isspace(static_cast<unsigned char>(raw[begin]))) ++begin;
+        size_t end = raw.size();
+        while (end > begin && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+        if (begin >= end) return fail("empty");
+
+        std::string s = raw.substr(begin, end - begin);
+        for (unsigned char c : s) {
+            if (c <= 0x20 || c == 0x7f) return fail("contains whitespace or control char");
+        }
+
+        ProxyEndpoint ep = defaults;
+        std::string rest = s;
+
+        const size_t schemePos = rest.find("://");
+        if (schemePos != std::string::npos) {
+            std::string scheme = ProxyEndpoint::ToLowerAscii(rest.substr(0, schemePos));
+            if (scheme == "https") scheme = "http";
+            if (scheme != "socks5" && scheme != "http") {
+                return fail("unsupported scheme (expected socks5 or http)");
+            }
+            ep.type = scheme;
+            rest = rest.substr(schemePos + 3);
+        }
+
+        // 允许末尾单个 '/'，拒绝路径/查询/锚点
+        if (!rest.empty() && rest.back() == '/') {
+            rest.pop_back();
+        }
+        if (rest.empty()) return fail("missing host");
+        if (rest.find('/') != std::string::npos || rest.find('?') != std::string::npos || rest.find('#') != std::string::npos) {
+            return fail("unexpected path or query");
+        }
+
+        // 可选账密 user[:pass]@
+        const size_t atPos = rest.rfind('@');
+        if (atPos != std::string::npos) {
+            const std::string userInfo = rest.substr(0, atPos);
+            rest = rest.substr(atPos + 1);
+            if (rest.empty()) return fail("missing host after @");
+            const size_t colonPos = userInfo.find(':');
+            if (colonPos == std::string::npos) {
+                ep.username = userInfo;
+                ep.password.clear();
+            } else {
+                ep.username = userInfo.substr(0, colonPos);
+                ep.password = userInfo.substr(colonPos + 1);
+            }
+        }
+
+        auto parsePort = [](const std::string& portStr, int* outPort) -> bool {
+            if (portStr.empty() || portStr.size() > 5) return false;
+            for (unsigned char c : portStr) {
+                if (!std::isdigit(c)) return false;
+            }
+            int v = 0;
+            auto rc = std::from_chars(portStr.data(), portStr.data() + portStr.size(), v, 10);
+            if (rc.ec != std::errc() || rc.ptr != portStr.data() + portStr.size()) return false;
+            if (v < 1 || v > 65535) return false;
+            *outPort = v;
+            return true;
+        };
+
+        if (rest.front() == '[') {
+            const size_t closeBracket = rest.find(']');
+            if (closeBracket == std::string::npos) return fail("unclosed IPv6 bracket");
+            ep.host = rest.substr(1, closeBracket - 1);
+            if (ep.host.empty()) return fail("empty IPv6 host");
+            const std::string tail = rest.substr(closeBracket + 1);
+            if (!tail.empty()) {
+                if (tail.front() != ':') return fail("invalid suffix after IPv6 bracket");
+                int parsedPort = 0;
+                if (!parsePort(tail.substr(1), &parsedPort)) return fail("invalid port (expected 1-65535)");
+                ep.port = parsedPort;
+            }
+        } else {
+            const size_t firstColon = rest.find(':');
+            const size_t lastColon = rest.rfind(':');
+            if (firstColon == std::string::npos) {
+                ep.host = rest;
+            } else if (firstColon != lastColon) {
+                // 多个冒号视为裸 IPv6 地址（如 ::1、fe80::1），端口继承主代理
+                ep.host = rest;
+            } else {
+                ep.host = rest.substr(0, firstColon);
+                if (ep.host.empty()) return fail("empty host before port");
+                int parsedPort = 0;
+                if (!parsePort(rest.substr(firstColon + 1), &parsedPort)) {
+                    return fail("invalid port (expected 1-65535)");
+                }
+                ep.port = parsedPort;
+            }
+        }
+
+        if (ep.host.empty()) return fail("empty host");
+        if (ep.port <= 0 || ep.port > 65535) return fail("invalid effective port");
+        *out = ep;
+        return true;
+    }
+
+    inline std::vector<ProxyEndpoint> BuildProxyCandidates(const ProxyConfig& proxy,
+                                                           std::vector<std::string>* warnings = nullptr) {
+        std::vector<ProxyEndpoint> list;
+        if (proxy.port <= 0 || proxy.port > 65535 || proxy.host.empty()) {
+            return list;
+        }
+        const ProxyEndpoint primary = proxy.PrimaryEndpoint();
+        list.push_back(primary);
+
+        for (const auto& raw : proxy.backup_hosts) {
+            ProxyEndpoint ep;
+            std::string reason;
+            if (!ParseProxyBackupEntry(raw, primary, &ep, &reason)) {
+                if (warnings) {
+                    warnings->push_back("配置: proxy.backup_hosts 无效项 \"" + raw + "\" (" + reason + ")，已跳过");
+                }
+                continue;
+            }
+            bool dup = false;
+            for (const auto& existing : list) {
+                if (existing.Equals(ep)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                list.push_back(ep);
+            }
+        }
+        return list;
+    }
+
+    inline bool IsAnyProxyEndpointTarget(const std::string& host, uint16_t port, const ProxyConfig& proxy) {
+        auto matchEndpoint = [&](const ProxyEndpoint& ep) -> bool {
+            if (ep.port <= 0 || port != static_cast<uint16_t>(ep.port)) return false;
+            const std::string lowerHost = ProxyEndpoint::ToLowerAscii(host);
+            const std::string lowerEp = ProxyEndpoint::ToLowerAscii(ep.host);
+            return lowerHost == lowerEp || lowerHost == "127.0.0.1" || lowerHost == "::1";
+        };
+        if (!proxy.candidates.empty()) {
+            for (const auto& ep : proxy.candidates) {
+                if (matchEndpoint(ep)) return true;
+            }
+            return false;
+        }
+        return matchEndpoint(proxy.PrimaryEndpoint());
+    }
 
     struct FakeIPConfig {
         bool enabled = true;
@@ -763,7 +962,9 @@ namespace Core {
                     Logger::Info("使用配置文件路径: " + resolvedPath);
                 }
                 
-                if (j.contains("proxy")) {
+                proxy.backup_hosts.clear();
+                proxy.candidates.clear();
+                if (j.contains("proxy") && j["proxy"].is_object()) {
                     auto& p = j["proxy"];
                     proxy.host = p.value("host", "127.0.0.1");
                     proxy.port = p.value("port", 7890);
@@ -772,6 +973,13 @@ namespace Core {
                     else if (p.contains("user")) proxy.username = p.value("user", "");
                     if (p.contains("password")) proxy.password = p.value("password", "");
                     else if (p.contains("pass")) proxy.password = p.value("pass", "");
+                    if (p.contains("backup_hosts") && p["backup_hosts"].is_array()) {
+                        for (const auto& item : p["backup_hosts"]) {
+                            if (item.is_string()) {
+                                proxy.backup_hosts.push_back(item.get<std::string>());
+                            }
+                        }
+                    }
                 }
 
                 // 配置校验：统一 proxy.type 大小写，并对关键字段做防御性修正，避免运行期异常
@@ -787,6 +995,7 @@ namespace Core {
                 };
                 trimInPlace(buildVersion);
                 if (buildVersion.empty()) buildVersion = "0";
+                trimInPlace(proxy.host);
                 trimInPlace(proxy.type);
                 std::transform(proxy.type.begin(), proxy.type.end(), proxy.type.begin(),
                                [](unsigned char c) { return (char)std::tolower(c); });
@@ -809,6 +1018,13 @@ namespace Core {
                 if (proxy.port < 0 || proxy.port > 65535) {
                     Logger::Warn("配置: proxy.port 超出范围(" + std::to_string(proxy.port) + ")，已回退为 7890");
                     proxy.port = 7890;
+                }
+                {
+                    std::vector<std::string> backupWarnings;
+                    proxy.candidates = BuildProxyCandidates(proxy, &backupWarnings);
+                    for (const auto& w : backupWarnings) {
+                        Logger::Warn(w);
+                    }
                 }
 
                 if (j.contains("fake_ip")) {
@@ -1105,9 +1321,19 @@ namespace Core {
                 if (!proxy.username.empty() || !proxy.password.empty()) {
                     authLog = ", auth=" + (proxy.username.empty() ? "(none)" : proxy.username) + ":***";
                 }
+                std::string backupLog;
+                if (proxy.candidates.size() > 1) {
+                    backupLog = ", backup_hosts=" + std::to_string(proxy.candidates.size() - 1) + " [";
+                    for (size_t i = 1; i < proxy.candidates.size(); ++i) {
+                        if (i > 1) backupLog += ", ";
+                        backupLog += proxy.candidates[i].ToDisplayString();
+                    }
+                    backupLog += "]";
+                }
                 Logger::Info("配置: proxy=" + proxy.host + ":" + std::to_string(proxy.port) +
                              " type=" + proxy.type +
                              authLog +
+                             backupLog +
                              ", fake_ip=" + std::string(fakeIp.enabled ? "true" : "false") +
                              ", child_injection=" + std::string(childInjection ? "true" : "false") +
                              ", child_injection_mode=" + childInjectionMode +

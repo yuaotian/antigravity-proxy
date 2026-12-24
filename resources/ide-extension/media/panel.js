@@ -81,6 +81,7 @@
       rows: [
         { path: "proxy.type", title: T("row.proxyType"), kind: "segmented", options: [{ v: "socks5", label: "SOCKS5" }, { v: "http", label: "HTTP" }], desc: T("row.proxyTypeDesc") },
         { path: "proxy.host", title: T("row.proxyHost"), kind: "text", width: "w-m", placeholder: "127.0.0.1", desc: T("row.proxyHostDesc") },
+        { path: "proxy.backup_hosts", title: T("row.proxyBackupHosts"), kind: "tags", itemKind: "proxyHost", placeholder: T("row.proxyBackupHostsPh"), desc: T("row.proxyBackupHostsDesc") },
         { path: "proxy.port", title: T("row.proxyPort"), kind: "port", desc: T("row.proxyPortDesc"), presets: [[7890, "Clash"], [7897, "Clash Verge"], [10808, "v2rayN"], [1080, "SOCKS"]] },
         { id: "proxy.auth", title: T("row.proxyAuth"), kind: "group", desc: T("row.proxyAuthDesc"), fields: [
           { path: "proxy.username", label: T("row.username"), kind: "text", width: "w-s", placeholder: T("common.optional") },
@@ -690,10 +691,52 @@
     return h("label", { class: "check" }, input, h("span", { class: "box" }, icon("check")), h("span", { text: f.label }));
   }
 
+  /**
+   * 将某条备用代理地址一键切换为主地址，同时把原主地址保留回备用列表对应位置，方便多场地手动快切。
+   * @param {number} index
+   */
+  function promoteBackupHost(index) {
+    if (!S.form || !Array.isArray(S.form.proxy.backup_hosts)) return;
+    const raw = S.form.proxy.backup_hosts[index];
+    const rc = Core.parseProxyBackupEntry(raw, S.form.proxy);
+    if (!rc.ok) return;
+    const ep = rc.endpoint;
+    const oldHost = Core.trim(S.form.proxy.host);
+    const oldPort = S.form.proxy.port;
+    const oldType = S.form.proxy.type;
+
+    const fmtHost = (/** @type {string} */ host) => (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
+    let demoted = oldHost;
+    if (ep.hasExplicitType && ep.type !== oldType) {
+      demoted = `${oldType}://${fmtHost(oldHost)}:${oldPort}`;
+    } else if (ep.hasExplicitPort && ep.port !== oldPort) {
+      demoted = `${fmtHost(oldHost)}:${oldPort}`;
+    }
+
+    const nextBackups = [...S.form.proxy.backup_hosts];
+    if (demoted) nextBackups[index] = demoted;
+    else nextBackups.splice(index, 1);
+
+    setProxyField("proxy.host", ep.host);
+    if (ep.hasExplicitPort) setProxyField("proxy.port", ep.port);
+    if (ep.hasExplicitType) setProxyField("proxy.type", ep.type);
+    if (ep.hasExplicitAuth) {
+      setValue("proxy.username", ep.username);
+      setValue("proxy.password", ep.password);
+      const uInput = /** @type {HTMLInputElement | null} */ (document.querySelector('input[data-path="proxy.username"]'));
+      const pInput = /** @type {HTMLInputElement | null} */ (document.querySelector('input[data-path="proxy.password"]'));
+      if (uInput) uInput.value = ep.username;
+      if (pInput) pInput.value = ep.password;
+    }
+    setValue("proxy.backup_hosts", nextBackups);
+    const tagsEl = /** @type {any} */ (document.querySelector('.tags[data-tags="proxy.backup_hosts"]'));
+    tagsEl?.repaint?.();
+  }
+
   // ---------- 标签列表 ----------
   /**
    * @param {string} path 数组路径（可为规则内路径，通过 getter/setter 读写）
-   * @param {"text" | "port" | "portRange"} itemKind
+   * @param {"text" | "port" | "portRange" | "proxyHost"} itemKind
    * @param {string} placeholder
    * @param {{ get: () => any[], set: (v: any[]) => void, errPrefix: string }} [bind]
    */
@@ -709,9 +752,21 @@
       const frag = document.createDocumentFragment();
       get().forEach((/** @type {any} */ v, /** @type {number} */ i) => {
         const err = S.errors[`${errPrefix}[${i}]`];
+        const actions = [];
+        if (itemKind === "proxyHost" && !err) {
+          actions.push(h("button", {
+            title: T("ui.promoteBackup"),
+            "aria-label": `${T("ui.promoteBackup")}: ${v}`,
+            on: { click: (/** @type {Event} */ e) => { e.stopPropagation(); promoteBackupHost(i); } },
+          }, icon("arrow-up")));
+        }
+        actions.push(h("button", {
+          "aria-label": T("ui.removeTag", { value: v }),
+          on: { click: (/** @type {Event} */ e) => { e.stopPropagation(); const next = [...get()]; next.splice(i, 1); set(next); paint(); } },
+        }, icon("close")));
         frag.append(h("span", { class: `tag${err ? " invalid" : ""}`, title: err || String(v) },
           h("span", { class: "tag-text", text: String(v) }),
-          h("button", { "aria-label": T("ui.removeTag", { value: v }), on: { click: (/** @type {Event} */ e) => { e.stopPropagation(); const next = [...get()]; next.splice(i, 1); set(next); paint(); } } }, icon("close"))));
+          ...actions));
       });
       box.insertBefore(frag, input);
     };
@@ -767,8 +822,24 @@
     } else {
       const ok = p.status === "ok";
       R.probeOut.className = `probe-result ${ok ? "ok" : "fail"}`;
-      R.probeOut.replaceChildren(icon(ok ? "pass-filled" : "error"), h("span", { text: p.result.message }),
+      const summaryLine = h("span", { class: "probe-main" },
+        icon(ok ? "pass-filled" : "error"),
+        h("span", { text: p.result.message }),
         h("span", { class: "probe-latency", text: `${p.result.latencyMs} ms` }));
+      const nodes = [summaryLine];
+      if (Array.isArray(p.result.candidates) && p.result.candidates.length > 1) {
+        const listEl = h("div", { class: "probe-candidates" });
+        for (const c of p.result.candidates) {
+          const badge = c.isPrimary ? T("probe.primaryTag") : T("probe.backupTag", { index: c.index });
+          listEl.append(h("span", { class: `probe-cand ${c.ok ? "ok" : "fail"}`, title: c.message },
+            icon(c.ok ? "pass-filled" : "error"),
+            h("span", { class: "probe-cand-tag", text: badge }),
+            h("span", { class: "mono", text: c.url }),
+            h("span", { class: "probe-latency", text: `${c.latencyMs} ms` })));
+        }
+        nodes.push(listEl);
+      }
+      R.probeOut.replaceChildren(...nodes);
     }
   }
 
