@@ -138,26 +138,43 @@ int main() {
     assert(custom.find(L" -ExtensionsDir 'D:\\ext dir' -UserDataDir 'D:\\ud' -InjectedProxy 'socks5://127.0.0.1:7890' ") !=
            std::wstring::npos);
 
-    // 离线验证 PS 5.1 完整性校验：语法有效但内容截断（纯注释头、半截函数）必须被拒绝，完整结尾才放行
-    std::wstring realHead63;
+    // 离线验证 PS 5.1 截断校验：语法有效但内容截断（纯注释头、半截函数）必须被拒绝，完整结尾才放行。
+    // 注：末尾 # agp-eof 标记只防下载截断，不认证脚本来源。
+    std::wstring realCommentHeader;
+    bool foundCommentEnd = false;
     const std::filesystem::path scriptPath = std::filesystem::path(__FILE__).parent_path().parent_path() / "scripts" / "install-online.ps1";
-    if (std::filesystem::exists(scriptPath)) {
+    assert(std::filesystem::exists(scriptPath));
+    {
         std::ifstream ifs(scriptPath, std::ios::binary);
+        assert(ifs.is_open());
         std::string line;
-        for (int i = 0; i < 63 && std::getline(ifs, line); ++i) {
-            if (i == 0 && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+        bool firstLine = true;
+        while (std::getline(ifs, line)) {
+            if (firstLine && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
                 static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
                 line = line.substr(3);
+            }
+            firstLine = false;
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
             }
             const int wlen = MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), nullptr, 0);
             if (wlen > 0) {
                 std::wstring wline(static_cast<size_t>(wlen), L'\0');
                 MultiByteToWideChar(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()), wline.data(), wlen);
-                realHead63 += wline;
+                realCommentHeader += wline;
             }
-            realHead63 += L"\n";
+            realCommentHeader += L"\n";
+
+            const size_t firstNonWs = line.find_first_not_of(" \t");
+            const size_t lastNonWs = line.find_last_not_of(" \t");
+            if (firstNonWs != std::string::npos && line.substr(firstNonWs, lastNonWs - firstNonWs + 1) == "#>") {
+                foundCommentEnd = true;
+                break;
+            }
         }
     }
+    assert(foundCommentEnd && !realCommentHeader.empty());
     const std::wstring psTest =
         L"$ErrorActionPreference = 'Stop'\n"
         L"function Test-ScriptComplete([string]$t) {\n"
@@ -173,12 +190,11 @@ int main() {
         L"if ($errs2.Count -ne 0) { exit 12 }\n"
         L"if (Test-ScriptComplete $truncFn) { exit 13 }\n"
         L"$complete = \"param([string]`$v) `'ok:' + `$v`n# agp-eof\"\n"
-        L"if (-not (Test-ScriptComplete $complete)) { exit 14 }\n" +
-        (realHead63.empty() ? std::wstring() :
-         L"$head63 = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + Base64EncodeUtf16Le(realHead63) + L"'))\n"
-         L"$errs3 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($head63, [ref]$null, [ref]$errs3)\n"
-         L"if ($errs3.Count -ne 0) { exit 15 }\n"
-         L"if (Test-ScriptComplete $head63) { exit 16 }\n") +
+        L"if (-not (Test-ScriptComplete $complete)) { exit 14 }\n"
+        L"$commentHeader = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + Base64EncodeUtf16Le(realCommentHeader) + L"'))\n"
+        L"$errs3 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($commentHeader, [ref]$null, [ref]$errs3)\n"
+        L"if ($errs3.Count -ne 0) { exit 15 }\n"
+        L"if (Test-ScriptComplete $commentHeader) { exit 16 }\n"
         L"exit 0\n";
     assert(RunPowerShellEncoded(psTest) == 0);
 
