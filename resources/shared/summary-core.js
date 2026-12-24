@@ -73,6 +73,19 @@
   /** 页面文案（中文 / 英文 / 俄文；其它语言回退英文，缺失的键也回退英文） */
   const TEXT = {
     zh: {
+      railObserved: "已观测 {n} 个", railWait: "待确认", railFailed: "执行失败",
+      railWarn: "120 秒无变化", railLong: "300 秒无变化", railDown: "观测中断",
+      railEnd: "已结束", railObservedTime: "观测时长", railElapsedTime: "本轮用时",
+      railPrev: "更早记录", railExpand: "展开", railLess: "收起",
+      railCompare: "对比", railAxis: "并行轴", railRows: "紧凑列表",
+      railReview: "本轮复盘", railFiles: "文件变更记录", railTest: "测试",
+      railAccepted: "用户验收", railUnsure: "未确认", railPartial: "仅已观测片段",
+      railHealth: "观测与隐私", railOnline: "桌面桥在线", railRead: "查看脱敏工具详情",
+      railCumulative: "子会话累计 · 不计入主任务合计", railStats: "会话累计", railSessionLevel: "会话级 · 仅已观测直系",
+      railNoSample: "尚未观测到直系子任务", railLocating: "待定位会话", railUpdated: "最后活动",
+      railRecords: "执行记录", railCurrent: "当前动作", railEvidence: "查看执行证据",
+      railTime: "时长", railState: "状态", railFromInput: "自输入起",
+      railPick: "子任务 {n}",
       // 会话概览「语义优化」区块（提示词优化的消耗）
       optTitle: "语义优化", optTag: "语义优化", optShareNote: "带「语义优化」标签的已计入上方合计；带「第三方·不计入」标签的是第三方模型的消耗，单独计算。", optTitleToday: "今日语义优化", optNotCounted: "提示词优化的消耗，不计入会话 Token", optRuns: "优化次数", optModes: "普通 {n} · 深层 {d}", optFails: "失败或取消 {n}", optTokens: "优化 Token", optCalls: "模型调用 {n} 次", optTime: "优化耗时", optBySource: "来源分布", optClient: "客户端", optSrcVal: "{n} 次 · {t}", optRecent: "最近记录", optDeep: "深层", optNormal: "普通", optCancelled: "已取消", optEstNote: "≈ 表示估算：旧版 Antigravity 语言服务器不返回内置模型的用量，按字数估算（中日韩约 1 字 1 Token，其他约 4 字符 1 Token）；新版语言服务器与自定义接口用其返回的真实用量。",
       optBuiltin: "内置模型", optCustom: "第三方模型", optBuiltinShort: "内置", optCustomShort: "第三方", optCounted: "计入会话", optSeparate: "单独计", optTagCustom: "第三方·不计入", optRunsShort: "次数", optSumLine: "{n} 次 · {t} · {c}", optNone: "未使用", optInTotal: "含语义优化 {v}", optSrcLine: "来源 IDE {i} · 客户端 {c}", optCountedNote: "内置模型（Antigravity 自带，消耗同一份额度）的优化已计入上方合计；第三方模型单独计算，不计入。", optCatalogNote: "第三方模型按 models.dev 公开的官方价折算；中转或供应商的实际价格可能不同，仅供参考。", optCatalogHint: "按 models.dev 官方价，仅供参考", todayAvg: "今日会话均值", openMonitorHint: "在客户端内打开 Agy-Proxy · 会话监控", speedOpen: "查看本会话每轮的吐字速度与耗时", speedTitle: "吐字速度明细", speedAvg: "均值", speedMedian: "中位数", speedMax: "最快", speedMin: "最慢", speedTtftAvg: "平均首字", speedGenTotal: "生成总耗时", speedCol: "速度", speedDur: "耗时", speedOut: "输出", speedBack: "返回概览", speedEmpty: "本会话还没有可计算速度的轮次", speedNote: "耗时 = 首字等待 + 生成；速度 = 输出 Token ÷ 生成时长。只统计主会话本身，不含子智能体与语义优化。",
@@ -153,6 +166,19 @@
       railPlacement: "右侧固定栏位置", floatingRail: "悬浮", dockedRight: "固定右侧", autoShowProgress: "AI 调用时自动显示进度", pinProgress: "固定显示进度", placeOverviewOpt: "会话概览：显示位置", placeUsageOpt: "额度与用量：显示位置", priceSyncOpt: "每天联网同步模型价目（models.dev，手填价目优先）", mcpDetailOpt: "步骤内 MCP 调用显示参数与返回值（读取会话正文）", mcpDetailTitle: "MCP 调用详情", mcpDetailOff: "未开启：在设置中打开「步骤内 MCP 调用显示参数与返回值」后可查看", mcpDetailNone: "最近步骤里没有 MCP 调用", mcpNoResult: "未取得返回值", mcpTruncated: "内容过长，已截断", mcpErrored: "出错", tokenStats: "Token 统计", tkTotal: "总用量", tkSystem: "系统提示词", tkUser: "用户消息", tkSkills: "技能注入", tkThinking: "模型思考", tkToolDefs: "工具定义", tkInjected: "注入内容", tkToolCalls: "工具调用", tkReply: "模型回复", tkOther: "其他（含已压缩的早期消息）", stepTypes: "步骤类型（全会话）", stTypeUser: "用户输入", stTypeModel: "模型响应", stTypeSystem: "系统消息", stTypeGeneric: "通用步骤", stTypeN: "类型 {n}",tkHint: "各项均为估算（≈）：按每次请求的上下文构成累计，一条助手消息里的正文、工具调用与思考按字节占比拆分。",
     },
     en: {
+      railObserved: "Observed: {n}", railWait: "Input needed", railFailed: "Failed",
+      railWarn: "No change for 120s", railLong: "No change for 300s", railDown: "Disconnected",
+      railEnd: "Ended", railObservedTime: "Observed", railElapsedTime: "Run duration",
+      railPrev: "Earlier", railExpand: "Expand", railLess: "Collapse",
+      railCompare: "Compare", railAxis: "Timeline", railRows: "Compact",
+      railReview: "Run review", railFiles: "File changes", railTest: "Tests",
+      railAccepted: "Acceptance", railUnsure: "Unverified", railPartial: "Observed segment only",
+      railHealth: "Observation & privacy", railOnline: "Desktop bridge online", railRead: "View redacted tool details",
+      railCumulative: "Per child session · not added to parent", railStats: "Session totals", railSessionLevel: "Session · observed direct children",
+      railNoSample: "No direct children observed", railLocating: "Waiting for target pane", railUpdated: "Last activity",
+      railRecords: "Steps", railCurrent: "Current action", railEvidence: "Show evidence",
+      railTime: "Duration", railState: "Status", railFromInput: "Since input",
+      railPick: "Subagent {n}",
       // Session overview: prompt optimizer usage
       optTitle: "Prompt optimization", optTag: "Optimizer", optShareNote: "Rows tagged Optimizer are included in the totals above; rows tagged Third-party · excluded are third-party model usage, counted separately.", optTitleToday: "Prompt optimization today", optNotCounted: "Optimizer usage, not counted in session tokens", optRuns: "Runs", optModes: "quick {n} · deep {d}", optFails: "{n} failed or cancelled", optTokens: "Optimizer tokens", optCalls: "{n} model calls", optTime: "Time spent", optBySource: "By source", optClient: "Client", optSrcVal: "runs {n} · {t}", optRecent: "Recent runs", optDeep: "deep", optNormal: "quick", optCancelled: "Cancelled", optEstNote: "≈ means estimated: older Antigravity language servers do not report built-in model usage, so tokens are estimated from text length (about 1 token per CJK character, otherwise 4 characters per token); newer language servers and custom APIs use the usage they return.",
       optBuiltin: "Built-in models", optCustom: "Third-party models", optBuiltinShort: "built-in", optCustomShort: "3rd-party", optCounted: "in session", optSeparate: "separate", optTagCustom: "Third-party · excluded", optRunsShort: "Runs", optSumLine: "{n} runs · {t} · {c}", optNone: "Not used", optInTotal: "incl. optimizer {v}", optSrcLine: "IDE {i} · Client {c}", optCountedNote: "Optimizer runs on built-in models (Antigravity's own, same quota) are included in the totals above; third-party models are counted separately and excluded.", optCatalogNote: "Third-party models are priced at the official public rates on models.dev; relays and resellers may charge differently. Reference only.", optCatalogHint: "Official models.dev price, reference only", todayAvg: "Today's average", openMonitorHint: "Open Agy-Proxy · Session monitor inside the client", speedOpen: "Per-turn speed and duration for this conversation", speedTitle: "Output speed details", speedAvg: "Average", speedMedian: "Median", speedMax: "Fastest", speedMin: "Slowest", speedTtftAvg: "Avg first token", speedGenTotal: "Total generation", speedCol: "Speed", speedDur: "Time", speedOut: "Output", speedBack: "Back to overview", speedEmpty: "No turns with measurable speed yet", speedNote: "Time = first-token wait + generation; speed = output tokens ÷ generation time. Main conversation only, excluding subagents and the optimizer.",
@@ -230,6 +256,19 @@
       railPlacement: "Right rail position", floatingRail: "Floating", dockedRight: "Docked right", autoShowProgress: "Auto-show progress on AI calls", pinProgress: "Pin progress", placeOverviewOpt: "Session overview: position", placeUsageOpt: "Quota & usage: position", priceSyncOpt: "Sync model prices daily from models.dev (your own prices win)", mcpDetailOpt: "Show MCP call parameters and results in steps (reads conversation content)", mcpDetailTitle: "MCP call details", mcpDetailOff: "Off: turn on “Show MCP call parameters and results in steps” in settings to view", mcpDetailNone: "No MCP calls in recent steps", mcpNoResult: "No result captured", mcpTruncated: "Too long, truncated", mcpErrored: "Error", tokenStats: "Token breakdown", tkTotal: "Total", tkSystem: "System prompt", tkUser: "User messages", tkSkills: "Skills", tkThinking: "Thinking", tkToolDefs: "Tool definitions", tkInjected: "Injected", tkToolCalls: "Tool calls", tkReply: "Replies", tkOther: "Other (incl. compacted history)", stepTypes: "Step types (whole session)", stTypeUser: "User input", stTypeModel: "Model response", stTypeSystem: "System message", stTypeGeneric: "Generic step", stTypeN: "Type {n}",tkHint: "All values are estimates (≈): accumulated from each request's context; text, tool calls and thinking inside one assistant message are split by byte share.",
     },
     ru: {
+      railObserved: "Видно: {n}", railWait: "Нужен ответ", railFailed: "Ошибка",
+      railWarn: "Без изменений 120 с", railLong: "Без изменений 300 с", railDown: "Нет связи",
+      railEnd: "Завершено", railObservedTime: "Наблюдение", railElapsedTime: "Время запуска",
+      railPrev: "Ранее", railExpand: "Развернуть", railLess: "Свернуть",
+      railCompare: "Сравнить", railAxis: "Шкала", railRows: "Список",
+      railReview: "Итоги", railFiles: "Изменения файлов", railTest: "Тесты",
+      railAccepted: "Приёмка", railUnsure: "Не проверено", railPartial: "Только видимый отрезок",
+      railHealth: "Данные и приватность", railOnline: "Мост подключён", railRead: "Показать данные инструментов",
+      railCumulative: "За сессию · отдельно от родителя", railStats: "За сессию", railSessionLevel: "Сессия · видимые подагенты",
+      railNoSample: "Подагенты не обнаружены", railLocating: "Ожидание панели", railUpdated: "Активность",
+      railRecords: "Шаги", railCurrent: "Сейчас", railEvidence: "Показать шаги",
+      railTime: "Время", railState: "Статус", railFromInput: "От ввода",
+      railPick: "Подагент {n}",
       // Обзор сессии: расход оптимизатора запросов
       optTitle: "Оптимизация запросов", optTag: "Оптимизатор", optShareNote: "Строки с меткой «Оптимизатор» входят в итоги выше; строки «Сторонняя · не входит» — расход сторонних моделей, считается отдельно.", optTitleToday: "Оптимизация запросов сегодня", optNotCounted: "Расход оптимизатора, не входит в токены сессии", optRuns: "Запуски", optModes: "быстрых {n} · глубоких {d}", optFails: "ошибок или отмен: {n}", optTokens: "Токены оптимизатора", optCalls: "вызовов модели: {n}", optTime: "Затрачено времени", optBySource: "По источникам", optClient: "Клиент", optSrcVal: "запусков: {n} · {t}", optRecent: "Последние запуски", optDeep: "глубокий", optNormal: "быстрый", optCancelled: "Отменено", optEstNote: "≈ — оценка: старые языковые серверы Antigravity не сообщают расход встроенных моделей, поэтому токены оцениваются по длине текста (около 1 токена на иероглиф, иначе 4 символа на токен); новые языковые серверы и свои API передают фактический расход.",
       optBuiltin: "Встроенные модели", optCustom: "Сторонние модели", optBuiltinShort: "встроенная", optCustomShort: "сторонняя", optCounted: "в сессии", optSeparate: "отдельно", optTagCustom: "Сторонняя · не входит", optRunsShort: "Запуски", optSumLine: "{n} зап. · {t} · {c}", optNone: "Не использовались", optInTotal: "вкл. оптимизатор {v}", optSrcLine: "IDE {i} · Клиент {c}", optCountedNote: "Запуски оптимизатора на встроенных моделях (свои модели Antigravity, та же квота) входят в итоги выше; сторонние модели считаются отдельно и не входят.", optCatalogNote: "Сторонние модели оценены по официальным публичным ценам models.dev; посредники и перепродавцы могут брать иначе. Только для справки.", optCatalogHint: "Официальная цена models.dev, для справки", todayAvg: "Среднее за сегодня", openMonitorHint: "Открыть Agy-Proxy · Монитор сессий в клиенте", speedOpen: "Скорость и длительность каждого хода этой сессии", speedTitle: "Скорость вывода по ходам", speedAvg: "Среднее", speedMedian: "Медиана", speedMax: "Быстрее всего", speedMin: "Медленнее всего", speedTtftAvg: "Средн. первый токен", speedGenTotal: "Всего генерации", speedCol: "Скорость", speedDur: "Время", speedOut: "Вывод", speedBack: "К обзору", speedEmpty: "Пока нет ходов с измеримой скоростью", speedNote: "Время = ожидание первого токена + генерация; скорость = токены вывода ÷ время генерации. Только основная сессия, без субагентов и оптимизатора.",
@@ -847,6 +886,34 @@
     }
   }
 
+  // 刷新头页时保留用户已展开的同轮步骤；分页与轮询乱序时，以最新头页状态为准。
+  function mergeRunPage(current, page, older = false) {
+    if (!page || !Array.isArray(page.rows)) return older ? current : null;
+    const same = Number.isSafeInteger(page.runStartIdx) && page.runStartIdx === current?.runStartIdx;
+    if (older && (!same || !Number.isSafeInteger(current.nextBeforeIdx) ||
+        (page.nextBeforeIdx != null && page.nextBeforeIdx >= current.nextBeforeIdx))) return current;
+    // 两次轮询之间跨过整页时不能拼出有空洞的记录，重新从最新游标开始。
+    if (!same || (!older && (page.nextBeforeIdx == null || page.nextBeforeIdx > (current.rows[0]?.index ?? -1)))) return page;
+    const [first, last] = older ? [page, current] : [current, page];
+    const rows = new Map();
+    for (const row of [...first.rows, ...last.rows]) rows.set(row.index, row);
+    const cursor = older ? page.nextBeforeIdx : current.nextBeforeIdx;
+    return { ...last, rows: Array.from(rows.values()).sort((a, b) => b.index - a.index),
+      truncated: Number.isSafeInteger(cursor), nextBeforeIdx: cursor ?? null };
+  }
+
+  // 子任务的创建时刻不是执行起点；缺完整起止时只画步骤可证的片段，绝不补齐到当前时间。
+  function observedSpan(data, running) {
+    if (!Array.isArray(data?.rows)) return null;
+    const starts = data.rows.map((x) => x.startedMs).filter(isNum);
+    const ends = data.rows.map((x) => x.completedMs).filter(isNum);
+    const start = data.runStartedMs ?? (starts.length ? Math.min(...starts) : null);
+    const open = running && !isNum(data.runCompletedMs) && data.rows.some((x) => x.running && isNum(x.startedMs));
+    const end = data.runCompletedMs ?? (open ? data.sampledAt : ends.length ? Math.max(...ends) : null);
+    if (!isNum(start) || !isNum(end) || start <= 0 || end < start) return null;
+    return { start, end, partial: !isNum(data.runStartedMs) || !isNum(data.runCompletedMs) };
+  }
+
   /** 只投影同宿主同会话的真实活动；Hook 窗口和短时直系子会话快照有不同的新鲜度。 */
   function overviewActivity(host, id, activity, calls, now = Date.now()) {
     const match = (v, ttl) => !!id && v?.hostSource === host && v.sessionId === id && Number.isFinite(v.sampledAt) && v.sampledAt <= now && now - v.sampledAt < ttl;
@@ -956,6 +1023,8 @@
     normalizeQuota,
     groupIdForModel,
     directSubagentCalls,
+    mergeRunPage,
+    observedSpan,
     STEP_TYPE_NAMES,
     stepTypeLabel,
     overviewActivity,

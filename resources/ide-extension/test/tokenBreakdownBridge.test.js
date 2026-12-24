@@ -43,6 +43,9 @@ test("Token 统计路由：桌面桥固定读 desktop 根并按 clientMcpDetail 
   try {
     for (const b of bridges) assert.equal(await status(b, "/v1/token-breakdown?id=0a1b2c3d-1111"), 200);
     assert.deepEqual(seen, [["desktop", "desktop", true], ["desktop", "desktop", false], ["ide", undefined, false]]);
+    seen.length = 0;
+    for (const b of bridges) assert.equal(await status(b, "/v1/token-breakdown?id=0a1b2c3d-1111&metadataOnly=1"), 200);
+    assert.deepEqual(seen, [["desktop", "desktop", false], ["desktop", "desktop", false], ["ide", undefined, false]]);
     // 非法会话 ID 一律 400（IDE 桥同样校验）
     assert.equal(await status(bridges[2], "/v1/token-breakdown?id=../../etc"), 400);
   } finally {
