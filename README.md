@@ -121,7 +121,7 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 1. 打开 PowerShell（普通权限即可），运行在线安装脚本：
 [Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
    只装某个产品：在命令末尾加 -Product ide（或 desktop / cli）；不想被询问：加 -Yes。
-2. 脚本会自动检测已安装的 Antigravity 产品，下载发布包并校验后部署，下载顺序是 本地代理 → 镜像 → 直连。镜像地址：https://wget.la/ 、https://rapidgit.jjda.de5.net/ 、https://fastgit.cc/ 、https://gitproxy.mrhjx.cn/ 、https://github.boki.moe/ 、https://github.ednovas.xyz/
+2. 脚本会自动检测已安装的 Antigravity 产品，下载发布包并校验后部署，下载顺序是 本地代理 → 镜像 → 直连。镜像地址：https://gh-proxy.com/ 、https://wget.la/ 、https://rapidgit.jjda.de5.net/ 、https://fastgit.cc/ 、https://github.ednovas.xyz/
 3. 脚本失败时：打开 https://github.com/yuaotian/antigravity-proxy/releases ，下载最新发布包（按系统架构选 x64 或 x86），解压后在 PowerShell 里运行包内的 doctor.ps1 -Action Setup。
 4. 只需要 IDE 插件时：在 Antigravity IDE 的扩展里搜索 Antigravity Proxy，或打开 https://open-vsx.org/extension/yuaotian/antigravity-proxy 安装；也可以在第 1 步的命令末尾加 -ExtensionOnly -Yes。
 5. 重启 Antigravity；在插件里点「打开代理设置」，填入我的代理地址和端口，先点「测试连接」再保存，保存后再重启一次。
