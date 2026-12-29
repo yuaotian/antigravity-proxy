@@ -118,9 +118,9 @@ Antigravity-Proxy 是一个放进 Antigravity 安装目录即可生效的代理�
 【我的情况】已安装的产品：IDE / 桌面版 / CLI（不确定就帮我检测）；我的代理地址和端口：____（不知道就帮我查本机代理软件的端口）
 
 【步骤】
-1. 打开 PowerShell（普通权限即可），运行在线安装脚本：
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
-   只装某个产品：在命令末尾加 -Product ide（或 desktop / cli）；不想被询问：加 -Yes。
+1. 打开 PowerShell（普通权限即可），运行在线安装脚本（默认直连 GitHub，8 秒超时）：
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw '脚本不完整或非预期响应'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
+   只装某个产品：在命令末尾加 -Product ide（或 desktop / cli）；不想被询问：加 -Yes。直连超时时，先确认用户同意再使用下方「方式二」提供的镜像命令。
 2. 脚本会自动检测已安装的 Antigravity 产品，下载发布包并校验后部署，下载顺序是 本地代理 → 镜像 → 直连。镜像地址：https://wget.la/ 、https://rapidgit.jjda.de5.net/ 、https://fastgit.cc/ 、https://gitproxy.mrhjx.cn/ 、https://github.boki.moe/ 、https://github.ednovas.xyz/
 3. 脚本失败时：打开 https://github.com/yuaotian/antigravity-proxy/releases ，下载最新发布包（按系统架构选 x64 或 x86），解压后在 PowerShell 里运行包内的 doctor.ps1 -Action Setup。
 4. 只需要 IDE 插件时：在 Antigravity IDE 的扩展里搜索 Antigravity Proxy，或打开 https://open-vsx.org/extension/yuaotian/antigravity-proxy 安装；也可以在第 1 步的命令末尾加 -ExtensionOnly -Yes。
@@ -152,12 +152,20 @@ Antigravity IDE 用户优先从 Open VSX 安装插件：
 在 PowerShell 中粘贴执行：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw '脚本不完整或非预期响应'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
+```
+
+命令默认直接从 GitHub 获取安装脚本（8 秒超时，校验脚本实际结尾并打印来源），不默认信任第三方镜像执行远程脚本。
+
+如果直连超时且无法开启系统代理，可手动选用下方镜像命令（会经第三方镜像获取脚本）：
+
+```powershell
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $s=$null; foreach($x in @('https://gh-proxy.com/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1','https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')){try{$r=[Net.WebRequest]::Create($x); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if($t -and $t.TrimEnd().EndsWith('# agp-eof')){$s=[scriptblock]::Create($t); Write-Host $x -ForegroundColor DarkGray; break}}catch{}}; if(-not $s){throw '镜像下载失败或返回内容不完整'}; & $s @args }
 ```
 
 脚本会自动检测已安装的产品，下载对应版本并做 SHA256 校验，部署补丁和 `config.json`，Antigravity IDE 会同时安装配套插件。已有的 `config.json` 不会被覆盖。下载顺序：本机代理（环境变量或系统代理，端口可连才用）→ 镜像 → 直连 GitHub，每个下载源最多重试 3 次。
 
-需要指定参数时加在命令末尾，例如 `... install-online.ps1'))) -Product ide`：
+需要指定参数时加在命令末尾，例如 `... & $s @args } -Product ide`：
 
 | 参数 | 说明 |
 |:--|:--|
@@ -293,10 +301,10 @@ Invoke-WebRequest "https://open-vsx.org/api/yuaotian/antigravity-proxy/2.6.3/fil
 
 （版本号按当前 Release 替换；也可以从 GitHub Releases 下载后把路径换成实际 VSIX。）
 
-**仍然失败：在线脚本（只装插件，中文可走 wget.la 镜像）**：
+**仍然失败：在线脚本（只装插件，默认直连 GitHub；若需镜像可参考上方「方式二」）**：
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'))) -ExtensionOnly -Yes
+& { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw '脚本不完整或非预期响应'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args } -ExtensionOnly -Yes
 ```
 
 | 状态栏 | 含义 |

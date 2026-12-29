@@ -6,11 +6,11 @@
     无参数时显示操作菜单：1 完整安装（默认），2 只用 Lite，3 完全卸载，0 退出。
     维护模式须先退出客户端与更新程序。脚本先列出范围和候选文件，确认后才改动；共享组件范围冲突时停止。
 
-    一行命令（在 PowerShell 中粘贴执行，经 wget.la 镜像获取本脚本）：
+    一行命令（在 PowerShell 中粘贴执行，默认直连 GitHub，8 秒超时并校验脚本结尾）：
 
-      [Net.ServicePointManager]::SecurityProtocol=3072; & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://wget.la/https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1')))
+      & { [Net.ServicePointManager]::SecurityProtocol=3072; $u='https://raw.githubusercontent.com/yuaotian/antigravity-proxy/main/scripts/install-online.ps1'; $r=[Net.WebRequest]::Create($u); $r.Timeout=8000; $r.ReadWriteTimeout=8000; $p=$r.GetResponse(); try{$t=(New-Object IO.StreamReader($p.GetResponseStream(),[Text.Encoding]::UTF8)).ReadToEnd()}finally{$p.Dispose()}; if(-not $t -or -not $t.TrimEnd().EndsWith('# agp-eof')){throw '脚本不完整或非预期响应'}; $s=[scriptblock]::Create($t); Write-Host $u -ForegroundColor DarkGray; & $s @args }
 
-    需要传参时把参数加在末尾，例如 ... install-online.ps1'))) -Product ide -Version 2.5
+    需要传参时把参数加在末尾，例如 ... & $s @args } -Product ide -Version 2.5
 
     流程：
       1. 检测 Antigravity IDE（Antigravity IDE.exe）、Antigravity（Antigravity.exe）、Antigravity CLI（agy.exe）
@@ -2092,3 +2092,4 @@ if (($ExtensionOnly -and ($Uninstall -or $Lite)) -or ($Lite -and $Uninstall)) {
     Invoke-Maintenance
 } elseif ($ExtensionOnly) { Invoke-ExtensionOnlyInstall } else { Invoke-OnlineInstall }
 if ($script:RunAsFile) { exit $script:ExitCode }
+# agp-eof
