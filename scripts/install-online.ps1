@@ -261,28 +261,17 @@ function Read-Answer([string]$Prompt) {
     }
 }
 
-# 代理地址用于显示时去掉 userinfo（http://user:pass@host:port → http://host:port），避免口令进控制台/日志；
-# 密码里含未编码的 '/' 或 '@' 时 [Uri] 解析会失败或误拆，兜底正则按最后一个 '@' 剥除凭据段。
+# 只显示协议和主机端口。PAC 路径、查询串和片段都可能含认证信息。
 function Get-DisplayUrl([string]$Url) {
-    if ([string]::IsNullOrWhiteSpace($Url)) { return $Url }
-    try {
-        $uri = [Uri]$Url
-        if (-not [string]::IsNullOrWhiteSpace($uri.UserInfo)) {
-            $builder = New-Object UriBuilder($uri)
-            $builder.UserName = ""
-            $builder.Password = ""
-            return $builder.Uri.AbsoluteUri.TrimEnd('/')
-        }
-        if ($Url -match '^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]*:\d+/[^@]*@([^/?#]+(?:/.*)?)$') {
-            return ($Matches[1] + $Matches[2]).TrimEnd('/')
-        }
-        return $Url
-    } catch {
-        if ($Url -match '^([a-zA-Z][a-zA-Z0-9+.-]*://).*@([^/@]+(?::\d+)?(?:/.*)?)$') {
-            return ($Matches[1] + $Matches[2]).TrimEnd('/')
-        }
-        return ($Url -replace '//[^@]*@', '//')
+    $redacted = '[redacted]'
+    # 未编码的分隔符可能让 Uri 把凭据误判为主机，禁止猜测或回显原文。
+    $uri = $null
+    if ($Url -notmatch '^(https?|socks[45]h?)://' -or $Url -match '[\\\s]|://@|@.*@|://[^/?#]*[/?#].*@' -or
+        -not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or
+        -not $uri.IsWellFormedOriginalString() -or -not $uri.Host) {
+        return $redacted
     }
+    return $uri.Scheme + '://' + $uri.Authority
 }
 
 function Write-Info([string]$Text) { Write-Host $Text -ForegroundColor Cyan }
@@ -357,8 +346,9 @@ function Initialize-WebProxy {
                 continue
             }
             $script:WebProxy = New-Object Net.WebProxy($c.Url, $true)
-            $script:WebProxyLabel = (T "ViaProxy") -f $uri.Authority
-            Write-Dim ((T "ProxyUse") -f (Get-DisplayUrl $c.Url), $c.From)
+            $shown = Get-DisplayUrl $c.Url
+            $script:WebProxyLabel = (T "ViaProxy") -f $shown
+            Write-Dim ((T "ProxyUse") -f $shown, $c.From)
             return
         } catch { }
     }
@@ -641,27 +631,47 @@ function Get-PeArch([string]$Path) {
     }
 }
 
-# 解析符号链接的真实位置。WinGet（以及 scoop 等包管理器）会把可执行文件放进
-# Links 之类的目录并软链到 Packages\<hash>\，补丁必须放在真实目录才生效。
-# 先确认 LinkType 为 SymbolicLink 再取 .Target：PS 5.1 里带硬链接的普通文件 .Target 也会返回其它路径。
+# 仅允许 WinGet 这类单层文件软链。PowerShell 5.1 的硬链接也有 Target，不能据此改选目录。
 function Resolve-RealPath([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
+    if ($Path -notmatch '^[a-z]:[\\/]') { return '' }
     try {
+        if ([IO.DriveInfo]::new($Path).DriveType -notin 'Fixed', 'Removable', 'Ram') { return '' }
+        $Path = [IO.Path]::GetFullPath($Path)
+        $parent = [IO.Path]::GetDirectoryName($Path)
+        Assert-LocalPath $parent
         $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-        if ($item.LinkType -ne 'SymbolicLink') { return $Path }
-        $target = $item.Target
-        if ($target) {
-            if ($target -is [array]) { $target = $target[0] }
-            if (-not [string]::IsNullOrWhiteSpace($target)) {
-                if (-not [IO.Path]::IsPathRooted($target)) {
-                    $target = Join-Path (Split-Path -Parent $item.FullName) $target
-                }
-                $target = [IO.Path]::GetFullPath($target)
-                if (Test-Path -LiteralPath $target) { return $target }
+        if ($item.LinkType -eq 'SymbolicLink') {
+            $targets = @($item.Target)
+            if ($targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace($targets[0])) { return '' }
+            $target = $targets[0]
+            if (-not [IO.Path]::IsPathRooted($target)) {
+                $target = [IO.Path]::Combine($parent, $target)
             }
+            if ($target -notmatch '^[a-z]:[\\/]' -or
+                [IO.DriveInfo]::new($target).DriveType -notin 'Fixed', 'Removable', 'Ram') { return '' }
+            $Path = [IO.Path]::GetFullPath($target)
+            Assert-LocalPath $Path
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
         }
-    } catch { }
-    return $Path
+        if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return '' }
+        return $Path
+    } catch { return '' }
+}
+
+function Resolve-ProductDir($Def, [string]$Dir) {
+    if ($Dir -notmatch '^[a-z]:[\\/].') { return '' }
+    try {
+        $Dir = [IO.Path]::GetFullPath($Dir)
+        $ideManaged = Join-Path $env:USERPROFILE '.gemini'
+        if (Test-PathUnder $Dir $ideManaged) { return '' }
+        $exe = Resolve-RealPath ([IO.Path]::Combine($Dir, $Def.Exe))
+        # 只接受同名可执行文件，不能用链接目标旁的另一个同名文件推断安装归属。
+        if (-not $exe -or [IO.Path]::GetFileName($exe) -ne $Def.Exe) { return '' }
+        $realDir = [IO.Path]::GetDirectoryName($exe)
+        Assert-LocalPath $realDir
+        if (Test-PathUnder $realDir $ideManaged) { return '' }
+        return $realDir
+    } catch { return '' }
 }
 
 function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) {
@@ -672,13 +682,7 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
     }
     if ($Def.Key -eq "cli") {
         Get-Command -Name "agy.exe" -CommandType Application -All -ErrorAction SilentlyContinue |
-            ForEach-Object {
-                $candidates.Add((Split-Path -Parent $_.Source))
-                if (-not $AllMatches) {
-                    $real = Resolve-RealPath $_.Source
-                    if ($real -and $real -ne $_.Source) { $candidates.Add((Split-Path -Parent $real)) }
-                }
-            }
+            ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
     }
     foreach ($d in $Def.Dirs) { $candidates.Add($d) }
     # 普通安装复用经 Assert-LocalPath 校验过的注册表安装路径；维护模式继续由 Get-MaintenanceTargets 传入 $ExtraDirs。
@@ -688,25 +692,12 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
     }
     foreach ($d in $ExtraDirs) { $candidates.Add($d) }
 
-    # ~/.gemini/bin 下的 agy.exe 由 IDE 下载并自动更新（IDE 的 version.dll 会注入它），不单独部署
-    $ideManaged = Join-Path $env:USERPROFILE ".gemini"
     foreach ($dir in $candidates) {
-        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
-        if ($AllMatches -and $dir -notmatch '^[A-Za-z]:[\\/].') { continue }
-        $dir = $dir.TrimEnd('\')
-        if (Test-PathUnder $dir $ideManaged) { continue }
-        if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) {
-            if (-not $AllMatches) {
-                $realDir = Split-Path -Parent (Resolve-RealPath (Join-Path $dir $Def.Exe))
-                if ($realDir -and (Test-Path -LiteralPath (Join-Path $realDir $Def.Exe) -PathType Leaf)) {
-                    # 软链指向 IDE 托管目录（如 ~/.gemini/bin）时必须再次排除，防止绕过前方目录检查
-                    if (Test-PathUnder $realDir $ideManaged) { continue }
-                    return $realDir
-                }
-                return $dir
-            }
-            $dir
-        }
+        $realDir = Resolve-ProductDir $Def $dir
+        if (-not $realDir) { continue }
+        if (-not $AllMatches) { return $realDir }
+        # 维护模式不通过软链扩大清理范围。
+        if ($realDir -eq [IO.Path]::GetFullPath($dir).TrimEnd('\')) { $realDir }
     }
     if (-not $AllMatches) { return "" }
 }
@@ -750,7 +741,8 @@ function Find-Targets {
     if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
         $dir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
         foreach ($def in $script:ProductDefs) {
-            if (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf) { return @(New-Target $def $dir) }
+            $realDir = Resolve-ProductDir $def $dir
+            if ($realDir) { return @(New-Target $def $realDir) }
         }
         Write-Err ((T "InstallDirBad") -f $dir)
         return @()
@@ -2150,7 +2142,7 @@ function Invoke-ExtensionOnlyInstall {
 
     # 先做本地检测与参数校验：目录 / 命令行工具缺失时立即退出，不必先探测代理
     $def = $script:ProductDefs | Where-Object { $_.Key -eq "ide" } | Select-Object -First 1
-    $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { Find-ProductDir $def }
+    $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { Resolve-ProductDir $def ([IO.Path]::GetFullPath($InstallDir)) } else { Find-ProductDir $def }
     if (-not $dir -or -not (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf)) {
         Write-Err (T "ExtIdeNotFound")
         $script:ExitCode = 3

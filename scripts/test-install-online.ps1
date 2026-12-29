@@ -70,6 +70,8 @@ function Write-Section([string]$Title) {
 # 下载层替身
 # ---------------------------------------------------------------------------
 
+function Start-Sleep { param($Seconds) }
+
 function New-ByteArray([byte]$Last) { return , ([byte[]]@(0x50, 0x4B, 0x03, 0x04, $Last)) }
 
 function New-Planned {
@@ -223,13 +225,32 @@ Assert-True -Name "资产名录反填后缺失项否决" -Condition (-not (Test-
 Write-Section "代理地址脱敏"
 
 Assert-Equal -Name "去掉 user:pass" -Expected "http://127.0.0.1:7890" -Actual (Get-DisplayUrl "http://user:secret@127.0.0.1:7890")
-Assert-Equal -Name "密码含 @ 时完整脱敏" -Expected "http://127.0.0.1:7890" -Actual (Get-DisplayUrl "http://user:p@ss@127.0.0.1:7890")
-Assert-Equal -Name "密码含 / 时完整脱敏" -Expected "http://127.0.0.1:7890" -Actual (Get-DisplayUrl "http://user:p/ss@127.0.0.1:7890")
-Assert-Equal -Name "密码含 / 和 @ 且带路径时完整脱敏" -Expected "http://127.0.0.1:7890/pac" -Actual (Get-DisplayUrl "http://user:p/a@ss@127.0.0.1:7890/pac")
-Assert-Equal -Name "数字密码含 / 时完整脱敏" -Expected "http://127.0.0.1:7890" -Actual (Get-DisplayUrl "http://user:80/abc@127.0.0.1:7890")
-Assert-Equal -Name "PAC 路径中的 @ 保留" -Expected "https://example.com/@corp/proxy.pac" -Actual (Get-DisplayUrl "https://example.com/@corp/proxy.pac")
 Assert-Equal -Name "URL 编码密码去掉" -Expected "socks5://proxy.local:1080" -Actual (Get-DisplayUrl "socks5://alice:p%40ss@proxy.local:1080")
-Assert-Equal -Name "非 URL 文本不受影响" -Expected "not a url at all" -Actual (Get-DisplayUrl "not a url at all")
+Assert-Equal -Name "PAC 仅显示主机和协议" -Expected "https://example.com" -Actual (Get-DisplayUrl "https://example.com/proxy.pac?token=secret#private")
+$pac = 'https://alice:secret@example.com:8080/private/proxy.pac?key=secret#private'
+Assert-Equal -Name "PAC 同时去掉凭据、路径、查询串和片段" -Expected "https://example.com:8080" -Actual (Get-DisplayUrl $pac)
+foreach ($ambiguous in @(
+    'http://@proxy.local',
+    'http://user:p@ss@127.0.0.1:7890',
+    'http://user:p/ss@127.0.0.1:7890',
+    'http://user:p/a@ss@127.0.0.1:7890/pac',
+    'http://user:80/abc@127.0.0.1:7890',
+    'https://example.com/@corp/proxy.pac',
+    'http://user:80?secret@proxy.local',
+    'http://user:80#secret@proxy.local',
+    'http://user:80\secret@proxy.local',
+    'https://example.com:invalid/proxy.pac?token=secret',
+    'user:secret@proxy.local:8080',
+    'not a url at all'
+)) {
+    Assert-Equal -Name "歧义或无效地址统一脱敏" -Expected '[redacted]' -Actual (Get-DisplayUrl $ambiguous)
+}
+Reset-DownloadState
+$script:InjectedProxy = $pac
+$log = Initialize-WebProxy 6>&1 | Out-String
+Assert-True -Name "代理提示和下载路线标签均不含认证信息" -Condition (
+    $log -match 'example.com:8080' -and "$log $script:WebProxyLabel" -notmatch 'alice|secret|private|key=')
+Reset-DownloadState
 
 # ---------------------------------------------------------------------------
 Write-Section "非交互处理"
@@ -306,74 +327,74 @@ if ($linkCreated) {
     Write-Host "  [跳过] 当前环境无法创建符号链接（需要开发者模式或管理员权限）" -ForegroundColor DarkGray
 }
 Assert-Equal -Name "普通文件不跟随 Target 原样返回" -Expected $realExe -Actual (Resolve-RealPath $realExe)
-Assert-Equal -Name "不存在的路径原样返回" -Expected 'C:\__agp_no_such__' -Actual (Resolve-RealPath 'C:\__agp_no_such__')
+Assert-Equal -Name "不存在的路径解析失败" -Expected '' -Actual (Resolve-RealPath (Join-Path $linkRoot 'missing.exe'))
 
-# Find-ProductDir 链接选址与托管目录排除：在隔离沙盒中验证（屏蔽本机进程/PATH/注册表）
-$managedBin = Join-Path $linkRoot '.gemini\bin'
-$managedShim = Join-Path $linkRoot 'shim-managed'
-$fallbackDir = Join-Path $linkRoot 'standalone'
-New-Item -ItemType Directory -Path $managedBin -Force | Out-Null
-New-Item -ItemType Directory -Path $managedShim -Force | Out-Null
-New-Item -ItemType Directory -Path $fallbackDir -Force | Out-Null
-$managedExe = Join-Path $managedBin 'agy.exe'
-$managedShimExe = Join-Path $managedShim 'agy.exe'
-$fallbackExe = Join-Path $fallbackDir 'agy.exe'
-[IO.File]::WriteAllBytes($managedExe, [byte[]]@(0x4D, 0x5A))
-[IO.File]::WriteAllBytes($managedShimExe, [byte[]]@(0x4D, 0x5A))
-[IO.File]::WriteAllBytes($fallbackExe, [byte[]]@(0x4D, 0x5A))
-if (-not $linkCreated) { [IO.File]::WriteAllBytes($shimExe, [byte[]]@(0x4D, 0x5A)) }
-
-$savedProfile = $env:USERPROFILE
-$savedRegDirs = $script:RegistryInstallDirs
-$origResolveRealPath = (Get-Item Function:\Resolve-RealPath).ScriptBlock
-try {
-    $env:USERPROFILE = $linkRoot
-    $script:RegistryInstallDirs = @()
-    function Get-Process { }
-    function Get-Command { }
-    function Get-RegistryInstallDirs { return @() }
-    if (-not $linkCreated) {
-        # 无创建符号链接权限时，通过替身模拟软链目标（不依赖系统提权）
-        $script:MockLinks = @{
-            $shimExe        = $realExe
-            $managedShimExe = $managedExe
-        }
-        function Resolve-RealPath([string]$Path) {
-            if ($script:MockLinks.ContainsKey($Path)) { return $script:MockLinks[$Path] }
-            return $Path
-        }
-    } else {
-        $mLinkOk = $false
-        try {
-            Remove-Item -LiteralPath $managedShimExe -Force
-            New-Item -ItemType SymbolicLink -Path $managedShimExe -Target $managedExe -ErrorAction Stop | Out-Null
-            $mLinkOk = $true
-        } catch { }
-        if (-not $mLinkOk) {
-            [IO.File]::WriteAllBytes($managedShimExe, [byte[]]@(0x4D, 0x5A))
-            $script:MockLinks = @{ $managedShimExe = $managedExe }
-            function Resolve-RealPath([string]$Path) {
-                if ($script:MockLinks.ContainsKey($Path)) { return $script:MockLinks[$Path] }
-                return & $origResolveRealPath $Path
+# 只替换文件元数据和发现来源，无需创建软链的权限也能执行真实的解析和选址逻辑。
+& {
+    $managedExe = Join-Path $linkRoot '.gemini\bin\agy.exe'
+    $otherExe = Join-Path $realDir 'other.exe'
+    $secondExe = Join-Path $linkRoot 'second\agy.exe'
+    $mockDir = Join-Path $linkRoot 'mock'
+    $mockExe = Join-Path $mockDir 'agy.exe'
+    foreach ($path in @($managedExe, $otherExe, $secondExe, $mockExe)) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllBytes($path, [byte[]]@(0x4D, 0x5A))
+    }
+    $cli = [pscustomobject]@{ Key = 'cli'; Exe = 'agy.exe'; Proc = 'agy'; Dirs = @($mockDir) }
+    $links = @{ $mockExe = $realExe; $secondExe = $realExe }
+    function Get-Item([string]$LiteralPath) {
+        if ($links.ContainsKey($LiteralPath)) {
+            return [pscustomobject]@{
+                LinkType = 'SymbolicLink'; Target = $links[$LiteralPath]
+                Attributes = [IO.FileAttributes]::ReparsePoint; PSIsContainer = $false
             }
         }
+        Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
     }
-
-    $cliDef1 = [pscustomobject]@{ Key = 'cli'; Name = 'CLI'; Exe = 'agy.exe'; Proc = 'agy'; Variant = 'cli'; Dirs = @($shimDir) }
-    Assert-Equal -Name "Find-ProductDir 通过链接自动选址到真实目录" -Expected $realDir -Actual (Find-ProductDir $cliDef1)
-
-    $cliDef2 = [pscustomobject]@{ Key = 'cli'; Name = 'CLI'; Exe = 'agy.exe'; Proc = 'agy'; Variant = 'cli'; Dirs = @($managedShim, $fallbackDir) }
-    Assert-Equal -Name "Find-ProductDir 解析真实目录后排除 IDE 托管目录" -Expected $fallbackDir -Actual (Find-ProductDir $cliDef2)
-
-    $cliDef3 = [pscustomobject]@{ Key = 'cli'; Name = 'CLI'; Exe = 'agy.exe'; Proc = 'agy'; Variant = 'cli'; Dirs = @($managedShim) }
-    Assert-Equal -Name "Find-ProductDir 仅有指向托管目录的链接时返回空" -Expected "" -Actual (Find-ProductDir $cliDef3)
-} finally {
-    $env:USERPROFILE = $savedProfile
-    $script:RegistryInstallDirs = $savedRegDirs
-    Remove-Item Function:\Get-Process -ErrorAction SilentlyContinue
-    Remove-Item Function:\Get-Command -ErrorAction SilentlyContinue
-    Remove-Item Function:\Get-RegistryInstallDirs -ErrorAction SilentlyContinue
-    Set-Item Function:\Resolve-RealPath -Value $origResolveRealPath
+    function Get-Process { }
+    function Get-Command { [pscustomobject]@{ Source = $mockExe } }
+    $savedProfile = $env:USERPROFILE
+    $savedRegDirs = $script:RegistryInstallDirs
+    try {
+        $env:USERPROFILE = $linkRoot
+        $script:RegistryInstallDirs = @()
+        Assert-Equal -Name "单层软链选到真实目录" -Expected $realDir -Actual (Find-ProductDir $cli)
+        Assert-Equal -Name "维护模式不跟随软链扩大范围" -Expected 0 -Actual @(Find-ProductDir $cli -AllMatches).Count
+        $links[$mockExe] = '..\real\agy.exe'
+        Assert-Equal -Name "相对软链按所在目录解析" -Expected $realDir -Actual (Find-ProductDir $cli)
+        foreach ($case in @(
+            @{ Name = 'IDE 托管目录'; Target = $managedExe },
+            @{ Name = '多级链接'; Target = $secondExe },
+            @{ Name = '循环链接'; Target = $mockExe },
+            @{ Name = '疑似同目录另一产品'; Target = $otherExe },
+            @{ Name = '系统目录'; Target = (Join-Path $env:SystemRoot 'System32\agy.exe') },
+            @{ Name = '非本地路径'; Target = '\\example.invalid\share\agy.exe' },
+            @{ Name = '目录目标'; Target = $realDir },
+            @{ Name = '目标文件不存在'; Target = (Join-Path $linkRoot 'missing\agy.exe') },
+            @{ Name = '目标为空'; Target = '' },
+            @{ Name = '多个目标'; Target = @($realExe, $managedExe) }
+        )) {
+            $links[$mockExe] = $case.Target
+            Assert-Equal -Name ("不回退到链接目录（{0}）" -f $case.Name) -Expected '' -Actual (Find-ProductDir $cli)
+        }
+        $junction = Join-Path $linkRoot 'junction'
+        New-Item -ItemType Junction -Path $junction -Target $realDir -ErrorAction Stop | Out-Null
+        try {
+            $links[$mockExe] = Join-Path $junction 'agy.exe'
+            Assert-Equal -Name "最终安装目录为联接时跳过" -Expected '' -Actual (Find-ProductDir $cli)
+            Assert-Equal -Name "候选目录为联接时跳过" -Expected '' -Actual (Resolve-ProductDir $cli $junction)
+        } finally {
+            [IO.Directory]::Delete($junction)
+        }
+        $links[$mockExe] = $managedExe
+        $cli.Dirs = @($realDir)
+        Assert-Equal -Name "跳过托管目标后继续检查下一候选" -Expected $realDir -Actual (Find-ProductDir $cli)
+        $InstallDir = $mockDir
+        Assert-Equal -Name "显式指定链接目录也排除托管目标" -Expected 0 -Actual @(Find-Targets).Count
+    } finally {
+        $env:USERPROFILE = $savedProfile
+        $script:RegistryInstallDirs = $savedRegDirs
+    }
 }
 
 # ---------------------------------------------------------------------------
