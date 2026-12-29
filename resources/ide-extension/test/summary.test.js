@@ -622,10 +622,31 @@ test("内置默认价目：未配置时 Gemini 模型有折算费用，用户同
   const merged = Core.sanitizeConfig({ prices: { "Gemini 4 Neon (High)": { input: 1, cacheRead: 0, output: 0 } } }).prices;
   assert.equal(summarize(["gemini-4-neon"], merged).cost, 1);
   assert.equal(Object.keys(merged).filter((k) => /gemini[- ]4[- ]neon/i.test(k)).length, 1);
+  // 别名未单独配置时继承原型号经过用户/同步合并后的最终价目
+  assert.equal(summarize(["Gemini Neon (High)"], merged).cost, 1);
+  const syncedOnly = Core.sanitizeConfig({ syncedPrices: { "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 10 } } }).prices;
+  assert.equal(summarize(["gemini-4-neon"], syncedOnly).cost, 12.2);
+  assert.equal(summarize(["Gemini Neon (High)"], syncedOnly).cost, 12.2);
+  // 同步价关闭时别名回退继承内置原型号价目
+  const syncOff = Core.sanitizeConfig({ priceSync: false, syncedPrices: { "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 10 } } }).prices;
+  assert.equal(summarize(["Gemini Neon (High)"], syncOff).cost, 18.15);
+  // 用户显式配置的别名价格优先于原型号（包括原型号用户价和同步价）
+  const aliasOverride = Core.sanitizeConfig({
+    prices: {
+      "gemini-4-neon": { input: 1, cacheRead: 0, output: 0 },
+      "Gemini Neon (High)": { input: 5, cacheRead: 0.5, output: 20 },
+    },
+    syncedPrices: { "gemini-4-neon": { input: 2, cacheRead: 0.2, output: 10 } },
+  }).prices;
+  assert.equal(summarize(["gemini-4-neon"], aliasOverride).cost, 1);
+  assert.equal(summarize(["Gemini Neon (High)"], aliasOverride).cost, 25.5);
+  assert.equal(Object.keys(aliasOverride).filter((k) => Core.normPriceKey(k) === "gemini-neon").length, 1);
   // 未收录的模型不计入费用并标记 partial
   const mixed = summarize(["gemini-4-neon", "some-unknown-model"], defaults);
   assert.equal(mixed.cost, 18.15);
   assert.equal(mixed.costPartial, true);
+  assert.equal(summarize(["some-unknown-model"], aliasOverride).cost, null);
+  assert.equal(summarize(["some-unknown-model"], aliasOverride).costPartial, false);
   // 内置价目是冻结的纯数据：修改合并结果不能污染默认表
   merged["gemini-4-hydrogen"].input = 999;
   assert.equal(Core.DEFAULT_PRICES["gemini-4-hydrogen"].input, 1.5);

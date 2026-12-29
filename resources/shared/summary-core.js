@@ -507,10 +507,6 @@
   }
 
   const price = (input, cacheRead, output) => Object.freeze({ input, cacheRead, output });
-  const GEMINI_4_CARBON = price(4, 0.2, 20);
-  const GEMINI_4_ARGON = price(4, 0.2, 20);
-  const GEMINI_4_NEON = price(3, 0.15, 15);
-  const GEMINI_4_HYDROGEN = price(1.5, 0.075, 7.5);
   const GEMINI_31_PRO = price(2, 0.2, 12);
 
   /**
@@ -521,15 +517,10 @@
    * 未收录的模型不计入费用并标记 partial；用户在 antigravityProxy.summary.prices 里的同名项优先。
    */
   const DEFAULT_PRICES = Object.freeze({
-    "gemini-4-carbon": GEMINI_4_CARBON,
-    "gemini-4-argon": GEMINI_4_ARGON,
-    "gemini-4-neon": GEMINI_4_NEON,
-    "gemini-4-hydrogen": GEMINI_4_HYDROGEN,
-    // 桌面客户端记录的模型名省略代数（如 "Gemini Neon (High)"），价目与对应 4 系条目相同
-    "gemini-carbon": GEMINI_4_CARBON,
-    "gemini-argon": GEMINI_4_ARGON,
-    "gemini-neon": GEMINI_4_NEON,
-    "gemini-hydrogen": GEMINI_4_HYDROGEN,
+    "gemini-4-carbon": price(4, 0.2, 20),
+    "gemini-4-argon": price(4, 0.2, 20),
+    "gemini-4-neon": price(3, 0.15, 15),
+    "gemini-4-hydrogen": price(1.5, 0.075, 7.5),
     "gemini-3.8-flash": price(1.5, 0.15, 7.5),
     "gemini-3.6-flash": price(1.5, 0.15, 7.5),
     "gemini-3.5-flash-lite": price(0.3, 0.03, 2.5),
@@ -541,6 +532,14 @@
     "gemini-2.5-flash-lite": price(0.1, 0.01, 0.4),
     // Claude Opus 5.5：来源 https://platform.claude.com/docs/en/about-claude/pricing（2026-11-30 核对）；缓存读取按官网缓存命中价（输入价的 0.05 倍），键名归一化后与监控里的 Claude Opus 5.5 (High) 一致
     "Claude Opus 5.5": price(4, 0.2, 20),
+  });
+
+  // 桌面客户端记录的模型名省略代数（如 "Gemini Neon (High)"）；未单独配置别名时继承对应原型号的最终价目
+  const PRICE_ALIASES = Object.freeze({
+    "gemini-carbon": "gemini-4-carbon",
+    "gemini-argon": "gemini-4-argon",
+    "gemini-neon": "gemini-4-neon",
+    "gemini-hydrogen": "gemini-4-hydrogen",
   });
 
   /**
@@ -582,7 +581,18 @@
     }
     // 合并内置默认价目：用户项在前、同步项居中、默认项在后（priceFor 按键顺序命中，同名时靠前者优先）；归一化后与前者同名的默认项直接跳过
     for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
-      if (!taken.has(normPriceKey(k))) prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output };
+      if (!taken.has(normPriceKey(k))) { prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output }; taken.add(normPriceKey(k)); }
+    }
+    // 显式别名：未单独配置别名时，继承对应原型号经过用户/同步/内置合并后的最终价目
+    const byNorm = new Map(Object.entries(prices).map(([k, v]) => [normPriceKey(k), v]));
+    for (const [alias, canonical] of Object.entries(PRICE_ALIASES)) {
+      const aliasKey = normPriceKey(alias);
+      if (taken.has(aliasKey)) continue;
+      const target = byNorm.get(normPriceKey(canonical));
+      if (target) {
+        prices[alias] = { input: target.input, cacheRead: target.cacheRead, output: target.output };
+        taken.add(aliasKey);
+      }
     }
     return {
       enabled: r.enabled !== false,
