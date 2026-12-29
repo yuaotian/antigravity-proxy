@@ -108,7 +108,7 @@ function pickCurrent(c) {
   const f = parseStoredToken(c.file);
   if (f.ok) return { ...f, source: "file" };
   // 两处都没有令牌：视为未登录；有内容但格式不认识时给出原因，不冒然覆盖
-  return { ok: false, reason: c.keyring || c.file ? (k.reason === "empty" ? f.reason : k.reason) : "signedOut" };
+  return { ok: false, reason: c.keyring === null && c.file === null ? "signedOut" : (k.reason === "empty" ? f.reason : k.reason) };
 }
 
 /** 只接受完整的数字版本，避免把异常后缀或预览版当成已核验的正式版。@param {string} v */
@@ -235,10 +235,11 @@ function createAccountVault(opts = {}) {
   }
   /** 当前两处资料（只读）：keyring 经 PowerShell 读取，回退文件直接读 */
   async function readCurrent() {
-    const r = await runPs(PS_HEAD + `\n$b=[AgpCred]::Read(${psLit(target)}); if ($b) { [Console]::Out.Write([Convert]::ToBase64String($b)) }`);
+    const r = await runPs(PS_HEAD + `\n$b=[AgpCred]::Read(${psLit(target)}); if ($null -ne $b) { if (!$b.Length) { throw 'empty' }; [Console]::Out.Write([Convert]::ToBase64String($b)) }`);
     if (!r.ok) throw new Error("readKeyring");
     let file = null;
-    try { file = fs.readFileSync(fallbackFile, "utf8"); } catch { /* 不存在 */ }
+    // #210：仅“确实不存在”才可作为已退出依据，权限、占用等读取失败不能放行切换。
+    try { file = fs.readFileSync(fallbackFile, "utf8"); } catch (e) { if (/** @type {any} */ (e).code !== "ENOENT") throw e; }
     return { keyring: r.out ? Buffer.from(r.out, "base64").toString("utf8") : null, file };
   }
   // #214：桌面更新可在插件存活期间替换程序；读失败或读取期间文件变化时不复用旧结论。
@@ -309,14 +310,15 @@ function createAccountVault(opts = {}) {
   /**
    * 保存当前登录。currentEmail 为宿主采样到的当前账号邮箱（可为空）；两边都有时必须一致，否则拒绝。
    * @param {string} [currentEmail]
+   * @param {string} [expectedId] 切换前复核的短 ID；空串表示已确认退出，省略用于主动保存。
    * @returns {Promise<{ ok: boolean, id?: string, reason?: string }>}
    */
-  async function saveCurrent(currentEmail = "") {
+  async function saveCurrent(currentEmail = "", expectedId) {
     const { reason } = await compatibility();
     if (reason) return { ok: false, reason };
     let cur;
     try { cur = pickCurrent(await readCurrent()); } catch { return { ok: false, reason: "readFailed" }; }
-    if (!cur.ok) return { ok: false, reason: cur.reason };
+    if (!cur.ok) return { ok: false, reason: cur.reason === "signedOut" && (expectedId || currentEmail) ? "identityMismatch" : cur.reason };
     const live = String(currentEmail || "").trim().toLowerCase();
     if (cur.email && live && cur.email !== live) return { ok: false, reason: "identityMismatch" };
     const email = cur.email || live;
@@ -324,6 +326,7 @@ function createAccountVault(opts = {}) {
     const payload = Buffer.from(withoutWriter(cur.json), "utf8");
     if (payload.length > MAX_BLOB) return { ok: false, reason: "tooLarge" };
     const id = accountId(email);
+    if (expectedId !== undefined && id !== expectedId) return { ok: false, reason: "identityMismatch" };
     try { writeAtomic(entry(id), await protect(payload)); } catch { return { ok: false, reason: "protectFailed" }; }
     return { ok: true, id };
   }
@@ -367,12 +370,13 @@ function createAccountVault(opts = {}) {
      */
     async status(currentEmail = "") {
       const { reason, version } = await compatibility();
-      const currentId = currentEmail ? accountId(String(currentEmail).trim().toLowerCase()) : "";
+      const email = String(currentEmail || "").trim().toLowerCase();
+      const currentId = email ? accountId(email) : "";
       const backup = readJson(backupFile);
       return {
         // 版本：桌面端是客户端主程序版本，IDE 端是 agy 后台版本（界面在「未核验版本」时显示）
         supported: !reason, reason, version,
-        saved: savedList(), currentId, busy: busy(), last: lastState(),
+        saved: savedList(), currentId, identityState: currentId ? "identified" : "unknown", busy: busy(), last: lastState(),
         backup: backup && backup.v === 1 && Number.isFinite(backup.at) ? { fromId: ID_RE.test(String(backup.fromId)) ? backup.fromId : "", at: backup.at } : null,
       };
     },
@@ -395,16 +399,18 @@ function createAccountVault(opts = {}) {
     },
     /**
      * 切换到已保存的账号并重启客户端。
-     * @param {string} id @param {string} [currentEmail]
+     * @param {string} id @param {string} [currentEmail] @param {string} [expectedId]
      */
-    async switchTo(id, currentEmail = "") {
+    async switchTo(id, currentEmail = "", expectedId) {
       if (!ID_RE.test(String(id))) return { ok: false, reason: "badId" };
       const { reason } = await compatibility();
       if (reason) return { ok: false, reason };
       if (busy()) return { ok: false, reason: "busy" };
       if (!fs.existsSync(entry(id))) return { ok: false, reason: "notSaved" };
       // 先保存当前账号，保证切过去以后还能切回来；当前未登录时没有可保存的内容，直接切换
-      const saved = await saveCurrent(currentEmail);
+      if (!currentEmail && expectedId === undefined) return { ok: false, reason: "noIdentity" };
+      const saved = await saveCurrent(currentEmail, expectedId);
+      if (!saved.ok && saved.reason === "identityMismatch") return saved;
       if (!saved.ok && saved.reason !== "signedOut") return { ok: false, reason: "saveCurrent:" + saved.reason };
       if (saved.id === id) return { ok: false, reason: "alreadyCurrent" };
       return launch({ kind: "switch", targetId: id, fromId: saved.id || "", keyringSrc: entry(id), fileSrc: entry(id), backup: true });

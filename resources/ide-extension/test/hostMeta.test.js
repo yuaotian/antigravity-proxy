@@ -173,6 +173,30 @@ test("账号卡：有账号时显示名称、套餐与两项额度；多账号�
   assert.doesNotMatch(many, /g-example-badge/);
 });
 
+test("#210：显式空账号撤销旧身份，心跳省略账号不改身份，旧消息不恢复失效身份", () => {
+  let now = 1000;
+  const data = new HostObservations(() => now);
+  const account = { email: "a@example.com" };
+  const read = () => data.read("desktop", false);
+  data.observe("desktop", { source, seq: 1, groups, account });
+  const active = read();
+  data.observe("desktop", { source, seq: 2, calls: null });
+  assert.equal(read().account.email, account.email);
+  assert.equal(read().accountRevision, active.accountRevision);
+  data.observe("desktop", { source, seq: 4, groups, account: null });
+  assert.notEqual(read().accountRevision, active.accountRevision);
+  assert.equal(read().account, null);
+  assert.deepEqual(read().accounts, []);
+  assert.equal(read().quota.status, "live");
+  data.observe("desktop", { source, seq: 3, calls: null, account });
+  assert.equal(read().account, null);
+  data.observe("desktop", { source, seq: 5, groups, account });
+  assert.equal(read().account.email, account.email);
+  now += 120000;
+  data.observe("desktop", { source, seq: 6, calls: null });
+  assert.equal(read().account, null, "子任务心跳不能延长身份有效期");
+});
+
 test("真实零额度、空值、禁用、迟到消息、新鲜度与跨窗口隔离", () => {
   let now = 2000;
   const data = new HostObservations(() => now);

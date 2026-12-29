@@ -19,13 +19,24 @@ const AccountLogin = require("./account-login.js");
 const AccountCore = require("./account-core.js");
 const AccountRefresh = require("./account-refresh.js");
 
+/** #210：列表是历史与多窗口投影，不能用其第一项猜测当前登录。@param {any} meta */
+function hostIdentity(meta) {
+  const rows = AccountArchive.accountsFromMeta(meta);
+  const account = rows[0];
+  const email = AccountCore.accountKey(account);
+  // 断桥的 unavailable 响应没有 account；只有本端桥明确给出 account:null 才允许手动核验。
+  const ambiguous = !meta || !Object.hasOwn(meta, "account") || ["ambiguous", "split"].includes(meta.quota?.status)
+    || rows.length > 1 || AccountCore.accountKey(meta.account) !== email;
+  return { account, email: ambiguous ? "" : email, ambiguous, revision: meta?.accountRevision };
+}
+
 /**
  * 紧凑视图（IDE 侧栏账号卡）：当前账号的名字、邮箱、首字、套餐档位与两项周限剩余百分比；不含令牌。
  * @param {any} meta 宿主观测（hostMeta）
  */
 function currentCard(meta) {
-  const a = AccountArchive.accountsFromMeta(meta)[0];
-  if (!a) return null;
+  const { account: a, ambiguous } = hostIdentity(meta);
+  if (ambiguous || !a) return null;
   const norm = AccountCore.normalizeUserStatus({ userStatus: a });
   if (!norm.ok) return null;
   const groups = Array.isArray(a.groups) ? a.groups : [];
@@ -43,7 +54,6 @@ function currentCard(meta) {
  * @param {{
  *   archive: ReturnType<typeof AccountArchive.createAccountArchive>,
  *   vault: any,
- *   currentEmail: () => string,
  *   home?: string,
  *   avatars?: ReturnType<typeof AccountAvatar.createAvatarStore>,
  *   request?: (url: string, opts: any) => Promise<any>,
@@ -52,7 +62,7 @@ function currentCard(meta) {
  *   secretSources?: () => { ideMain?: string[], lsExe?: string[] },
  *   login?: any,
  *   refresher?: any,
- *   readMeta?: () => any,
+ *   readMeta: () => any,
  *   now?: () => number,
  *   logFile?: string,
  *   logTag?: string,
@@ -61,7 +71,8 @@ function currentCard(meta) {
  * 这样只打开左下角浮层、没开过监控页时也能拿到头像。
  */
 function createAccountService(opts) {
-  const { archive, vault, currentEmail } = opts;
+  const { archive, vault } = opts;
+  const now = opts.now || Date.now;
   const avatars = opts.avatars || AccountAvatar.createAvatarStore({ home: opts.home, request: opts.request, getProxy: opts.getProxy, now: opts.now });
   // 浏览器登录：没有联网能力（单测或旧宿主）时不提供，界面隐藏「添加账号」
   const login = opts.login || (opts.request ? AccountLogin.createAccountLogin({
@@ -84,29 +95,42 @@ function createAccountService(opts) {
   /** 本进程里从宿主观测到过头像地址的账号短 ID（只用于排查，不落盘） */
   const avatarSeen = new Set();
 
+  // 只有用户主动「保存」才能补充身份。仅在内存保留短 ID（空串为确认退出），轮询不读登录资料。
+  /** @type {{ id: string, at: number, revision: number | undefined } | null} */
+  let checked = null;
+  function readMeta() {
+    try { return opts.readMeta(); } catch { return null; }
+  }
+  function identity(/** @type {any} */ meta) {
+    const { email, ambiguous, revision } = hostIdentity(meta);
+    const age = checked ? now() - checked.at : 0;
+    if (checked && (email || ambiguous || revision !== checked.revision || age < 0 || age >= 60000)) checked = null;
+    const currentId = email ? AccountArchive.accountId(email) : checked?.id || "";
+    return { email, currentId, identityState: currentId ? "identified" : checked ? "signedOut" : "unknown", ambiguous, revision };
+  }
+
   async function status() {
-    if (opts.readMeta) { try { record(opts.readMeta()); } catch { /* 观测读不到时只看保险库 */ } }
-    const email = currentEmail();
-    try { vault.verify(email); } catch { /* 核验失败下次再试 */ }
-    const st = await vault.status(email);
+    const st = await vault.status(identity(readMeta()).email);
+    if (!st.supported || st.busy) checked = null;
+    const { currentId, identityState, ambiguous } = record(readMeta());
     // 浮层要显示其他账号的名称 / 脱敏邮箱 / 套餐：按短 ID 与账号档案合并（档案本身只存白名单字段）
     let list = [];
     try { list = archive.list(); } catch { /* 档案读不到时只给短 ID */ }
     const byId = new Map(list.map((a) => [a.id, a]));
     // 当前账号已保存登录、却还没有头像（宿主 GetUserStatus 不带头像地址）：后台用该账号的登录补一次（每个账号每进程最多一次）
-    if (refresher && st.currentId && st.saved.some((/** @type {any} */ s) => s.id === st.currentId) && !avatars.dataUrl(st.currentId)) {
-      try { refresher.refresh({ ids: [st.currentId] }); } catch { /* 下次再补 */ }
+    if (refresher && currentId && st.saved.some((/** @type {any} */ s) => s.id === currentId) && !avatars.dataUrl(currentId)) {
+      try { refresher.refresh({ ids: [currentId] }); } catch { /* 下次再补 */ }
     }
     return {
-      ...st,
+      ...st, currentId, identityState, canVerify: st.supported && !ambiguous,
       accounts: st.saved.map((/** @type {{ id: string, savedAt: number }} */ s) => {
         const a = byId.get(s.id);
         // groups：账号档案里的额度快照（宿主采样或接口实测），浮层按额度排序 / 显示一行额度用；不含令牌
         return { id: s.id, savedAt: s.savedAt, name: a?.name || "", email: a?.email || "", plan: a?.plan || null, avatar: avatars.dataUrl(s.id), groups: Array.isArray(a?.groups) ? a.groups : [] };
       }),
-      currentAvatar: st.currentId ? avatars.dataUrl(st.currentId) : "",
+      currentAvatar: currentId ? avatars.dataUrl(currentId) : "",
       // 头像排查：是否从宿主收到过头像地址、最近一次下载失败原因（不含地址本身）
-      avatarDiag: st.currentId ? { seen: avatarSeen.has(st.currentId), error: typeof avatars.error === "function" ? avatars.error(st.currentId) : "" } : null,
+      avatarDiag: currentId ? { seen: avatarSeen.has(currentId), error: typeof avatars.error === "function" ? avatars.error(currentId) : "" } : null,
       login: login ? login.status() : null,
       // 后台刷新进度与每个账号的结果原因码（页面据此显示「接口实测」或失败原因）
       refresh: refresher ? refresher.status() : null,
@@ -115,15 +139,35 @@ function createAccountService(opts) {
 
   /** @param {string} action @param {string} [id] */
   async function action(action, id = "") {
-    const email = currentEmail();
+    const { email, currentId, identityState, ambiguous, revision } = identity(readMeta());
     let result;
-    if (action === "save") result = await vault.saveCurrent(email);
-    else if (action === "switch") result = await vault.switchTo(id, email);
-    else if (action === "restore") result = await vault.restore();
-    else if (action === "remove") {
-      // 当前登录的账号不能移除（移除后无法切回，也会让账号页与实际登录不一致）
-      const current = email ? AccountArchive.accountId(email.trim().toLowerCase()) : "";
-      result = id && id === current ? { ok: false, reason: "isCurrent" } : vault.remove(id);
+    if (action === "save") {
+      checked = null;
+      result = ambiguous ? { ok: false, reason: "noIdentity" } : await vault.saveCurrent(email);
+      if (!email && ((result.ok && result.id) || result.reason === "signedOut")) {
+        const latest = identity(readMeta());
+        if (latest.ambiguous || latest.revision !== revision || latest.email) result = { ok: false, reason: "noIdentity" };
+        else {
+          checked = { id: result.id || "", revision, at: now() };
+          if (!result.id) result = { ok: true, signedOut: true };
+        }
+      }
+    } else if ((action === "switch" || action === "remove") && identityState === "unknown") {
+      result = { ok: false, reason: "noIdentity" };
+    } else if (action === "switch") {
+      result = id && id === currentId ? { ok: false, reason: "alreadyCurrent" } : await vault.switchTo(id, email, currentId);
+      if (result.reason !== "alreadyCurrent") checked = null;
+    } else if (action === "restore") {
+      checked = null;
+      result = await vault.restore();
+    } else if (action === "remove") {
+      // 移除没有切换流程的二次核验；版本检查期间也可能换号或失去采样，写入前重读身份。
+      const st = await vault.status(email);
+      const latest = identity(readMeta());
+      if (!st.supported) result = { ok: false, reason: st.reason };
+      else if (st.busy) result = { ok: false, reason: "busy" };
+      else if (identityState !== latest.identityState || currentId !== latest.currentId) result = { ok: false, reason: "noIdentity" };
+      else result = id && id === currentId ? { ok: false, reason: "isCurrent" } : vault.remove(id);
       if (result.ok) {
         try { archive.remove(id); } catch { /* 档案写失败不影响保险库 */ }
         avatars.remove(id);
@@ -151,7 +195,9 @@ function createAccountService(opts) {
         }
       }
     }
-    try { vault.verify(currentEmail()); } catch { /* 下次再核验 */ }
+    const current = identity(meta);
+    try { vault.verify(current.email); } catch { /* 下次再核验 */ }
+    return current;
   }
 
   const archiveList = () => { try { return avatars.attach(archive.list()); } catch { return []; } };

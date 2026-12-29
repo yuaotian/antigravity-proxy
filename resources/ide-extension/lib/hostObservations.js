@@ -75,6 +75,7 @@ class HostObservations {
   constructor(now = Date.now) {
     this.now = now;
     this.sources = { ide: new Map(), desktop: new Map() };
+    this.accountRevision = { ide: 0, desktop: 0 };
     this.overflowUntil = { ide: 0, desktop: 0 };
   }
 
@@ -106,9 +107,13 @@ class HostObservations {
     s.at = this.now();
     if (isQuota) { s.groups = groups; s.quotaAt = s.at; s.quotaSeq = seq; }
     else { s.calls = subagentCalls(observation.calls); s.callsAt = s.at; s.callsSeq = seq; }
-    // 账号随观测一起保存（缺失时保留上一次）：账号不参与额度新鲜度判断，心跳不会让旧额度变新。
-    const account = quotaAccount(observation.account);
-    if (account) { s.account = account; s.accountAt = s.at; }
+    // #210：省略账号的心跳不影响身份；显式 null 清除旧身份，迟到的跨通道消息不能将其恢复。
+    if (Object.hasOwn(observation, "account") && seq > (s.accountSeq || 0)) {
+      s.account = quotaAccount(observation.account);
+      s.accountAt = s.at;
+      s.accountSeq = seq;
+      this.accountRevision[host]++;
+    }
     sources.set(key, s);
     return true;
   }
@@ -165,10 +170,11 @@ class HostObservations {
     const value = sources.values().next().value;
     const quota = this.quotaOf(value);
     // 原始账号白名单保持兼容；带分组、时间与稳定 ID 的投影统一放在 accounts 中。
-    const account = value?.account ? { ...value.account } : null;
+    // 过期账号只保留在展示列表，不能作为切换或移除操作的身份依据。
+    const account = value?.account && this.now() - value.accountAt < FRESH_MS ? { ...value.account } : null;
     const calls = host === "desktop" && value?.calls && value.calls.sessionId === sessionId && this.now() - value.callsAt < SUBAGENT_CALLS_TTL_MS
       ? { ...value.calls, sampledAt: value.callsAt } : null;
-    return { quota, subagentCalls: calls, account, accounts };
+    return { quota, subagentCalls: calls, account, accounts, accountRevision: this.accountRevision[host] };
   }
 }
 
