@@ -156,15 +156,8 @@ function createDesktopSummary(opts = {}) {
   const accountArchive = AccountArchive.createAccountArchive({ file: path.join(root(home), "account-archive.json") });
   // 切换需要客户端主程序路径与两跳重启器（server.js 注入）；未注入时保险库报告 noClient，界面只显示原因
   const accountVault = opts.accountVault || AccountVault.createAccountVault({ home, host: "desktop", getClientExe: opts.getClientExe, relaunch: opts.relaunch });
-  /** 本桥宿主当前登录账号的邮箱（页面同源 GetUserStatus 的观测）；多来源无法确定时为空 */
-  const currentEmail = () => {
-    try {
-      const m = bridge ? bridge.readHostMeta("desktop") : null;
-      return String(m?.account?.email || (Array.isArray(m?.accounts) && m.accounts.length === 1 ? m.accounts[0].email : "") || "");
-    } catch { return ""; }
-  };
   // 账号服务（与 IDE 共用）：状态合并档案与头像、保存 / 切换 / 恢复 / 移除、浏览器添加账号（联网走 server.js 注入的 fetcher 与代理）
-  const accountService = AccountService.createAccountService({ archive: accountArchive, vault: accountVault, currentEmail, home,
+  const accountService = AccountService.createAccountService({ archive: accountArchive, vault: accountVault, home,
     request: opts.fetcher, getProxy: opts.getProxy, openUrl: opts.openUrl,
     // 读状态时顺带记录当前账号（档案 + 头像），只开左下角浮层也能拿到头像
     readMeta: () => (bridge ? bridge.readHostMeta("desktop") : null),

@@ -67,6 +67,8 @@ README 里已经写了"更新后可能清理劫持文件，请重新复制"，�
 | `DllLoaded` / `DllNotLoaded` / `ChildNotInjected` | Pass / Fail / Fail | 按**模块路径是否位于该安装目录**判断，避免把 `System32\VERSION.dll` 误判成注入成功；无关的 `node.exe` 也不会算作后端子进程 |
 | `DllLoadedFromDeletedFile` | Warn | 文件已被删除，但运行中的进程还在使用内存里的旧镜像——下次启动就失效，应立刻修复 |
 | `HookInstalled` / `TunnelEstablished` / `TunnelFailed` / `HookNotObserved` / `ProcessCrashObserved` / `FakeIpRefused` | Pass / Pass / Fail / Warn / Fail / Warn | 解析 `logs\proxy-YYYYMMDD.log` |
+| `TaskTunnelUnverified` | Info | 未指定任务 PID 或没有该 PID 的隧道结果；并非连接失败，也不表示插件任务已通过 |
+| `BackendTunnelTimeout` | Fail | 对应产品的后端日志出现隧道超时（如 #224 的 502）；不能仅凭返回信息内的 `dial tcp` 认定本机直连 |
 | `BackendDirectDial` / `BackendHealthy` / `LocationRejected` | Fail / Pass / Fail | 解析 `language_server.log`；命中 location 说明该查出口 IP 而不是查注入 |
 | `RendererLoadTimeout` / `RendererLoadTimeoutHistory` | Warn / Info | `main.log` 是累积追加的，按时间戳区分"本次还有"和"历史残留"，避免修好之后仍报白屏 |
 | `SourceInsideInstallDir` | Fail | 母本放在安装目录里，会连同母本一起被更新删除 |
@@ -77,6 +79,9 @@ README 里已经写了"更新后可能清理劫持文件，请重新复制"，�
 ```powershell
 # 体检（只读，默认动作）
 powershell -ExecutionPolicy Bypass -File .\doctor.ps1
+
+# 插件命令异常：核对最近 1 小时内指定 PID 的代理日志（替换示例进程号）
+powershell -ExecutionPolicy Bypass -File .\doctor.ps1 -TaskPid 19928 -WindowHours 1
 
 # 首次部署：自动发现安装目录 + 探测本机代理端口 + 写 config.json
 powershell -ExecutionPolicy Bypass -File .\doctor.ps1 -Action Setup -ProxyPort 7897
@@ -97,7 +102,11 @@ powershell -ExecutionPolicy Bypass -File .\doctor.ps1 -Json
 首次成功部署后，脚本会把母本位置记到
 `%LOCALAPPDATA%\antigravity-proxy\doctor-state.json`，之后 `-Action Repair` 不用再带参数。
 
-退出码：`0` 健康 / `1` 需要修复 / `2` 自动修复未完成 / `3` 环境或参数问题。
+退出码：`0` 已检查项目未发现阻断性问题 / `1` 发现错误 / `2` 自动修复未完成 / `3` 环境或参数问题。
+
+**插件 CLI 超时但体检没有错误（#224）**：`inherit` 是配置而非运行结果。`DllLoaded` 统计宿主和部分后端，`TunnelEstablished` 仅表示曾建立连接，不证明具体业务请求成功。
+`-WindowHours` 默认 24，仅统计最新代理日志末尾 1500 行和对应产品 `language_server.log` 末尾 2000 行中处于窗口内且可识别时间的记录。`-TaskPid` 仅过滤代理日志的 PID 前缀，不跟踪子进程；后端错误单独报告。PID 可能被复用，需同时核对故障时间。
+若 502 仅出现在命令终端，体检不读取该输出。反馈时请附命令失败时间、耗时和脱敏错误摘要，勿上传令牌或完整命令记录。
 
 ## 6. 安全边界
 
@@ -116,4 +125,4 @@ powershell -ExecutionPolicy Bypass -File .\test-doctor.ps1
 
 全部在 `%TEMP%` 下的临时夹具内运行：用自造的最小 PE 头文件验证架构判定、
 补丁缺失、架构不匹配、哈希一致性、母本位置校验、config 保留、JSONC 容错、
-日志判读与目录隔离统计等 69 项断言，不触碰真实安装目录，也不读写注册表。
+日志时间窗口、PID 隔离、父进程成功但插件隧道超时等断言，不触碰真实安装目录，也不读写注册表。

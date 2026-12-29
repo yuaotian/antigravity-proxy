@@ -34,6 +34,40 @@ function harness(vault, archive = [card(B, false), card(C, false)]) {
 
 const vault = (over = {}) => ({ supported: true, reason: "", version: "2.38.0.0", saved: [{ id: A, savedAt: 1 }, { id: B, savedAt: 1 }], currentId: A, busy: false, last: null, backup: null, accounts: [], ...over });
 
+test("#210：身份未知时撤销原确认；核验退出后可切换，重新识别后保护当前账号", () => {
+  const p = harness(vault());
+  p.click("ac:switch:" + B);
+  p.state.accountVault = vault({ identityState: "unknown", currentId: "", canVerify: true });
+  p.state.accountMetaFailed = true;
+  p.render();
+  assert.equal(p.find("ac:confirm:" + B), undefined);
+  assert.equal(p.find("ac:remove:" + A), undefined);
+  assert.equal(p.find("ac:switch:" + A), undefined);
+  assert.match(p.text(), /Verify and save/);
+  p.click("ac:saveTop");
+  assert.deepEqual(p.last(), { type: "accountVaultAction", action: "save", id: "" });
+  p.api.onAccountVault({ action: "save", result: { ok: true, signedOut: true } });
+  p.state.accountVault = vault({ identityState: "signedOut", currentId: "" });
+  p.render();
+  assert.ok(p.find("ac:switch:" + A));
+  assert.ok(p.find("ac:switch:" + B));
+  assert.equal(p.find("ac:saveTop"), undefined);
+  p.click("ac:remove:" + B);
+  p.state.accountVault = vault({ identityState: "identified", currentId: B });
+  p.render();
+  assert.equal(p.find("ac:remove:" + B), undefined);
+  assert.equal(p.find("ac:switch:" + B), undefined);
+  assert.ok(p.find("ac:remove:" + A));
+  p.state.accountVault = vault({ currentId: "" });
+  p.render();
+  assert.equal(p.find("ac:switch:" + B), undefined, "旧桥空 ID 也不是明确退出");
+  assert.equal(p.find("ac:saveTop"), undefined, "未声明可核验时不显示保存动作");
+  p.state.accountVault = vault({ identityState: "signedOut", currentId: "", accounts: [{ id: B, name: "Stored" }] });
+  p.state.accountArchive = []; p.state.hostMeta = {};
+  p.render();
+  assert.ok(p.find("ac:switch:" + B), "无额度快照时，已退出用户仍能切换到已保存账号");
+});
+
 test("已保存的其他账号可「切换并重启」，需内联二次确认；未保存的账号只给说明、不放禁用按钮", () => {
   const p = harness(vault());
   assert.equal(p.find("ac:switch:" + B).props.disabled, false);

@@ -1694,7 +1694,9 @@
     // confirmId：哪张卡在内联确认；removeId：哪张卡的「移除」已按过一次；pending：已发出、等回执的操作
     // loginSeen：已据以刷新档案的「添加账号完成」时间（只刷新一次）
     // refreshSeen：已据以重读档案的「后台刷新完成」时间
-    const uiVault = { asked: false, confirmId: "", removeId: "", pending: "", poll: 0, loginSeen: 0, refreshSeen: 0 };
+    const uiVault = { asked: false, confirmId: "", removeId: "", pending: "", poll: 0, loginSeen: 0, refreshSeen: 0, identity: "" };
+    // #210：旧桥的空 ID 也不代表已经退出，只有确认退出后才恢复切换入口。
+    const identityUnknown = (v) => v?.identityState === "unknown" || (!v?.currentId && v?.identityState !== "signedOut");
 
     /** 宿主回执：操作结束后清掉确认态；切换进行中每 3 秒刷新一次状态，直到客户端关闭或出结果 */
     function onAccountVault(msg) {
@@ -1763,9 +1765,11 @@
       // 后台查询已保存账号的额度 / 套餐 / 头像
       if (v.refresh?.running) return line("", "spin", t("mon.g.acRefreshing"));
       if (v.busy || uiVault.pending.startsWith("switch") || uiVault.pending.startsWith("restore")) return line("", "spin", t("mon.g.acVaultBusy"));
-      if (last?.phase === "verified") return line("ok", "check", last.kind === "restore" ? t("mon.g.acVaultRestored") : t("mon.g.acVaultVerified", { name: nameOf(last.targetId) }));
       if (last?.phase === "mismatch") return line("crit", "alert", t("mon.g.acVaultMismatch"), restore);
       if (last?.phase === "failed") return line("crit", "alert", t("mon.g.acVaultFailed", { step: last.step || "—" }), last.kind === "switch" ? restore : null);
+      if (identityUnknown(v)) return line("", "info", t("mon.g.acIdentityUnknown"));
+      if (v.identityState === "signedOut") return line("", "info", t("mon.g.acVaultR_signedOut"));
+      if (last?.phase === "verified") return line("ok", "check", last.kind === "restore" ? t("mon.g.acVaultRestored") : t("mon.g.acVaultVerified", { name: nameOf(last.targetId) }));
       if (last?.phase === "cancelled") return line("", "info", t("mon.g.acVaultCancelled"));
       if (r?.ok && r.action === "save") return line("ok", "check", t("mon.g.acVaultSaved"));
       return null;
@@ -1773,10 +1777,10 @@
 
     /** 卡片底部：当前账号可保存登录；已保存的其他账号可「切换并重启」（内联二次确认）；··· 里移除 */
     function accountFoot(a, v) {
-      if (!v?.supported || !a.id) return null;
+      if (!v?.supported || !a.id || identityUnknown(v)) return null;
       const saved = Array.isArray(v.saved) && v.saved.some((s) => s.id === a.id);
       const busy = v.busy || Boolean(uiVault.pending);
-      if (uiVault.confirmId === a.id) {
+      if (!a.current && saved && uiVault.confirmId === a.id) {
         return h("div", { class: "g-account-confirm", role: "group", "aria-label": t("mon.g.acSwitch") },
           // IDE：写入后刷新窗口（agy 后台重启）；桌面：关闭并重开客户端
           h("p", { class: "g-s", text: t(ctx.host === "ide" ? "mon.g.acSwitchHintIde" : "mon.g.acSwitchHint") }),
@@ -1822,13 +1826,26 @@
         }
       }
       const vault = state.accountVault;
-      const archive = Array.isArray(state.accountArchive) ? state.accountArchive : [];
+      const archive = Array.isArray(state.accountArchive) ? state.accountArchive.slice() : [];
+      // 已保存的账号可能还没有额度快照；保留可选项，但绝不冒充实时采样。
+      for (const saved of vault?.accounts || []) {
+        if (saved.id && !archive.some((a) => a.id === saved.id)) archive.push(saved);
+      }
       const meta = state.hostMeta || {};
       const q = meta.quota;
       // 完整投影包含账号自己的分组；旧宿主仍可用 account + quota 组合显示。
       const live = Array.isArray(meta.accounts) && meta.accounts.length ? meta.accounts : meta.account ? [{ ...meta.account, groups: q?.groups || [], sampledAt: q?.sampledAt, status: q?.status }] : [];
       const combined = AccountCore?.accountViews ? AccountCore.accountViews(meta, archive) : live.concat(archive);
-      const accounts = state.accountMetaFailed ? combined.map((a) => ({ ...a, status: "stale", current: false })) : combined;
+      // 额度快照和登录身份独立。身份变化时丢弃上一次点击留下的确认，避免误操作。
+      const unknown = identityUnknown(vault);
+      const identity = vault?.supported ? (unknown ? "unknown" : vault.currentId || "signedOut") : "";
+      if (uiVault.identity !== identity) {
+        uiVault.identity = identity; uiVault.confirmId = ""; uiVault.removeId = "";
+      }
+      const accounts = combined.map((a) => ({ ...a,
+        status: state.accountMetaFailed ? "stale" : a.status,
+        current: vault?.supported ? !unknown && Boolean(a.id && a.id === vault.currentId) : !state.accountMetaFailed && a.current,
+      })).sort((a, b) => Number(b.current) - Number(a.current));
       const hasData = (q?.status === "live" || q?.status === "stale") && Array.isArray(q.groups) && q.groups.length > 0;
       const stamp = q?.sampledAt ? new Date(q.sampledAt).toLocaleString(document.documentElement.lang || undefined) : "";
       const note = state.accountMetaFailed || state.accountArchiveError ? t("mon.g.acRefreshFailed")
@@ -1880,8 +1897,8 @@
         h("div", { class: "g-bar g-account-toolbar" }, h("b", { text: t("mon.g.acArchiveTitle") }),
           h("span", { class: "g-s", text: t("mon.g.acAccountsCount", { n: accounts.length }) }), h("span", { class: "g-sp" }),
           // 保存当前登录：桌面端支持且当前账号尚未保存时显示（已保存则卡片上标「可切换」）
-          vault?.supported && vault.currentId && !currentSaved ? h("button", { type: "button", class: "g-btn", "data-f": "ac:saveTop", disabled: vault.busy || Boolean(uiVault.pending),
-            title: t("mon.g.acAddHint"), on: { click: () => vaultAct("save") } }, ic("check"), t("mon.g.acSaveCurrent")) : null,
+          vault?.supported && (unknown ? vault.canVerify === true : vault.currentId && !currentSaved) ? h("button", { type: "button", class: "g-btn", "data-f": "ac:saveTop", disabled: vault.busy || Boolean(uiVault.pending),
+            title: t(unknown ? "mon.g.acIdentityUnknown" : "mon.g.acAddHint"), on: { click: () => vaultAct("save") } }, ic("check"), t(unknown ? "mon.g.acVerifySave" : "mon.g.acSaveCurrent")) : null,
           addBtn,
           h("button", { type: "button", class: "g-btn", "data-f": "ac:refreshArchive", title: t("mon.refresh"), "aria-label": t("mon.refresh"), on: { click: refresh } }, ic("refresh")),
           h("details", { class: "g-account-menu", open: archiveMenuOpen || undefined, on: { toggle: (e) => { if (e.currentTarget.isConnected) archiveMenuOpen = e.currentTarget.open; } } },

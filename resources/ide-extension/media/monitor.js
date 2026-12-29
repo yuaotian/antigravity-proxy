@@ -996,7 +996,11 @@
         state.accountMetaFailed = !msg.hostMeta;
         if (msg.hostMeta) state.hostMeta = msg.hostMeta;
         else if (state.hostMeta) state.hostMeta = { ...state.hostMeta, subagentCalls: null };
-        if (state.page === "ac") post({ type: "getAccountArchive" });
+        if (state.page === "ac") {
+          post({ type: "getAccountArchive" });
+          // #210：身份和额度分别取数，采样恢复或失效后也要更新当前账号保护。
+          post({ type: "getAccountVault" });
+        }
         if (state.selectedChildId && !state.hostMeta?.subagentCalls?.rows.some((r) => r.id === state.selectedChildId)) state.selectedChildId = "";
         scheduleBackgroundRender();
         break;
@@ -1082,9 +1086,9 @@
         scheduleBackgroundRender();
         break;
       case "accountVaultUpdate":
-        // 切换状态取不到（旧版服务端）时保留上一份；回执只保留最近一次操作的
+        // 状态取不到时保留快照，但不能继续按上一次的身份开放写操作。
         if (msg.vault && typeof msg.vault === "object") state.accountVault = msg.vault;
-        else if (state.accountVault === undefined) state.accountVault = null;
+        else state.accountVault = null;
         // reload：IDE 切换已写入资料，宿主即将刷新窗口（账号页显示「正在刷新」）
         if (msg.result) state.accountVaultResult = { action: String(msg.action || ""), ok: msg.result.ok === true, reason: String(msg.result.reason || ""), reload: msg.result.reload === true };
         Pages?.onAccountVault?.(msg);

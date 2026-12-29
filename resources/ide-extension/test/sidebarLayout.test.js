@@ -168,6 +168,22 @@ test("桌面入口：增量状态只刷新卡片；检查中防连点，翻译�
   agy.click(); assert.equal(view.messages.at(-1).action, "openAgyTerminal"); assert.equal(view.messages.at(-1).mode, "internal");
 });
 
+test("#210：IDE 侧栏身份未知时不列其他账号，明确退出后才开放切换", () => {
+  const view = mount("sidebar");
+  view.send({ type: "init" });
+  const id = "aaaaaaaaaaaaaaaa";
+  const vault = { supported: true, currentId: "", identityState: "unknown", canVerify: true, accounts: [{ id, name: "Me" }] };
+  view.send({ type: "account", view: { vault } });
+  const find = (key) => view.find(".sb-acc-card").querySelectorAll("button").find((b) => b.dataset.f === key);
+  find("acc-open").click();
+  assert.equal(find("acc-to-" + id), undefined);
+  find("acc-save").click();
+  assert.equal(view.messages.at(-1).action, "save");
+  view.send({ type: "account", view: { vault: { ...vault, identityState: "signedOut" } } });
+  assert.ok(find("acc-to-" + id));
+  assert.equal(find("acc-save"), undefined);
+});
+
 test("侧栏账号卡：头像角标、两项周限、展开其他账号后二次确认再切换；添加账号发出 login", () => {
   const view = mount("sidebar");
   view.send({ type: "init" });

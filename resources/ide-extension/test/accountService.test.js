@@ -232,8 +232,8 @@ test("账号服务：状态合并档案名称与头像；读到宿主账号时�
     saveStored: async (json) => ({ ok: true, id: accountId(json.id_token_email) }),
     remove: () => ({ ok: true }),
   };
-  const meta = { accounts: [{ name: "Alice", email: "a@example.com", avatarUrl: "https://lh3.googleusercontent.com/a/a", plan: { id: "g1-ultra-tier" }, groups: [], sampledAt: 5 }] };
-  const svc = createAccountService({ archive, vault, avatars, currentEmail: () => "a@example.com", readMeta: () => meta,
+  const meta = { account: { email: "a@example.com" }, accounts: [{ name: "Alice", email: "a@example.com", avatarUrl: "https://lh3.googleusercontent.com/a/a", plan: { id: "g1-ultra-tier" }, groups: [], sampledAt: 5 }] };
+  const svc = createAccountService({ archive, vault, avatars, readMeta: () => meta,
     login: { status: () => ({ phase: "idle" }), start: async () => ({ ok: true }), cancel: () => ({ ok: true }), dispose: () => {} } });
   const st = await svc.status();
   assert.deepEqual(ensured, [[A, "https://lh3.googleusercontent.com/a/a"]], "状态读取时顺带补当前账号头像");
@@ -246,9 +246,101 @@ test("账号服务：状态合并档案名称与头像；读到宿主账号时�
   assert.equal((await svc.action("remove", A)).result.reason, "isCurrent");
   assert.equal((await svc.action("nope")).result.reason, "action");
   // 浏览器登录回调：保险库保存后补档案（已有账号不覆盖套餐）
-  const svc2 = createAccountService({ archive, vault, avatars, currentEmail: () => "", request: async () => ({ status: 500, body: Buffer.alloc(0) }), openUrl: () => {} });
+  const svc2 = createAccountService({ archive, vault, avatars, readMeta: () => null, request: async () => ({ status: 500, body: Buffer.alloc(0) }), openUrl: () => {} });
   assert.equal((await svc2.status()).login.phase, "idle", "有联网能力时提供浏览器登录");
   svc2.dispose();
+});
+
+test("#210：无采样时不猜测身份，显式核验只能短暂确认当前账号或已退出", async () => {
+  const home = tmp(), A = accountId("a@example.com"), B = accountId("b@example.com");
+  const archive = createAccountArchive({ file: path.join(home, "archive.json") });
+  let now = 1000, meta = { account: null, accounts: [], accountRevision: 1 };
+  let check = { ok: true, id: A };
+  const writes = [];
+  const vault = {
+    verify: () => null,
+    status: async (email) => ({ supported: true, saved: [{ id: A }, { id: B }], currentId: email ? accountId(email) : "" }),
+    saveCurrent: async () => { writes.push("save"); return check; },
+    switchTo: async (id, email, expected) => { writes.push(["switch", id, expected]); return { ok: true }; },
+    remove: (id) => { writes.push(["remove", id]); return { ok: true }; },
+  };
+  const svc = createAccountService({ home, archive, vault, readMeta: () => meta, now: () => now });
+  const identity = async () => { const s = await svc.status(); return [s.identityState, s.currentId]; };
+  assert.deepEqual(await identity(), ["unknown", ""]);
+  assert.equal((await svc.status()).canVerify, true);
+  for (const action of ["switch", "remove"]) assert.equal((await svc.action(action, B)).result.reason, "noIdentity");
+  assert.deepEqual(writes, []);
+  await svc.action("save");
+  assert.deepEqual(await identity(), ["identified", A]);
+  assert.equal((await svc.action("remove", A)).result.reason, "isCurrent");
+  assert.equal((await svc.action("switch", A)).result.reason, "alreadyCurrent");
+  now += 60000;
+  assert.equal((await svc.action("remove", B)).result.reason, "noIdentity", "不能凭过期的页面状态移除");
+  assert.deepEqual(writes, ["save"]);
+  await svc.action("save");
+  meta.accountRevision++;
+  assert.deepEqual(await identity(), ["unknown", ""], "显式失效的宿主观测撤销核验快照");
+  check = { ok: false, reason: "signedOut" };
+  const signedOut = await svc.action("save");
+  assert.deepEqual(signedOut.result, { ok: true, signedOut: true });
+  assert.deepEqual(await identity(), ["signedOut", ""]);
+  assert.equal((await svc.action("switch", B)).result.ok, true);
+  assert.deepEqual(writes.at(-1), ["switch", B, ""]);
+  assert.deepEqual(await identity(), ["unknown", ""]);
+  check = { ok: false, reason: "readFailed" };
+  assert.equal((await svc.action("save")).result.reason, "readFailed");
+  assert.deepEqual(await identity(), ["unknown", ""]);
+  meta = { account: { email: "B@EXAMPLE.COM" } };
+  assert.deepEqual(await identity(), ["identified", B]);
+  assert.equal((await svc.action("remove", B)).result.reason, "isCurrent");
+  assert.equal((await svc.action("remove", A)).result.ok, true);
+  assert.deepEqual(writes.at(-1), ["remove", A]);
+});
+
+test("#210：歧义桥、多来源、过期快照和采样异常均不选取列表首项", async () => {
+  const { currentCard } = require("../../shared/account-service.js");
+  const home = tmp(), archive = createAccountArchive({ file: path.join(home, "archive.json") });
+  const a = { email: "a@example.com" }, b = { email: "b@example.com" };
+  for (const meta of [
+    { quota: { status: "unavailable", groups: [], sampledAt: null }, subagentCalls: null },
+    { accounts: [a] },
+    { quota: { status: "ambiguous" }, accounts: [a] },
+    { quota: { status: "split" }, accounts: [a, b] },
+    { account: a, accounts: [b] },
+    { account: null, accounts: [b] },
+    null,
+  ]) {
+    const svc = createAccountService({ home, archive, vault: { verify() {}, status: async () => ({ supported: true, saved: [] }) },
+      readMeta: () => { if (!meta) throw new Error("bridge down"); return meta; } });
+    assert.equal(currentCard(meta), null);
+    assert.equal((await svc.status()).identityState, "unknown");
+    assert.equal((await svc.status()).canVerify, false);
+    for (const action of ["save", "remove", "switch"]) assert.equal((await svc.action(action, accountId(a.email))).result.reason, "noIdentity");
+  }
+});
+
+test("#210：移除前重新检查版本、忙状态和最新观测；核验中若身份变化则不沿用旧结果", async () => {
+  const home = tmp(), archive = createAccountArchive({ file: path.join(home, "archive.json") });
+  let meta = { account: null, accountRevision: 1 }, beforeStatus = () => {};
+  const st = { supported: true, busy: false, saved: [] };
+  const id = accountId("a@example.com");
+  const vault = {
+    verify() {},
+    status: async () => { beforeStatus(); return st; },
+    saveCurrent: async () => { meta.accountRevision++; return { ok: true, id }; },
+    remove: () => assert.fail("拒绝时不写保险库或档案"),
+  };
+  const svc = createAccountService({ home, archive, vault, readMeta: () => meta });
+  assert.equal((await svc.action("save")).result.reason, "noIdentity");
+  assert.equal((await svc.status()).identityState, "unknown");
+  meta = { account: { email: "b@example.com" } };
+  st.busy = true;
+  assert.equal((await svc.action("remove", id)).result.reason, "busy");
+  Object.assign(st, { supported: false, busy: false, reason: "unverifiedVersion" });
+  assert.equal((await svc.action("remove", id)).result.reason, "unverifiedVersion");
+  Object.assign(st, { supported: true, reason: "" });
+  beforeStatus = () => { meta = { account: null, accountRevision: 2 }; };
+  assert.equal((await svc.action("remove", id)).result.reason, "noIdentity");
 });
 
 test("后台刷新已保存账号：刷新令牌 → 套餐与项目 → 额度 → 头像，写入档案；令牌只在内存里", async () => {

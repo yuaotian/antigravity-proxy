@@ -34,7 +34,10 @@
     （改前备份到 %LOCALAPPDATA%\antigravity-proxy\config-backups，最多保留 10 份）。
 
 .PARAMETER WindowHours
-    日志比对窗口（小时），默认 24。
+    代理、后端日志比对窗口（小时），默认 24。
+
+.PARAMETER TaskPid
+    只统计该 PID 在窗口内的代理日志，不据此推断父子进程或业务请求的结果。
 
 .PARAMETER Json
     以 JSON 输出体检结果，便于其它工具或 CI 消费。
@@ -68,10 +71,11 @@ param(
     [string]$ProxyType = "",
     [switch]$OverwriteConfig,
     [switch]$Yes,
-    [int]$WindowHours = 24,
+    [ValidateRange(1, 8760)][int]$WindowHours = 24,
     [switch]$Json,
     [switch]$NoRun,
-    [switch]$SkipExtension
+    [switch]$SkipExtension,
+    [ValidateRange(0, 2147483647)][int]$TaskPid = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -105,6 +109,7 @@ $script:CliExeNames = @("agy.exe")
 # language_server_windows_x64 保留旧版兼容。
 $script:HostProcessNames = @("Antigravity", "Antigravity IDE", "agy")
 $script:ChildProcessNames = @("language_server", "language_server_windows_x64", "node")
+$script:TunnelTimeoutPattern = '(?:i/o timeout|timed out|deadline exceeded)\s*\(tunnel\s+'
 
 # ---------------------------------------------------------------------------
 # 输出与基础工具
@@ -600,10 +605,10 @@ function Confirm-Choice {
 }
 
 function Get-TimeFromLine {
-    param([string]$Line)
+    param([string]$Line, [datetime]$Now = [datetime]::Now)
     if ($Line -match '(?<y>\d{4})-(?<mo>\d{2})-(?<d>\d{2})[ T](?<h>\d{2}):(?<mi>\d{2}):(?<s>\d{2})') {
         try {
-            return New-Object DateTime(
+            return [datetime]::new(
                 [int]$Matches['y'], [int]$Matches['mo'], [int]$Matches['d'],
                 [int]$Matches['h'], [int]$Matches['mi'], [int]$Matches['s'])
         } catch { return $null }
@@ -611,8 +616,10 @@ function Get-TimeFromLine {
     # language_server.log 的 klog 形式: E1015 19:29:32.694
     if ($Line -match '[EWIF](?<mo>\d{2})(?<d>\d{2})\s+(?<h>\d{2}):(?<mi>\d{2}):(?<s>\d{2})') {
         try {
-            $year = (Get-Date).Year
-            return New-Object DateTime(
+            # klog 省略年份。跨年体检时，上一年 12 月的尾日志仍可能在窗口内。
+            $year = $Now.Year
+            if ($Now.Month -eq 1 -and [int]$Matches['mo'] -eq 12) { $year-- }
+            return [datetime]::new(
                 $year, [int]$Matches['mo'], [int]$Matches['d'],
                 [int]$Matches['h'], [int]$Matches['mi'], [int]$Matches['s'])
         } catch { return $null }
@@ -933,6 +940,18 @@ function Get-LastHitTime {
     return $latest
 }
 
+# #224：以每行时间为准，不能因日志被其它进程续写就把历史成功当作本次请求的证据。
+function Select-WindowLogLines {
+    param([string[]]$Lines, [int]$ProcessId = 0)
+    $now = Get-Date
+    $since = $now.AddHours(-$WindowHours)
+    foreach ($line in $Lines) {
+        if ($ProcessId -and $line -notmatch "^\[[^\]]+\]\s*\[PID:$ProcessId\]") { continue }
+        $stamp = Get-TimeFromLine $line -Now $now
+        if ($stamp -and $stamp -ge $since -and $stamp -le $now) { $line }
+    }
+}
+
 function Test-ProxyLogs {
     param([string]$BaseDir)
     Write-Section "代理侧日志"
@@ -949,18 +968,20 @@ function Test-ProxyLogs {
         return $false
     }
 
-    $logItem = $items[0]
+    $logItem = $items | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $logAgeMinutes = [int]((Get-Date) - $logItem.LastWriteTime).TotalMinutes
-    $lines = Read-FileTail -Path $logItem.FullName -Lines 1500
+    $tail = @(Read-FileTail -Path $logItem.FullName -Lines 1500)
+    $lines = @(Select-WindowLogLines $tail -ProcessId $TaskPid)
+    $scope = if ($TaskPid) { "PID $TaskPid" } else { '本安装目录的进程' }
     Add-Finding -Level "Info" -Code "ProxyLogFile" `
-        -Message ("读取 {0}（{1} 行，{2} 分钟前写入）" -f $logItem.Name, $lines.Count, $logAgeMinutes)
+        -Message ("读取 {0}（{1} 行，{2} 分钟前写入），{3} 最近 {4} 小时内有 {5} 行。" -f $logItem.Name, $tail.Count, $logAgeMinutes, $scope, $WindowHours, $lines.Count)
+    if (-not $lines.Count) { return $false }
 
     $hookOk = (Measure-LineHits $lines "所有 API Hook 安装成功|Hook 安装成功") -gt 0
     $hookBad = (Measure-LineHits $lines "Hook 安装失败|MinHook 初始化失败|安装 Hook 失败") -gt 0
     $tunnelOk = (Measure-LineHits $lines "隧道建立成功|代理隧道就绪") -gt 0
-    $tunnelBad = (Measure-LineHits $lines "隧道建立失败|握手失败") -gt 0
-    $fakeIpRefused = ((Measure-LineHits $lines "actively refused|连接被拒绝|积极拒绝") -gt 0 -and
-        (Measure-LineHits $lines "198\.1[89]\.") -gt 0)
+    $tunnelBad = (Measure-LineHits $lines "隧道建立失败|握手失败|$script:TunnelTimeoutPattern") -gt 0
+    $fakeIpRefused = (Measure-LineHits $lines '^(?=.*198\.1[89]\.)(?=.*(?:actively refused|连接被拒绝|积极拒绝))') -gt 0
     $crash = (Measure-LineHits $lines "0xc0000409|0xc0e90007") -gt 0
 
     if ($hookBad) {
@@ -968,16 +989,16 @@ function Test-ProxyLogs {
             -Hint "按 docs/host-network-hook-regression-fix.md 排查，并确认 DLL 与主程序架构一致。"
     } elseif ($hookOk) {
         Add-Finding -Level "Pass" -Code "HookInstalled" -Message "日志显示网络 Hook 已安装。"
-    } else {
+    } elseif (-not $TaskPid) {
         Add-Finding -Level "Warn" -Code "HookNotObserved" -Message "日志中没有 Hook 安装成功记录。" `
             -Hint "确认 version.dll 与 config.json 来自同一次构建，并完全退出后重启 Antigravity。"
     }
 
     if ($tunnelBad) {
-        Add-Finding -Level "Fail" -Code "TunnelFailed" -Message "日志显示代理隧道建立失败。" `
-            -Hint "核对 config.json 的 proxy.host / proxy.port / proxy.type 与代理软件实际监听端口。"
+        Add-Finding -Level "Fail" -Code "TunnelFailed" -Message "$scope 有隧道失败记录。" `
+            -Hint "核对失败时间、代理状态和目标服务响应。"
     } elseif ($tunnelOk) {
-        Add-Finding -Level "Pass" -Code "TunnelEstablished" -Message "日志显示代理隧道建立成功。"
+        Add-Finding -Level "Pass" -Code "TunnelEstablished" -Message "$scope 曾建立代理隧道；此记录不代表具体请求成功。"
     }
 
     if ($crash) {
@@ -990,43 +1011,53 @@ function Test-ProxyLogs {
             -Hint "FakeIP 映射未命中会出现该症状（Issue #154），可先把 fake_ip.enabled 设为 false 验证。"
     }
 
-    return ($hookOk -and $tunnelOk)
+    return ($hookOk -and $tunnelOk -and -not ($hookBad -or $tunnelBad -or $crash))
 }
 
 function Test-AppLogs {
-    param([bool]$PatchLoaded)
+    param([bool]$PatchLoaded, [string]$Product = 'desktop')
+    # 桌面、IDE 与独立 CLI 使用不同宿主，不能用桌面后端日志替其它产品下结论。
+    $roots = switch ($Product) {
+        'desktop' { Join-Path $env:APPDATA 'Antigravity\logs' }
+        'ide' {
+            Join-Path $env:APPDATA 'Antigravity IDE\logs'
+            Join-Path ([Environment]::GetFolderPath('UserProfile')) '.antigravity-ide\logs'
+        }
+        default { return }
+    }
     Write-Section "Antigravity 侧日志"
-
-    $roots = @(
-        (Join-Path $env:APPDATA "Antigravity\logs"),
-        (Join-Path $env:APPDATA "Antigravity IDE\logs"),
-        (Join-Path ([Environment]::GetFolderPath('UserProfile')) ".antigravity-ide\logs")
-    )
     $logDir = $roots | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if (-not $logDir) {
         Add-Finding -Level "Info" -Code "AppLogMissing" -Message "未找到 Antigravity 日志目录，跳过日志比对。"
         return
     }
 
-    # language_server.log 每次启动会重写，因此它反映的是当前会话的真实网络状态；
-    # main.log 是累积追加的，必须按时间判断，否则修复成功后仍会被历史错误误导。
+    # language_server.log 可来自上次启动；main.log 是累积追加的，独立按半小时判断。
     $lsLogPath = Join-Path $logDir "language_server.log"
     $mainLogPath = Join-Path $logDir "main.log"
 
     if (Test-FileExists $lsLogPath) {
         $lsItem = Get-Item -LiteralPath $lsLogPath
         $lsAgeMinutes = [int]((Get-Date) - $lsItem.LastWriteTime).TotalMinutes
-        $lsLines = Read-FileTail -Path $lsLogPath -Lines 2000
+        $lsLines = @(Select-WindowLogLines (Read-FileTail -Path $lsLogPath -Lines 2000))
         Add-Finding -Level "Info" -Code "BackendLogFile" `
-            -Message ("读取 language_server.log（{0} 行，{1} 分钟前写入）" -f $lsLines.Count, $lsAgeMinutes)
+            -Message ("language_server.log 最近 {0} 小时内有 {1} 行，{2} 分钟前写入；不按任务 PID 归因。" -f $WindowHours, $lsLines.Count, $lsAgeMinutes)
 
-        $directDial = Measure-LineHits $lsLines "dial tcp \d+\.\d+\.\d+\.\d+:443"
-        $oauthFail = Measure-LineHits $lsLines "Failed to get OAuth token"
-        $backendTimeout = Measure-LineHits $lsLines "connectex|connection attempt failed|由于连接方在一段时间后"
+        # #224：隧道错误里的 dial tcp 是上游返回的错误文本，不证明本地后端在直连。
+        $tunnelTimeouts = Measure-LineHits $lsLines $script:TunnelTimeoutPattern
+        $otherLines = $lsLines -notmatch $script:TunnelTimeoutPattern
+        $directDial = Measure-LineHits $otherLines "dial tcp \d+\.\d+\.\d+\.\d+:443"
+        $oauthFail = Measure-LineHits $otherLines "Failed to get OAuth token"
+        $backendTimeout = Measure-LineHits $otherLines "connectex|connection attempt failed|由于连接方在一段时间后"
+        if ($tunnelTimeouts) {
+            Add-Finding -Level "Fail" -Code "BackendTunnelTimeout" `
+                -Message ("后端日志出现 {0} 条隧道超时记录。" -f $tunnelTimeouts) `
+                -Hint '请按故障时间核对任务报错和代理日志；其它连接成功不能排除此故障。'
+        }
 
         if ($directDial -gt 0 -or $oauthFail -gt 0) {
             Add-Finding -Level "Fail" -Code "BackendDirectDial" `
-                -Message ("当前会话内后端直连 Google 失败 {0} 次（dial tcp / 取 OAuth token）。" -f [Math]::Max($directDial, $oauthFail)) `
+                -Message ("时间窗口内后端连接失败 {0} 次（dial tcp / 取 OAuth token）。" -f [Math]::Max($directDial, $oauthFail)) `
                 -Hint "language_server.exe 是 Go 进程，只读环境变量、不读 Windows 系统代理，必须由补丁接管才会走代理。"
             if (-not $PatchLoaded) {
                 Add-Verdict "后端在直连 Google：补丁缺失或未被加载，这就是主页白屏 / 无法登录的直接原因。"
@@ -1035,9 +1066,9 @@ function Test-AppLogs {
             }
         } elseif ($backendTimeout -gt 0) {
             Add-Finding -Level "Warn" -Code "BackendTimeout" `
-                -Message ("当前会话内有 {0} 条后端连接超时记录。" -f $backendTimeout)
-        } else {
-            Add-Finding -Level "Pass" -Code "BackendHealthy" -Message "后端日志没有直连或超时记录。"
+                -Message ("时间窗口内有 {0} 条后端连接超时记录。" -f $backendTimeout)
+        } elseif ($lsLines.Count -and -not $tunnelTimeouts) {
+            Add-Finding -Level "Pass" -Code "BackendHealthy" -Message "在所查后端日志中未发现直连或超时记录。"
         }
 
         $locationBlock = Measure-LineHits $lsLines "User location is not supported"
@@ -1202,7 +1233,7 @@ function Test-ConfigContent {
     }
     if ([string]$config.child_injection_mode -eq "inherit") {
         Add-Finding -Level "Info" -Code "ChildInjectionInherit" `
-            -Message "child_injection_mode = inherit，会注入所有子进程。" `
+            -Message "child_injection_mode = inherit 是配置意图，不代表每个子进程均已加载补丁。" `
             -Hint "范围偏大，推荐 filtered 并显式列出关键进程。"
     }
 
@@ -1212,7 +1243,7 @@ function Test-ConfigContent {
     if (-not $injectionMode) { $injectionMode = "filtered" }
     if ($targets.Count -eq 0) {
         Add-Finding -Level "Info" -Code "TargetProcessesEmpty" `
-            -Message "target_processes 为空，按默认行为注入全部子进程。"
+            -Message "target_processes 为空，未按进程名限定目标；实际加载情况以运行状态为准。"
     } elseif ($injectionMode -eq "filtered") {
         $covered = @($targets | Where-Object { ([string]$_).ToLowerInvariant().Contains("language_server") })
         if ($covered.Count -eq 0) {
@@ -2091,7 +2122,7 @@ function Complete-TargetReport {
         $fail = Get-LevelCount "Fail"
         $warn = Get-LevelCount "Warn"
         if ($fail -eq 0 -and $warn -eq 0) {
-            Write-Host "  一切正常：补丁已部署、进程已加载、代理隧道可用。" -ForegroundColor Green
+            Write-Host "  已检查项目未发现错误，不代表具体业务请求成功。" -ForegroundColor Green
         } elseif ($fail -eq 0) {
             Write-Host "  未发现阻断性问题，存在需要留意的告警。" -ForegroundColor Green
         } else {
@@ -2157,7 +2188,7 @@ function Invoke-Diagnose {
                     Add-Verdict "补丁文件已丢失、旧副本仍在内存里运行：趁现在还能用，立刻运行 -Action Repair 补回文件。"
                 } else {
                     Add-Finding -Level "Pass" -Code "DllLoaded" `
-                        -Message ("补丁已被 {0} 个主进程、{1} 个子进程加载。" -f $state.HostInjected, $state.ChildInjected)
+                        -Message ("已检查的进程中，{0} 个主进程和 {1} 个后端子进程加载了补丁；未检查插件命令终端。" -f $state.HostInjected, $state.ChildInjected)
                 }
             }
             if (-not $state.EnumerateOk) {
@@ -2169,7 +2200,13 @@ function Invoke-Diagnose {
 
         $loadedHealthy = (Get-CodeCount "DllLoaded" -Level "Pass") -gt 0
         [void](Test-ProxyLogs $dir)
-        [void](Test-AppLogs -PatchLoaded $loadedHealthy)
+        if (-not $TaskPid -or ((Get-CodeCount 'TunnelEstablished') + (Get-CodeCount 'TunnelFailed')) -eq 0) {
+            $reason = if ($TaskPid) { "所查日志中没有 PID $TaskPid 的隧道结果" } else { '未指定任务 PID' }
+            Add-Finding -Level 'Info' -Code 'TaskTunnelUnverified' `
+                -Message "$reason，插件 CLI 任务的隧道状态未验证。" `
+                -Hint '复现后可用 -TaskPid <进程号> -WindowHours 1 核对。请保留任务时间和脱敏报错，体检不读取终端输出。'
+        }
+        [void](Test-AppLogs -PatchLoaded $loadedHealthy -Product $product)
 
         if ([string]::IsNullOrWhiteSpace($srcDir) -and (Get-CodeCount "PatchMissing" -Level "Fail") -gt 0) {
             Add-Finding -Level "Warn" -Code "NoLocalSourceCopy" `
