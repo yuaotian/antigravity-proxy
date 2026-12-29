@@ -537,6 +537,14 @@
     "Claude Opus 5.5": price(4, 0.2, 20),
   });
 
+  // 桌面客户端记录的模型名省略代数（如 "Gemini Neon (High)"）；未单独配置别名时继承对应原型号的最终价目
+  const PRICE_ALIASES = Object.freeze({
+    "gemini-carbon": "gemini-4-carbon",
+    "gemini-argon": "gemini-4-argon",
+    "gemini-neon": "gemini-4-neon",
+    "gemini-hydrogen": "gemini-4-hydrogen",
+  });
+
   /**
    * 校验用户自定义价目（不含内置项）：最多 64 条、名称最长 80 字符、数值非负。
    * 读取设置（sanitizeConfig）与写回设置（扩展宿主 updateSummaryConfig）共用这一份校验，避免两处口径漂移。
@@ -576,7 +584,18 @@
     }
     // 合并内置默认价目：用户项在前、同步项居中、默认项在后（priceFor 按键顺序命中，同名时靠前者优先）；归一化后与前者同名的默认项直接跳过
     for (const [k, v] of Object.entries(DEFAULT_PRICES)) {
-      if (!taken.has(normPriceKey(k))) prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output };
+      if (!taken.has(normPriceKey(k))) { prices[k] = { input: v.input, cacheRead: v.cacheRead, output: v.output }; taken.add(normPriceKey(k)); }
+    }
+    // 显式别名：未单独配置别名时，继承对应原型号经过用户/同步/内置合并后的最终价目
+    const byNorm = new Map(Object.entries(prices).map(([k, v]) => [normPriceKey(k), v]));
+    for (const [alias, canonical] of Object.entries(PRICE_ALIASES)) {
+      const aliasKey = normPriceKey(alias);
+      if (taken.has(aliasKey)) continue;
+      const target = byNorm.get(normPriceKey(canonical));
+      if (target) {
+        prices[alias] = { input: target.input, cacheRead: target.cacheRead, output: target.output };
+        taken.add(aliasKey);
+      }
     }
     return {
       enabled: r.enabled !== false,
