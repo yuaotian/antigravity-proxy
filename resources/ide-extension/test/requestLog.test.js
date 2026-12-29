@@ -121,6 +121,54 @@ test("脱敏：Bearer / sk- / apiKey / api-key 头整条替换，记录里不残
   assert.ok(item.res.text.includes("结果"));
 });
 
+test("#228：认证头先脱敏整段，普通 Basic 说明、相邻参数和下一行保留", () => {
+  for (const header of ["Authorization: Bearer ab", "proxy-authorization=basic A+/=", "AUTHORIZATION:\tBasic\tZg==", "X-Api-Key: Bearer abcd", 'Authorization: Basic "AUTH_MARK"']) {
+    assert.equal(Log.redact("curl -H '" + header + "' URL"), "curl -H '[已脱敏]' URL");
+  }
+  assert.equal(Log.redact("Basic setup and Basic authentication"), "Basic setup and Basic authentication");
+  assert.equal(Log.redact("Cookie: sid=ONE; pref=TWO; auth=THREE\r\nAccept: text/plain"), "[已脱敏]\r\nAccept: text/plain");
+  assert.equal(Log.redact("Set-Cookie: sid=ONE; Path=/; HttpOnly\nOK"), "[已脱敏]\nOK");
+  for (const quote of ['"', "'"]) {
+    const command = "curl -H " + quote + "Cookie: sid=ONE; b=TWO" + quote + " URL";
+    const expected = "curl -H " + quote + "[已脱敏]" + quote + " URL";
+    assert.equal(Log.redact(command), expected);
+    assert.equal(JSON.parse(Log.redact(JSON.stringify({ command }))).command, expected);
+  }
+  assert.equal(Log.redact('Cookie: sid="ONE"; b=TWO'), "[已脱敏]");
+  assert.equal(Log.redact("password: PASS next"), "[已脱敏] next");
+  const prompt = JSON.stringify({ text: "Cookie: sid=ONE; auth=TWO", next: "Basic setup" });
+  assert.deepEqual(JSON.parse(Log.redact(prompt)), { text: "[已脱敏]", next: "Basic setup" });
+  const headers = JSON.stringify({ Authorization: "Basic AUTH_MARK", Cookie: "sid=ONE; auth=TWO", password: 'foo"PASS' });
+  const serialized = JSON.stringify({ prompt: headers, model: "keep" });
+  for (const raw of [headers, serialized, "prompt: " + serialized, '{"Authorization":"Basic AUTH_MARK', serialized.slice(0, serialized.indexOf("PASS") + 4)]) {
+    const out = Log.redact(raw);
+    assert.doesNotMatch(out, /AUTH_MARK|ONE|TWO|PASS/);
+    assert.match(out, /已脱敏/);
+    if (raw.includes("keep")) assert.match(out, /keep/);
+  }
+});
+
+test("#228：请求与响应四处正文写入前脱敏，检查 JSONL 原文、摘要和详情", () => {
+  const home = tmpDir("agp-reqlog-auth-");
+  const book = Log.createRequestLog({ home, now: () => T0 });
+  for (const [id, scheme] of [[ID1, "Bearer"], [ID2, "Basic"]]) {
+    const auth = "Authorization: " + scheme + " SYNTHETIC_AUTH_123+/=";
+    const text = auth + "\r\nCookie: sid=SYNTHETIC_FIRST; theme=SYNTHETIC_LAST\nBasic setup";
+    book.append(rec({ id, req: { system: text, messages: [{ role: "user", content: text }], body: JSON.stringify({ prompt: text }) }, res: { text } }));
+    const item = book.item(TODAY, id);
+    for (const value of [item.req.system, item.req.messages[0].content, item.req.body, item.res.text]) {
+      assert.doesNotMatch(value, /SYNTHETIC_/);
+      assert.match(value, /Basic setup/);
+      assert.match(value, /已脱敏/);
+    }
+  }
+  for (const dir of [book.dir, book.metadataDir]) {
+    const raw = fs.readFileSync(path.join(dir, TODAY + ".jsonl"), "utf8");
+    assert.equal(raw.trim().split("\n").length, 2);
+    assert.doesNotMatch(raw, /SYNTHETIC_/);
+  }
+});
+
 test("正文保留 7 天、摘要保留 30 天：清理旧正文前补齐旧版元数据", () => {
   const home = tmpDir("agp-reqlog-keep-");
   let t = T0;

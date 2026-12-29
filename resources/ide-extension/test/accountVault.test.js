@@ -42,10 +42,12 @@ const unfake = (buf) => Buffer.from(buf.toString("utf8").slice(2), "base64").toS
 
 function setup(over = {}) {
   const home = tmpHome();
+  const exe = path.join(home, "Antigravity.exe");
+  fs.writeFileSync(exe, "fixture");
   const state = { calls: [], version: "2.38.0.0", keyring: token("a@example.com"), relaunched: [], ...over };
   let t = 1_000_000;
   const vault = Vault.createAccountVault({ home, platform: "win32", host: over.host || "desktop", now: () => t, runPs: fakePs(state),
-    getClientExe: () => "C:\\Apps\\Antigravity.exe", relaunch: async (exe, hooks) => { state.relaunched.push({ exe, hooks }); return { ok: state.relaunchOk !== false }; } });
+    getClientExe: () => exe, relaunch: async (exe, hooks) => { state.relaunched.push({ exe, hooks }); return { ok: state.relaunchOk !== false }; } });
   return { home, state, vault, tick: (ms) => { t += ms; }, file: (name) => path.join(vault.dir, name) };
 }
 
@@ -72,6 +74,49 @@ test("门禁：没有 agy 的 IDE、非 Windows、未核验版本均不支持，
   assert.equal(s.reason, "unverifiedVersion");
   assert.equal((await other.vault.saveCurrent("a@example.com")).reason, "unverifiedVersion");
   assert.equal(other.state.calls.some((c) => c.includes("[AgpCred]::Read(")), false, "未核验版本不读取登录资料");
+});
+
+test("#214：版本读取失败可重试，原路径升级时废弃旧版本，未核验不操作登录资料", async () => {
+  const home = tmpHome();
+  const exe = path.join(home, "Antigravity.exe");
+  fs.writeFileSync(exe, "first");
+  let reads = 0, version = "";
+  const vault = Vault.createAccountVault({ home, platform: "win32", getClientExe: () => exe,
+    runPs: async (script) => {
+      assert.match(script, /VersionInfo[.]ProductVersion/);
+      reads++;
+      return { ok: Boolean(version), out: version };
+    } });
+  assert.equal((await vault.status()).reason, "noVersion");
+  assert.equal(reads, 1);
+  version = "2.38.0.0";
+  assert.equal((await vault.status()).supported, true);
+  assert.equal((await vault.status()).version, version);
+  assert.equal(reads, 2, "稳定版本避免重复启动 PowerShell");
+  fs.writeFileSync(exe, "upgraded");
+  version = "2.41.1.0";
+  assert.equal((await vault.switchTo(accountId("b@example.com"))).reason, "unverifiedVersion");
+  assert.equal((await vault.status()).version, version);
+  assert.equal((await vault.restore()).reason, "unverifiedVersion");
+  assert.equal(reads, 3);
+  assert.equal(fs.existsSync(vault.dir), false);
+});
+
+test("#214：新客户端及 agy 仅报告版本，异常版本不按已核验前缀放行", async () => {
+  for (const version of ["2.39.0", "2.40.0", "2.41.3", "2.42.0"]) {
+    const s = setup({ version });
+    const st = await s.vault.status();
+    assert.equal(st.version, version);
+    assert.equal(st.reason, "unverifiedVersion");
+    assert.equal((await s.vault.saveCurrent()).reason, st.reason);
+    assert.ok(s.state.calls.every((cmd) => cmd.includes("VersionInfo.ProductVersion")));
+  }
+  const ide = setup({ host: "ide" });
+  fakeAgy(ide.home, "1.6.3");
+  assert.equal((await ide.vault.status()).reason, "unverifiedVersion");
+  fakeAgy(ide.home, "1.5oops");
+  assert.equal((await ide.vault.status()).reason, "noVersion");
+  assert.equal((await setup({ version: "2.38.0-beta" }).vault.status()).supported, false);
 });
 
 test("保存当前登录：身份不一致拒绝；保存的是去掉 writer_id 的加密副本，状态不含令牌", async () => {

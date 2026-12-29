@@ -52,7 +52,9 @@ class SummaryBridge {
    *   host?: 'ide'|'desktop',
    *   desktopOwnerPid?: number,
    *   getActivity?: (id: string) => any,
-   *   data: { session: (id: string, prices: any, host?: string) => any, today: (prices: any) => any, periods: (prices: any) => any, speedTurns?: (id: string, host?: string) => any },
+   *   data: { session: (id: string, prices: any, host?: string) => any, today: (prices: any) => any, periods: (prices: any) => any, speedTurns?: (id: string, host?: string) => any,
+   *     progress?: (id: string, host: string, page?: { currentRun: true, beforeIdx?: number, runStartIdx?: number }) => any,
+   *     tokenBreakdown?: (id: string, host: string|undefined, opts: { readBodies: boolean }) => any, mcpCalls?: (id: string, host: string) => any },
    *   getConfig: () => any,
    *   updateConfig: (patch: { enabled?: boolean, style?: string, unit?: string, titleFields?: string[], usageFields?: string[], clientPlacement?: string, clientTitleFields?: string[], clientUsageFields?: string[], prices?: Record<string, any> }) => Promise<void>,
    *   getUsage?: () => any,
@@ -296,7 +298,8 @@ class SummaryBridge {
       return this.send(res, req, ok ? 200 : 400, { ok });
     }
     if (req.method === "GET" && url.pathname === "/v1/config") {
-      return this.send(res, req, 200, { config: cfg });
+      // 新页面先确认桥支持纯元数据统计；旧桥会忽略查询参数，不能仅凭请求方传参判定。
+      return this.send(res, req, 200, this.host === "desktop" ? { config: cfg, activityRailV1: true } : { config: cfg });
     }
     if (req.method === "GET" && url.pathname === "/v1/session") {
       const id = String(url.searchParams.get("id") || "");
@@ -317,7 +320,23 @@ class SummaryBridge {
       if (this.host !== "desktop" || typeof this.deps.data?.progress !== "function") return this.send(res, req, 404, { error: "progress" });
       const id = String(url.searchParams.get("id") || "");
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
-      return this.send(res, req, 200, { progress: this.deps.data.progress(id, "desktop") });
+      const q = url.searchParams;
+      if (!q.has("currentRun") && !q.has("beforeIdx") && !q.has("runStartIdx")) {
+        return this.send(res, req, 200, { progress: this.deps.data.progress(id, "desktop") });
+      }
+      // 翻页必须携带首屏确认的输入序号；拒绝重复键、隐式数值转换和跨轮游标。
+      if (q.get("currentRun") !== "1" || q.getAll("currentRun").length !== 1) return this.send(res, req, 400, { error: "currentRun" });
+      /** @type {{ currentRun: true, beforeIdx?: number, runStartIdx?: number }} */
+      const page = { currentRun: true };
+      if (q.has("beforeIdx") || q.has("runStartIdx")) {
+        for (const key of /** @type {const} */ (["beforeIdx", "runStartIdx"])) {
+          const values = q.getAll(key);
+          if (values.length !== 1 || !/^\d+$/.test(values[0]) || !Number.isSafeInteger(Number(values[0]))) return this.send(res, req, 400, { error: key });
+          page[key] = Number(values[0]);
+        }
+        if (page.beforeIdx <= page.runStartIdx) return this.send(res, req, 400, { error: "beforeIdx" });
+      }
+      return this.send(res, req, 200, { progress: this.deps.data.progress(id, "desktop", page) });
     }
     // 步骤内 MCP 调用详情（只读，仅桌面桥）：会读取会话库的步骤正文列，必须先由用户开启 clientMcpDetail；IDE 桥没有该接口
     if (req.method === "GET" && url.pathname === "/v1/mcp-calls") {
@@ -335,7 +354,8 @@ class SummaryBridge {
       if (!SESSION_ID_RE.test(id)) return this.send(res, req, 400, { error: "id" });
       // 桌面桥固定按 desktop 根读取；IDE 桥不传范围（取各根里最新的一份，与 /v1/session 同口径：IDE 会话常落在桌面根）。IDE 没有「MCP 调用详情」开关，所以 IDE 恒不读步骤正文（技能读取次数为未知）
       const desktop = this.host === "desktop";
-      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, desktop ? "desktop" : undefined, { readBodies: desktop && cfg.clientMcpDetail !== false }) });
+      const readBodies = desktop && cfg.clientMcpDetail !== false && !url.searchParams.getAll("metadataOnly").includes("1");
+      return this.send(res, req, 200, { tokenBreakdown: this.deps.data.tokenBreakdown(id, desktop ? "desktop" : undefined, { readBodies }) });
     }
     if (req.method === "GET" && url.pathname === "/v1/today") {
       return this.send(res, req, 200, { today: this.deps.data.today(cfg.prices) });

@@ -73,20 +73,34 @@ function clip(v, max) {
 /** @param {any} v */
 const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
 
-/**
- * 脱敏：凭据键值（Authorization / api-key / x-api-key / apiKey / access_token …）、Bearer 令牌与 sk- 密钥整条替换。
- * 键值对连键名一起换成 [已脱敏]，保证日志里不再出现凭据的任何一个片段；
- * 带引号的值（JSON 写法）替换到收尾引号，裸值只替换到空白（头写法后面还有其它文字时不误伤）。
- * @param {any} text
- * @returns {string}
- */
-function redact(text) {
-  let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*"[^"\r\n]*"/gi, "[已脱敏]");
-  s = s.replace(/"?\b(?:x-api-key|api-key|api[\s_-]?key|authorization|access[\s_-]?token|secret[\s_-]?key)"?\s*[:=]\s*[^\s,;}"'\r\n]+/gi, "[已脱敏]");
+/** @param {string} s */
+function redactText(s) {
+  // Cookie 有多组键值：整条头被引号包裹时保留下一个参数，否则遮到行尾。
+  s = s.replace(/(["'])(?:set-)?cookie[ \t]*[:=](?:\\.|(?!\1)[^\\\r\n])*\1/gi, "$1[已脱敏]$1");
+  s = s.replace(/\b(?:set-)?cookie[ \t]*[:=][^\r\n]*/gi, "[已脱敏]");
+  // 认证类型与令牌一起匹配，否则通用键值规则只会遮掉类型。普通 Basic 文本不算认证。
+  s = s.replace(/(["']?)\b(?:x-api-key|api[\s_-]?key|(?:proxy-)?authorization|access[\s_-]?token|secret[\s_-]?key|password|(?:set-)?cookie)\1\s*[:=]\s*(?:(?:Bearer|Basic)[ \t]+)?(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\s,;}"']+)/gi, "[已脱敏]");
   s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "[已脱敏]");
   s = s.replace(/\bsk-[A-Za-z0-9_-]{3,}/gi, "sk-[已脱敏]");
   return s;
+}
+
+/** @param {any} text */
+function redact(text) {
+  let s = typeof text === "string" ? text : text === null || text === undefined ? "" : String(text);
+  // 已序列化的请求体里可能有转义的多行头或内嵌 JSON；只解开一层字符串，不重写无关字段。
+  if (s.includes('"')) {
+    s = s.replace(/(?<!\\)"((?:\\.|[^"\\\r\n])*)"?/g, (literal, body) => {
+      if (!literal.includes("\\") && !literal.includes(":") && !literal.includes("=")) return literal;
+      try {
+        // 上游错误响应可能在字符串内部被截断；补齐结束引号后再解转义。
+        const value = JSON.parse('"' + body + '"');
+        const safe = redactText(value);
+        return value === safe ? literal : JSON.stringify(safe);
+      } catch { return literal; }
+    });
+  }
+  return redactText(s);
 }
 
 /** 消息列表规整：角色与正文都限长，正文脱敏 @param {any} list */

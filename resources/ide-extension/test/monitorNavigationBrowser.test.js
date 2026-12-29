@@ -111,7 +111,7 @@ function smoke() {
     window.receive({ type: "hostMetaUpdate", hostSource: "", sessionId: "", hostMeta: { account, accounts: [account], quota: { status: "live", groups: account.groups } } });
     check(document.querySelectorAll(".g-account-card").length === 1, "同一账号的实时与历史快照应合并");
     check(q(".g-account-card").textContent.includes("0%") && q(".g-account-card").textContent.includes("64%"), "周额度保留实测 0 且不读月积分");
-    check(q(".g-account-plan").textContent === "Pro", "升级文案不得把 Pro 标成 Ultra");
+    check(q('.g-account-card[data-tier="pro"] .g-account-badge')?.textContent === "PRO", "升级文案不得把 Pro 标成 Ultra");
     window.receive({ type: "hostMetaUpdate", hostSource: "", sessionId: "", hostMeta: null });
     window.receive({ type: "accountArchiveUpdate", ok: false, archive: null });
     check(document.querySelectorAll(".g-account-card").length === 1 && document.body.textContent.includes("Account A"), "刷新失败和解绑不得清空账号快照");

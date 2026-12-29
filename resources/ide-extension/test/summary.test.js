@@ -174,6 +174,84 @@ test("执行步骤只读白名单列、筛掉父会话生成；零耗时、缺�
   } finally { db.close(); }
 });
 
+test("本轮进度：输入边界独立于 47/48/49 步窗口，按原始序号翻页，新输入作废旧游标", { skip: !getDatabaseSync() }, () => {
+  const db = new (getDatabaseSync())(":memory:");
+  try {
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_type INTEGER, step_payload TEXT)");
+    const sqls = [];
+    const tracker = { prepare(sql) { sqls.push(sql); return db.prepare(sql); } };
+    const read = (page = {}) => readExecutionSteps(tracker, "scope01", new Set(), { currentRun: true, ...page });
+    const ts = (field, seconds) => bytesField(field, varintField(1, seconds));
+    const insert = db.prepare("INSERT INTO steps VALUES (?, ?, ?, '不得读取正文')");
+    insert.run(0, ts(1, 10), 14);
+    insert.run(1, ts(8, 11), 86);
+    insert.run(3, Buffer.concat([ts(1, 20), ts(32, 21)]), 14);
+    for (let i = 1; i <= 47; i++) insert.run(3 + 2 * i, ts(8, 21 + i), i === 1 ? 86 : 132);
+    const first = read();
+    assert.equal(first.rows.length, 47);
+    assert.equal(first.runStartIdx, 3);
+    assert.equal(first.runInputMs, 20000);
+    assert.equal(first.runStartedMs, 21000);
+    assert.equal(first.runCompletedMs, null); // 普通步骤结束不等于整轮结束
+    assert.equal(first.fileOperationCount, 1);
+    assert.equal(first.truncated, false);
+    assert.equal(first.nextBeforeIdx, null);
+    insert.run(99, ts(8, 69), 86);
+    assert.equal(read().rows.length, 48);
+    assert.equal(read().nextBeforeIdx, null);
+    assert.equal(read().fileOperationCount, 2);
+    insert.run(101, ts(8, 70), 2);
+    const latest = read();
+    assert.equal(latest.runCompletedMs, 70000);
+    assert.equal(latest.fileOperationCount, null);
+    assert.equal(latest.rows.length, 48);
+    assert.equal(latest.truncated, true);
+    assert.equal(latest.nextBeforeIdx, 7);
+    const page = { beforeIdx: latest.nextBeforeIdx, runStartIdx: latest.runStartIdx };
+    const older = read(page);
+    assert.deepEqual(older.rows.map((r) => r.index), [5]);
+    assert.equal(older.nextBeforeIdx, null);
+    assert.equal(older.truncated, false);
+    assert.equal(older.fileOperationCount, null);
+    insert.run(102, ts(1, 80), 14);
+    assert.equal(read(page), null);
+    assert.deepEqual(read().rows, []);
+    assert.equal(read().runStartedMs, null);
+    assert.equal(read().runInputMs, 80000);
+    assert.equal(read().runCompletedMs, null);
+    assert.ok(sqls.every((sql) => !/step_payload|SELECT\s+\*/i.test(sql)));
+  } finally { db.close(); }
+});
+
+test("本轮进度：外来生成占满一页仍推进，未知边界只展示观测页，缺字段不编造时间", { skip: !getDatabaseSync() }, () => {
+  const db = new (getDatabaseSync())(":memory:");
+  try {
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB, step_type INTEGER)");
+    const insert = db.prepare("INSERT INTO steps VALUES (?, ?, ?)");
+    insert.run(0, null, 14);
+    insert.run(1, null, 86);
+    for (let i = 2; i <= 49; i++) insert.run(i, stepMeta({ tsMs: 1000, genIndex: 4 }), 15);
+    const read = (page = {}) => readExecutionSteps(db, "scope01", new Set([4]), { currentRun: true, ...page });
+    const latest = read();
+    assert.deepEqual(latest.rows, []);
+    assert.equal(latest.runStartIdx, 0);
+    assert.equal(latest.runInputMs, null);
+    assert.equal(latest.nextBeforeIdx, 2);
+    const page = { beforeIdx: 2, runStartIdx: 0 };
+    assert.deepEqual(read(page).rows.map((r) => r.index), [1]);
+    db.exec("DELETE FROM steps WHERE idx=0");
+    for (const query of ["SELECT 1", "ALTER TABLE steps DROP COLUMN step_type"]) {
+      db.exec(query);
+      const observed = read();
+      assert.equal(observed.runStartIdx, null);
+      assert.equal(observed.fileOperationCount, null);
+      assert.equal(observed.truncated, true);
+      assert.equal(observed.nextBeforeIdx, null);
+      assert.equal(read(page), null);
+    }
+  } finally { db.close(); }
+});
+
 test("子调用只读直接子关系，跳过分叉/旁问/孙会话，不读标题或工具内容", () => {
   const parentId = "parent01";
   const spec = { get role() { throw new Error("不得读取角色文本"); } };
@@ -1055,6 +1133,7 @@ test("运行进度：按 hostSource 只读步骤元数据并剔除他会话生�
     add.run(0, Buffer.concat([ts(1, 100), ts(32, 100), ts(8, 103)]), 3, Buffer.from(secret));
     add.run(1, stepMeta({ tsMs: 101000, genIndex: 1 }), 3, Buffer.from(secret));
     add.run(2, Buffer.concat([ts(1, 104), ts(32, 105)]), 2, Buffer.from(secret));
+    db.exec("ALTER TABLE steps ADD COLUMN step_type INTEGER; UPDATE steps SET step_type=CASE WHEN idx=0 THEN 14 ELSE 15 END");
     db.close();
 
     const data = new SummaryData({ homeDir: home });
@@ -1066,6 +1145,10 @@ test("运行进度：按 hostSource 只读步骤元数据并剔除他会话生�
     assert.equal(p.rows[0].completedMs, null);
     assert.deepEqual([p.rows[1].startedMs, p.rows[1].completedMs, p.rows[1].running], [100000, 103000, false]);
     assert.equal(JSON.stringify(p).includes(secret), false);
+    const run = data.progress(id, "desktop", { currentRun: true });
+    assert.equal(run.runStartIdx, 0);
+    assert.deepEqual(run.rows.map((r) => r.index), [2]);
+    assert.equal(JSON.stringify(run).includes(secret), false);
     // 范围不符 / 不存在的会话 / 非法 ID：未知（null），不当作空列表
     assert.equal(data.progress(id, "ide"), null);
     assert.equal(data.progress("ffffffff-0000-0000-0000-000000000000", "desktop"), null);
@@ -1085,7 +1168,7 @@ test("摘要数据桥：/v1/progress 仅桌面桥提供，校验令牌与会话 
       host,
       data: {
         session: () => ({}), today: () => ({}), periods: () => ({}),
-        progress: (id, scope) => { calls.push([id, scope]); return id.startsWith("none") ? null : { rows: [{ index: 3, running: true }], truncated: false, sampledAt: 1 }; },
+        progress: (...args) => { calls.push(args); return args[0].startsWith("none") ? null : { rows: [{ index: 3, running: true }], truncated: false, sampledAt: 1 }; },
       },
       getConfig: () => Core.sanitizeConfig({}),
       updateConfig: async () => {},
@@ -1106,6 +1189,19 @@ test("摘要数据桥：/v1/progress 仅桌面桥提供，校验令牌与会话 
     assert.deepEqual(ok.json.progress, { rows: [{ index: 3, running: true }], truncated: false, sampledAt: 1 });
     // 桌面桥固定按 desktop 根读取，不接受页面指定范围
     assert.deepEqual(calls, [["0a1b2c3d-1111", "desktop"]]);
+    assert.equal((await get(desktop, "/v1/config")).json.activityRailV1, true);
+    assert.equal((await get(ide, "/v1/config")).json.activityRailV1, undefined);
+    const base = "/v1/progress?id=0a1b2c3d-1111&currentRun=1";
+    assert.equal((await get(desktop, base)).status, 200);
+    assert.deepEqual(calls.at(-1)[2], { currentRun: true });
+    assert.equal((await get(desktop, base + "&beforeIdx=7&runStartIdx=0")).status, 200);
+    assert.deepEqual(calls.at(-1)[2], { currentRun: true, beforeIdx: 7, runStartIdx: 0 });
+    for (const invalid of ["beforeIdx=7", "runStartIdx=0", "beforeIdx=7&runStartIdx=-1", "currentRun=1",
+      ...["", "-1", "1.5", "1e2", "9007199254740992", "5&beforeIdx=4"].map((v) => "beforeIdx=" + v + "&runStartIdx=0")]) {
+      assert.equal((await get(desktop, base + "&" + invalid)).status, 400, invalid);
+    }
+    assert.equal((await get(desktop, "/v1/progress?id=scope01&beforeIdx=7&runStartIdx=0")).status, 400);
+    assert.equal(calls.length, 3);
     assert.equal((await get(desktop, "/v1/progress?id=none0001")).json.progress, null);
     assert.equal((await get(desktop, "/v1/progress?id=../../etc")).status, 400);
     assert.equal((await get(desktop, "/v1/progress")).status, 400);

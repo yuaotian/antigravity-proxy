@@ -239,7 +239,9 @@ inline const char* HookScript() {
   function summaryCode() {
     const bridges = readBridges().map((b) => ({ kind: "desktop", port: b.port, token: b.token, pid: b.pid }));
     // 安装、启用与运行是不同状态；没有活跃的本端桥时不挂残留脚本，也不尝试 IDE 桥。
-    if (!bridges.length || !fs.existsSync(CORE_FILE) || !fs.existsSync(PAGE_FILE)) return { code: DESTROY_SUMMARY, bridges: 0 };
+    // #216：资源缺失与未找到本实例的桥都要清理界面，但诊断不能把两者都报成零桥。
+    const reason = !bridges.length ? "无本端数据桥" : !fs.existsSync(CORE_FILE) ? "摘要核心缺失" : !fs.existsSync(PAGE_FILE) ? "摘要页面缺失" : "";
+    if (reason) return { code: DESTROY_SUMMARY, bridges: bridges.length, reason };
     const host = { kind: "client" };
     // 提示词优化页面排在摘要之前、单独 try 包住，并用自己的全局变量（摘要页面启动时会删除摘要的两个全局变量）；两者出错互不影响
     const opt = fs.existsSync(OPT_FILE) ? `window.__AGP_OPT_HOST=${JSON.stringify(host)};window.__AGP_OPT_BRIDGES=${JSON.stringify(bridges)};try{\n${readText(OPT_FILE)}\n}catch(e){}\n` : DESTROY_OPT;
@@ -324,7 +326,7 @@ inline const char* HookScript() {
     }
   }
 
-  const describe = (list) => list.map((p) => (p.what === "翻译" ? `翻译=${p.lang}` : p.what === "提示" ? "加载提示" : p.what === "皮肤" ? "输入框皮肤" : `摘要（数据桥 ${p.bridges} 个）`)).join("，");
+  const describe = (list) => list.map((p) => (p.what === "翻译" ? `翻译=${p.lang}` : p.what === "提示" ? "加载提示" : p.what === "皮肤" ? "输入框皮肤" : `摘要（数据桥 ${p.bridges} 个${p.reason ? "，" + p.reason : ""}）`)).join("，");
 
   function injectAll(reason) {
     const targets = webContents.getAllWebContents().filter(isHub);
@@ -334,18 +336,15 @@ inline const char* HookScript() {
     log(`${reason}：已向 ${targets.length} 个主界面下发 ${describe(list)}`);
   }
 
-  /** 登记、语言偏好与数据桥的指纹（数据桥只看文件名、端口与进程存活，定时刷新登记不会重复下发） */
+  /** 登记、语言偏好与本窗口有效数据桥的指纹，不包含心跳时间。 */
   function signature() {
     const parts = [];
-    for (const f of [REG, PREF, CORE_FILE, ACCOUNT_FILE, PAGE_FILE, OPT_FILE]) {
+    for (const f of [REG, PREF, CORE_FILE, ACCOUNT_FILE, PAGE_FILE, OPT_FILE, SKIN_FILE]) {
       try { const st = fs.statSync(f); parts.push(`${st.mtimeMs}:${st.size}`); } catch { parts.push("-"); }
     }
-    try {
-      for (const n of fs.readdirSync(BRIDGE_DIR).filter((x) => /^bridge-\d+\.json$/.test(x)).sort()) {
-        const j = readJson(path.join(BRIDGE_DIR, n));
-        parts.push(`${n}:${(j && j.port) || 0}:${alive(Number(n.slice(7, -5))) ? 1 : 0}`);
-      }
-    } catch { /* 目录不存在 */ }
+    // #216：同端口也可能更换归属或令牌。按 PID 稳定排序，仅在内存中比对摘要，不记录认证信息。
+    const active = readBridges().sort((a, b) => a.pid - b.pid).map((b) => [b.pid, b.port, b.token]);
+    parts.push(require("crypto").createHash("sha256").update(JSON.stringify(active)).digest("hex"));
     return parts.join("|");
   }
 

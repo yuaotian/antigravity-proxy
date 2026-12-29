@@ -83,7 +83,7 @@ function setup({ lang = "zh-cn", summary = true, scripts, bridges = [] } = {}) {
 }
 
 /** 用假的 electron 运行钩子；fs.watch 换成空实现，避免测试进程被目录监听挂住 */
-function runHook(home, { ready = false, preset = [] } = {}) {
+function runHook(home, { ready = false, preset = [], clock = {} } = {}) {
   const handlers = {};
   const wcs = [];
   // 记录钩子追加的 Chromium 命令行开关；preset 模拟启动参数里已有的开关
@@ -107,6 +107,7 @@ function runHook(home, { ready = false, preset = [] } = {}) {
     setTimeout,
     clearTimeout,
     setInterval: (fn, ms) => { const h = setInterval(fn, ms); intervals.push(h); return h; },
+    ...clock,
   }, { filename: "agp-client-hook.cjs" });
   return {
     handlers,
@@ -205,6 +206,55 @@ test("客户端钩子：登记的服务进程存活但不属于当前桌面主�
   const list = loadHub({ lang: "off", bridges: [{ pid: process.pid, port: 51234, desktopOwnerPid: 1 }] });
   assert.match(list.at(-1), /__agpSummary.destroy/);
   assert.doesNotMatch(list.at(-1), /51234|DESKTOP_PAGE_LOADED/);
+});
+
+test("#216：同端口桥归属变化或令牌更新时刷新摘要，普通心跳不重挂", async (t) => {
+  const pid = process.pid;
+  const home = setup({ bridges: [{ pid, port: 51234, desktopOwnerPid: pid + 1 }] });
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".gemini", "antigravity-proxy", "desktop-summary-bridge");
+  const regPath = path.join(dir, 'bridge-' + pid + '.json');
+  const reg = JSON.parse(fs.readFileSync(regPath, "utf8"));
+  let poll, flush;
+  const hook = runHook(home, { clock: {
+    setInterval: (fn) => { poll = fn; }, setTimeout: (fn) => { flush = fn; },
+  } });
+  await new Promise(setImmediate);
+  const hub = fakeWc("http://127.0.0.1:4000/");
+  hook.open(hub);
+  hook.domReady(hub);
+  assert.match(hub.executed.at(-1), /__agpSummary.destroy/);
+  const update = (fields) => {
+    fs.writeFileSync(regPath, JSON.stringify(Object.assign(reg, fields)));
+    poll(); flush();
+  };
+  update({ desktopOwnerPid: pid });
+  assert.match(hub.executed.at(-1), /DESKTOP_PAGE_LOADED/);
+  const count = hub.executed.length;
+  update({ updatedAt: reg.updatedAt + 1 });
+  assert.equal(hub.executed.length, count);
+  update({ token: "de".repeat(24) });
+  assert.ok(hub.executed.at(-1).includes(reg.token));
+  update({ desktopOwnerPid: pid + 1 });
+  assert.match(hub.executed.at(-1), /__agpSummary.destroy/);
+  const log = fs.readFileSync(path.join(dir, "client-hook.log"), "utf8");
+  assert.match(log, /无本端数据桥/);
+  assert.doesNotMatch(log, /51234|(?:de){24}|(?:ac){24}/);
+});
+
+test("#216：摘要资源缺失与零桥分开记录，日志不带资源路径或认证信息", (t) => {
+  const home = setup({ bridges: [{ pid: process.pid, port: 51234 }] });
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.unlinkSync(path.join(home, ".gemini", "config", "plugins", "antigravity-proxy-monitor", "media", "summary-page.js"));
+  const hook = runHook(home);
+  const hub = fakeWc("http://127.0.0.1:4000/");
+  hook.open(hub);
+  hook.domReady(hub);
+  hook.stop();
+  assert.match(hub.executed.at(-1), /__agpSummary.destroy/);
+  const log = fs.readFileSync(path.join(home, ".gemini", "antigravity-proxy", "desktop-summary-bridge", "client-hook.log"), "utf8");
+  assert.match(log, /数据桥 1 个.*摘要页面缺失/);
+  assert.doesNotMatch(log, /summary-page[.]js|51234|(?:ac){24}/);
 });
 
 test("客户端钩子：没有活跃桌面桥时只清理旧界面，不接受旧 IDE 登记的配置或脚本路径", () => {

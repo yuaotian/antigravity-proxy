@@ -117,14 +117,17 @@ function decodeStepMetadata(raw) {
   return out;
 }
 
+/** @typedef {{ currentRun: true, beforeIdx?: number, runStartIdx?: number }} RunPage */
+
 /**
- * 只从已经按绑定 ID 打开的会话库取最近 48 个步骤。旧库缺少元数据与真正的空表分别返回 null、[]。
+ * 默认取最近 48 个步骤；桌面侧卡可只取最近一次输入后的步骤。旧库缺少元数据与真正的空表分别返回 null、[]。
  * 克隆自其他会话的生成记录由调用方已有的 gen_metadata 归属检查剔除；不访问计划、工具参数或正文列。
  * @param {any} db
  * @param {string} sessionId
- * @param {Set<number>} [foreignGenerations]
+ * @param {{ has: (idx: number) => boolean }} [foreignGenerations]
+ * @param {RunPage} [page]
  */
-function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
+function readExecutionSteps(db, sessionId, foreignGenerations = new Set(), page) {
   if (typeof sessionId !== "string" || !SESSION_ID_RE.test(sessionId)) return null;
   const limit = 48;
   try {
@@ -134,7 +137,20 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
     // step_type 只是一个整数列（步骤类型编号，不含内容）；旧库没有该列时行里不带 type
     const hasType = cols.includes("step_type");
     const select = `SELECT idx, metadata${cols.includes("status") ? ", status" : ""}${hasType ? ", step_type" : ""} FROM steps`;
-    const raw = db.prepare(select + " ORDER BY idx DESC LIMIT ?").all(limit + 1);
+    // 输入边界独立于 48 步窗口；每次向前翻页都复核，避免把新一轮拼进已展开的旧记录。
+    const input = page?.currentRun && hasType
+      ? db.prepare("SELECT idx, metadata FROM steps WHERE step_type = 14 ORDER BY idx DESC LIMIT 1").get() : null;
+    const runStartIdx = input && Number.isSafeInteger(input.idx) && input.idx >= 0 ? input.idx : null;
+    const boundary = runStartIdx !== null ? decodeStepMetadata(input.metadata) : null;
+    if (boundary?.isGeneration && foreignGenerations.has(boundary.genIndex)) return null;
+    const before = page?.beforeIdx;
+    if (before !== undefined || page?.runStartIdx !== undefined) {
+      if (runStartIdx === null || page?.runStartIdx !== runStartIdx || before === undefined || !Number.isSafeInteger(before) || before <= runStartIdx) return null;
+    }
+    const where = runStartIdx === null ? "" : " WHERE idx > ?" + (before === undefined ? "" : " AND idx < ?");
+    const args = runStartIdx === null ? [] : [runStartIdx];
+    if (before !== undefined) args.push(before);
+    const raw = db.prepare(select + where + " ORDER BY idx DESC LIMIT ?").all(...args, limit + 1);
     const rows = [];
     for (const step of raw.slice(0, limit)) {
       const index = Number(step.idx);
@@ -145,7 +161,21 @@ function readExecutionSteps(db, sessionId, foreignGenerations = new Set()) {
       if (hasType) row.type = step.step_type !== null && step.step_type !== undefined && Number.isSafeInteger(Number(step.step_type)) ? Number(step.step_type) : null; // NULL 记为未知，不能被 Number(null) 当成类型 0
       rows.push(row);
     }
-    return { rows, truncated: raw.length > limit, sampledAt: Date.now() };
+    const result = { rows, truncated: raw.length > limit, sampledAt: Date.now() };
+    if (!page?.currentRun) return result;
+    // 游标必须取过滤前的最后一行；整页均为外来生成时也能前进。缺边界只展示观测窗口。
+    const cursor = result.truncated ? raw[limit - 1].idx : null;
+    const nextBeforeIdx = runStartIdx !== null && Number.isSafeInteger(cursor) && cursor > runStartIdx ? cursor : null;
+    const head = runStartIdx !== null && before === undefined;
+    const last = head && rows[0]?.index === raw[0]?.idx ? rows[0] : null;
+    // 只认显式 FINISH 的完成时间；FILE_CHANGE 是记录次数，不代表不同文件数或写入成功。
+    const completed = last?.type === 2 ? last.completedMs : null;
+    return {
+      ...result, runStartIdx, nextBeforeIdx,
+      runInputMs: boundary?.tsMs ?? null, runStartedMs: boundary?.startedMs ?? null,
+      runCompletedMs: completed !== null && completed >= (boundary?.startedMs ?? boundary?.tsMs ?? 0) ? completed : null,
+      fileOperationCount: head && !result.truncated ? rows.filter((row) => row.type === 86).length : null,
+    };
   } catch { return null; }
 }
 
@@ -490,25 +520,29 @@ class SummaryData {
    * 与本会话摘要一样按 hostSource 精确定位会话库；读不到库、没有 SQLite 支持或旧库没有步骤表时返回 null（未知，不当作 0）。
    * @param {string} sessionId
    * @param {string} [hostSource]
+   * @param {RunPage} [page]
    */
-  progress(sessionId, hostSource) {
+  progress(sessionId, hostSource, page) {
     const dbPath = this.findDb(sessionId, hostSource);
     const DatabaseSync = getDatabaseSync();
     if (!dbPath || !DatabaseSync) return null;
     let db = null;
     try {
       db = new DatabaseSync(dbPath, { readOnly: true });
-      // 分叉 / 旁路会话克隆自其他会话的生成记录不属于本会话，沿用会话读取器的归属口径剔除
-      const foreign = new Set();
+      // 同一只读快照内校验本轮边界及归属。只查询窗口内实际遇到的生成，避免每次翻页全表解码。
+      db.exec("BEGIN");
       const target = String(sessionId).trim().toLowerCase();
-      try {
-        for (const row of db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").all()) {
-          if (!row || !row.data) continue;
-          const decoded = decodeGenMetadataBlob(row.data, Number(row.idx || 0));
-          if (decoded.originCascadeId && decoded.originCascadeId !== target) foreign.add(Number(row.idx));
-        }
-      } catch { /* 没有生成表的旧库：不剔除 */ }
-      return readExecutionSteps(db, sessionId, foreign);
+      let lookup;
+      try { lookup = db.prepare("SELECT data FROM gen_metadata WHERE idx = ?"); } catch { /* 旧库没有生成表 */ }
+      const foreign = { has(idx) {
+        const data = lookup?.get(idx)?.data;
+        if (!data) return false;
+        const origin = decodeGenMetadataBlob(data, idx).originCascadeId;
+        return Boolean(origin && origin !== target);
+      } };
+      const result = readExecutionSteps(db, sessionId, foreign, page);
+      db.exec("COMMIT");
+      return result;
     } catch {
       return null;
     } finally {

@@ -4365,16 +4365,20 @@
   }
 
   function findInput(card) {
-    return card.querySelector("textarea, [contenteditable='true']");
+    var inputs = card.querySelectorAll("textarea, [contenteditable='true']");
+    for (var i = 0; i < inputs.length; i++) {
+      if (isVisible(inputs[i])) return inputs[i];
+    }
+    return inputs[0] || null;
   }
 
   // 当前挂载的卡片：宿主替换节点后据此判断是否需要把皮肤与按钮搬到新卡片
   var mountedCard = null;
 
-  /* ---------------- 卡片右上角的小控件：开关 + 切换 ---------------- */
+  /* ---------------- 输入区右上角的小控件：开关 + 切换 ---------------- */
 
   var CSS = [
-    "#agp-skin-toggle{position:absolute;top:8px;right:10px;width:24px;height:24px;padding:0;border:0;",
+    "#agp-skin-toggle{position:absolute;right:10px;width:24px;height:24px;padding:0;border:0;",
     "border-radius:50%;background:transparent;color:var(--agp-icon,#7d8794);font-size:13px;line-height:24px;cursor:pointer;",
     // 按钮常驻：默认半透明（深浅色主题都看得见），卡片悬停 / 按钮聚焦 / 动画开启时完全不透明
     "opacity:.55;transition:opacity .18s ease,background .18s ease;z-index:3}",
@@ -4401,6 +4405,7 @@
     ".agp-skin-menu .row .ico{width:13px;text-align:center;font-size:12px;opacity:.85}",
     // 设置图标改为星芒 SVG，按钮内居中；启用时右下角叠当前皮肤色小点
     "#agp-skin-toggle{display:flex;align-items:center;justify-content:center}",
+    "#agp-skin-toggle[hidden]{display:none}",
     "#agp-skin-toggle svg{display:block}",
     "#agp-skin-toggle .agp-dot{position:absolute;right:3px;bottom:3px;width:4px;height:4px;border-radius:50%;box-shadow:0 0 0 1px rgba(255,255,255,.7)}"
   ].join("");
@@ -4408,6 +4413,8 @@
   // 按钮与刷新函数留引用：换卡片时直接搬按钮，挂载后同步一次开关状态
   var toggleBtn = null;
   var paintUI = null;
+  var positionToggle = null;
+  var toggleObs = null;
   // document / window 级监听的解绑函数，重复注入前由 destroy 统一清理
   var uiCleanups = [];
 
@@ -4417,10 +4424,16 @@
     uiCleanups.push(function () { target.removeEventListener(type, fn, opts); });
   }
 
-  function buildUI(card) {
+  function buildUI(card, input) {
+    if (toggleObs) {
+      toggleObs.disconnect();
+      toggleObs.observe(card);
+      if (input) toggleObs.observe(input);
+    }
     // 按钮已建过：不在当前卡片里就搬过去（宿主替换卡片后旧节点连同按钮一起被移除）
     if (toggleBtn) {
       if (toggleBtn.parentNode !== card) card.appendChild(toggleBtn);
+      positionToggle(card, input);
       return;
     }
     var style = document.createElement("style");
@@ -4549,18 +4562,36 @@
     }, true);
     listen(document, "keydown", function (e) { if (e.key === "Escape") close(); });
     listen(window, "resize", close);
+    listen(window, "resize", scheduleCheck);
     listen(window, "scroll", close, true);
 
     toggleBtn = btn;
     paintUI = paint;
     card.appendChild(btn);
+    // #217：跨工作区横幅插在输入区上方，不能再按整张卡片顶部定位。保留卡片直系子节点，避免修改编辑器正文。
+    positionToggle = function (box, editor) {
+      var rect = box.getBoundingClientRect();
+      if (!editor || !isVisible(editor) || !rect.height) {
+        if (!btn.hidden) btn.hidden = true;
+        close();
+        return;
+      }
+      // 视口差值换回卡片局部坐标，抵消缩放、边框与卡片自身滚动。
+      var offset = (editor.getBoundingClientRect().top - rect.top) * box.offsetHeight / rect.height;
+      var top = Math.max(8, Math.ceil(offset - box.clientTop + box.scrollTop)) + "px";
+      if (btn.style.top !== top) btn.style.top = top;
+      if (btn.hidden) btn.hidden = false;
+      if (menu.classList.contains("open")) place();
+    };
+    positionToggle(card, input);
   }
 
   /** 首次挂载：启动宿主画布、建按钮、恢复用户设置 */
   function mount(card) {
     prepareCard(card);
-    AgpSkins.boot({ card: card, input: findInput(card) });
-    buildUI(card);
+    var input = findInput(card);
+    AgpSkins.boot({ card: card, input: input });
+    buildUI(card, input);
 
     // cookie 优先（跨端口、跨重启）；没有时读 localStorage 旧值，并立刻迁移进 cookie
     var saved = ckGet();
@@ -4585,7 +4616,7 @@
   /**
    * 自愈检查（每帧至多一次）：
    *   - 还没挂上：找到卡片就首次挂载；
-   *   - 已挂卡片仍在文档里、可见，且画布层 / 输入框 / 按钮都还在它身上：什么都不做（快速路径，不查全文档）；
+   *   - 已挂卡片仍可见时只检查卡片内部，横幅增删无需重新挂载；
    *   - 否则（宿主开始对话 / 切换会话替换了卡片节点，或卡片被藏起）：把同一套皮肤与按钮搬到当前可见的卡片。
    */
   function check() {
@@ -4593,7 +4624,9 @@
     var alive = !!c && c.isConnected;
     if (alive && isVisible(c)) {
       // 卡片还在且可见：只有画布层 / 输入框 / 按钮被宿主重绘掉时才原地补挂
-      if (!toggleBtn || toggleBtn.parentNode !== c || !AgpSkins.isAttachedTo(c, findInput(c))) relocate(c);
+      var input = findInput(c);
+      if (!toggleBtn || toggleBtn.parentNode !== c || !AgpSkins.isAttachedTo(c, input)) relocate(c);
+      else positionToggle(c, input);
       return;
     }
     var next = findCard();
@@ -4608,8 +4641,9 @@
   /** 把同一套皮肤画布层与按钮搬到指定卡片（不重建实例、不重复绑定） */
   function relocate(card) {
     prepareCard(card);
-    AgpSkins.attach(card, findInput(card));
-    buildUI(card);
+    var input = findInput(card);
+    AgpSkins.attach(card, input);
+    buildUI(card, input);
     mountedCard = card;
   }
 
@@ -4625,6 +4659,7 @@
 
   var domObs = null;
   function startWatch() {
+    if (window.ResizeObserver) toggleObs = new ResizeObserver(scheduleCheck);
     // 注入时 body 可能尚未就绪，退回观察 documentElement（子树同样覆盖 body）
     var root = document.body || document.documentElement;
     if (window.MutationObserver && root) {
@@ -4636,6 +4671,7 @@
 
   /** 断开节点观察并取消待执行的检查（重复注入前清理） */
   function stopWatch() {
+    if (toggleObs) { toggleObs.disconnect(); toggleObs = null; }
     if (domObs) { domObs.disconnect(); domObs = null; }
     if (checkRaf) { window.cancelAnimationFrame(checkRaf); checkRaf = 0; }
   }
@@ -4646,6 +4682,7 @@
     uiCleanups = [];
     toggleBtn = null;
     paintUI = null;
+    positionToggle = null;
     mountedCard = null;
   }
 
