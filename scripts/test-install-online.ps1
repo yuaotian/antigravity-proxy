@@ -88,6 +88,10 @@ function Reset-DownloadState {
     $script:WebProxy = $null
     $script:WebProxyLabel = ""
     $script:InjectedProxy = ""
+    $script:ReleaseAssets = @()
+    $script:ReleaseAssetsTag = ""
+    $script:ReleaseHasChecksumsTag = ""
+    $script:ChecksumsState = ""
     $script:Mirrors = @("https://m1/", "https://m2/")
 }
 
@@ -211,15 +215,113 @@ Assert-Equal -Name "HTML 错误页被拒后换源" -Expected 5 -Actual $bytes.Le
 
 Reset-DownloadState
 $script:ReleaseAssets = @()
-Assert-True -Name "资产清单未知时不做否决" -Condition (Test-AssetPublished "anything.zip")
+Assert-True -Name "资产清单未知时不做否决" -Condition (Test-AssetPublished "anything.zip" "v9.9")
 $sums = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.9-ide-win-x64.zip`n" +
         "1111111111111111111111111111111111111111111111111111111111111111  antigravity-proxy-v9.9-ide-extension-win-x64.vsix`n"
 $q = New-Planned ("https://m1/https://github.com/$($script:Repo)/releases/download/v9.9/SHA256SUMS.txt")
 $q.Enqueue([Text.Encoding]::ASCII.GetBytes($sums))
 $map = Get-ReleaseChecksums "v9.9"
 Assert-Equal -Name "校验清单解析出 2 项" -Expected 2 -Actual $map.Count
-Assert-True -Name "资产名录反填后存在项通过" -Condition (Test-AssetPublished "antigravity-proxy-v9.9-ide-extension-win-x64.vsix")
-Assert-True -Name "资产名录反填后缺失项否决" -Condition (-not (Test-AssetPublished "antigravity-proxy-v9.9-cli-win-x64.zip"))
+Assert-Equal -Name "校验清单不作为完整资产名录写入 ReleaseAssets" -Expected 0 -Actual $script:ReleaseAssets.Count
+Assert-True -Name "未调 API 时不因清单缺项误报未发布" -Condition (Test-AssetPublished "antigravity-proxy-v9.9-cli-win-x64.zip" "v9.9")
+
+# 截断清单（末尾半截行）被拒绝并换源获取完整清单
+Reset-DownloadState
+$sumsUrl = "https://github.com/$($script:Repo)/releases/download/v9.10/SHA256SUMS.txt"
+$truncBadLine = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.10-ide-win-x64.zip`n11111111"
+$fullSums = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.10-ide-win-x64.zip`n" +
+            "2222222222222222222222222222222222222222222222222222222222222222  antigravity-proxy-v9.10-cli-win-x64.zip`n"
+$q = New-Planned ("https://m1/" + $sumsUrl)
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($truncBadLine))
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($truncBadLine))
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($truncBadLine))
+$q2 = New-Planned ("https://m2/" + $sumsUrl)
+$q2.Enqueue([Text.Encoding]::ASCII.GetBytes($fullSums))
+$map = Get-ReleaseChecksums "v9.10"
+Assert-Equal -Name "截断半截清单被拒后换源取得完整清单" -Expected 2 -Actual $map.Count
+Assert-Equal -Name "截断后换源成功状态为 ok" -Expected "ok" -Actual $script:ChecksumsState
+
+# 在换行处截断的部分有效清单：Resolve-AssetChecksum 优先换源重取包含目标资产的清单
+Reset-DownloadState
+$partialSums = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.11-ide-win-x64.zip`n"
+$fullSums911 = $partialSums +
+               "3333333333333333333333333333333333333333333333333333333333333333  antigravity-proxy-v9.11-ide-extension-win-x64.vsix`n"
+$sumsUrl911 = "https://github.com/$($script:Repo)/releases/download/v9.11/SHA256SUMS.txt"
+$q = New-Planned ("https://m1/" + $sumsUrl911)
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($partialSums))
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($partialSums))
+$q.Enqueue([Text.Encoding]::ASCII.GetBytes($partialSums))
+$q2 = New-Planned ("https://m2/" + $sumsUrl911)
+$q2.Enqueue([Text.Encoding]::ASCII.GetBytes($fullSums911))
+$res911 = Resolve-AssetChecksum -Tag "v9.11" -Asset "antigravity-proxy-v9.11-ide-extension-win-x64.vsix" -Checksums @{
+    "antigravity-proxy-v9.11-ide-win-x64.zip" = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+}
+Assert-Equal -Name "部分有效清单缺目标哈希时换源重取成功" -Expected "verified" -Actual $res911.Status
+Assert-Equal -Name "换源重取得到目标 SHA256" -Expected ("3" * 64) -Actual $res911.Hash
+
+# API 确认资产与 SHA256SUMS.txt 均存在，但换源后清单仍缺目标哈希：明确报校验失败且拒绝未校验下载
+Reset-DownloadState
+$tag912 = "v9.12"
+$asset912 = "antigravity-proxy-v9.12-cli-win-x64.zip"
+$partial912 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.12-ide-win-x64.zip`n"
+$sumsUrl912 = "https://github.com/$($script:Repo)/releases/download/$tag912/SHA256SUMS.txt"
+foreach ($prefix in @("https://m1/", "https://m2/", "")) {
+    $qq = New-Planned ($prefix + $sumsUrl912)
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes($partial912))
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes($partial912))
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes($partial912))
+}
+$qApi912 = New-Planned ("https://m1/https://api.github.com/repos/$($script:Repo)/releases/tags/$tag912")
+$qApi912.Enqueue([Text.Encoding]::UTF8.GetBytes('{"tag_name":"v9.12","assets":[{"name":"SHA256SUMS.txt"},{"name":"antigravity-proxy-v9.12-ide-win-x64.zip"},{"name":"antigravity-proxy-v9.12-cli-win-x64.zip"}]}'))
+$res912 = Resolve-AssetChecksum -Tag $tag912 -Asset $asset912 -Checksums @{
+    "antigravity-proxy-v9.12-ide-win-x64.zip" = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+}
+Assert-Equal -Name "API 与清单不一致时报告校验失败" -Expected "checksum_error" -Actual $res912.Status
+$fetchedBefore = $script:Fetched.Count
+$blocked = Get-VerifiedAsset -Tag $tag912 -Asset $asset912 -Checksums $res912.Checksums
+Assert-True -Name "清单缺目标哈希时拒绝未校验下载" -Condition ($null -eq $blocked)
+Assert-Equal -Name "清单缺目标哈希时未发起资产下载" -Expected $fetchedBefore -Actual $script:Fetched.Count
+
+# API 确认资产不存在：区分于清单不完整，返回 missing_asset
+Reset-DownloadState
+$tag913 = "v9.13"
+$sumsUrl913 = "https://github.com/$($script:Repo)/releases/download/$tag913/SHA256SUMS.txt"
+foreach ($prefix in @("https://m1/", "https://m2/", "")) {
+    $qq = New-Planned ($prefix + $sumsUrl913)
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.13-ide-win-x64.zip`n"))
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.13-ide-win-x64.zip`n"))
+    $qq.Enqueue([Text.Encoding]::ASCII.GetBytes("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  antigravity-proxy-v9.13-ide-win-x64.zip`n"))
+}
+$qApi913 = New-Planned ("https://m1/https://api.github.com/repos/$($script:Repo)/releases/tags/$tag913")
+$qApi913.Enqueue([Text.Encoding]::UTF8.GetBytes('{"tag_name":"v9.13","assets":[{"name":"SHA256SUMS.txt"},{"name":"antigravity-proxy-v9.13-ide-win-x64.zip"}]}'))
+$res913 = Resolve-AssetChecksum -Tag $tag913 -Asset "antigravity-proxy-v9.13-ide-extension-win-x64.vsix" -Checksums @{
+    "antigravity-proxy-v9.13-ide-win-x64.zip" = "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+}
+Assert-Equal -Name "API 确认未发布时返回 missing_asset" -Expected "missing_asset" -Actual $res913.Status
+
+# 已知存在清单但 API 不可达且缺目标哈希：拒绝降级为未校验下载
+Reset-DownloadState
+$tag914 = "v9.14"
+$script:ReleaseHasChecksumsTag = $tag914
+$sumsUrl914 = "https://github.com/$($script:Repo)/releases/download/$tag914/SHA256SUMS.txt"
+foreach ($prefix in @("https://m1/", "https://m2/", "")) {
+    $qq = New-Planned ($prefix + $sumsUrl914)
+    $qq.Enqueue("down"); $qq.Enqueue("down"); $qq.Enqueue("down")
+    $qa = New-Planned ($prefix + "https://api.github.com/repos/$($script:Repo)/releases/tags/$tag914")
+    $qa.Enqueue("api down"); $qa.Enqueue("api down"); $qa.Enqueue("api down")
+}
+$res914 = Resolve-AssetChecksum -Tag $tag914 -Asset "antigravity-proxy-v9.14-cli-win-x64.zip" -Checksums $null
+Assert-Equal -Name "已知有清单但 API 不可达时拒绝降级" -Expected "checksum_error" -Actual $res914.Status
+$blocked914 = Get-VerifiedAsset -Tag $tag914 -Asset "antigravity-proxy-v9.14-cli-win-x64.zip" -Checksums $null
+Assert-True -Name "已知有清单时 Get-VerifiedAsset 拒绝空 Checksums 下载" -Condition ($null -eq $blocked914)
+
+# 旧版本确实没有 SHA256SUMS.txt：保留兼容策略
+Reset-DownloadState
+$tag24 = "v2.4.0"
+$script:ReleaseAssetsTag = $tag24
+$script:ReleaseAssets = @("antigravity-proxy-v2.4.0-ide-win-x64.zip")
+$res24 = Resolve-AssetChecksum -Tag $tag24 -Asset "antigravity-proxy-v2.4.0-ide-win-x64.zip" -Checksums $null
+Assert-Equal -Name "旧版本确实无清单时允许兼容放行" -Expected "unverified_legacy" -Actual $res24.Status
 
 # ---------------------------------------------------------------------------
 Write-Section "代理地址脱敏"

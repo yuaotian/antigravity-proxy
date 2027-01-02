@@ -110,6 +110,9 @@ $script:WebProxy = $null
 $script:WebProxyLabel = ""
 $script:PreferredRoute = ""
 $script:ReleaseAssets = @()
+$script:ReleaseAssetsTag = ""
+$script:ReleaseHasChecksumsTag = ""
+$script:ChecksumsState = ""
 $script:RegistryInstallDirs = $null
 
 # ---------------------------------------------------------------------------
@@ -188,6 +191,9 @@ $script:Msg = @{
     SumsMissing     = @("未取到校验清单 SHA256SUMS.txt（旧版本未提供或网络问题），跳过完整性校验。",
                         "SHA256SUMS.txt unavailable (older release or network issue); skipping integrity check.",
                         "SHA256SUMS.txt недоступен (старый релиз или проблема сети); проверка целостности пропущена.")
+    ChecksumMissing = @("{0} 的校验清单不完整或缺少 {1} 的 SHA256，已停止以避免使用未校验的发布包。",
+                        "Checksum list for {0} is incomplete or missing SHA256 for {1}; stopped to avoid using an unverified package.",
+                        "Список контрольных сумм для {0} неполный или не содержит SHA256 для {1}; остановка, чтобы не использовать непроверенный пакет.")
     Downloading     = @("下载 {0}", "Downloading {0}", "Загрузка {0}")
     SourceFailed    = @("  {0} 第 {1}/{2} 次失败：{3}", "  {0} attempt {1}/{2} failed: {3}", "  {0}: попытка {1}/{2} не удалась: {3}")
     Truncated       = @("下载不完整（收到 {0} 字节，应为 {1} 字节）", "incomplete download ({0} of {1} bytes)", "загрузка неполная ({0} из {1} байт)")
@@ -457,6 +463,40 @@ function Get-Sha256Hex([byte[]]$Bytes) {
     finally { $sha.Dispose() }
 }
 
+function ConvertFrom-ChecksumList([byte[]]$Bytes) {
+    $text = [Text.Encoding]::UTF8.GetString($Bytes)
+    if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    $map = @{}
+    foreach ($line in ($text -split "`r?`n")) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$') {
+            $map[$Matches[2]] = $Matches[1].ToUpperInvariant()
+        } else {
+            return @{ Valid = $false; Map = @{}; Reason = "invalid checksum line" }
+        }
+    }
+    if ($map.Count -eq 0) { return @{ Valid = $false; Map = @{}; Reason = "empty checksum list" } }
+    return @{ Valid = $true; Map = $map; Reason = "" }
+}
+
+function Ensure-ReleaseAssets([string]$Tag) {
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return $false }
+    if ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0) { return $true }
+    $result = Invoke-Sources -Target "https://api.github.com/repos/$($script:Repo)/releases/tags/$Tag" -State $Tag -Validate {
+        param($b, $expectedTag)
+        try {
+            $json = [Text.Encoding]::UTF8.GetString($b) | ConvertFrom-Json
+            if ([string]$json.tag_name -eq $expectedTag -and $null -ne $json.assets) { return "" }
+        } catch { }
+        return "no release metadata"
+    }
+    if (-not $result) { return $false }
+    $release = [Text.Encoding]::UTF8.GetString($result.Bytes) | ConvertFrom-Json
+    $script:ReleaseAssets = @($release.assets | ForEach-Object { [string]$_.name })
+    $script:ReleaseAssetsTag = [string]$release.tag_name
+    return ($script:ReleaseAssets.Count -gt 0)
+}
+
 function Resolve-ReleaseTag {
     if (-not [string]::IsNullOrWhiteSpace($Version)) {
         $v = $Version.Trim() -replace '^[vV]', ''
@@ -470,13 +510,25 @@ function Resolve-ReleaseTag {
     # 优先从最新 Release 的校验清单解析版本：releases/latest/download 属于 Release 下载路径，不占 api.github.com
     # 匿名配额（60 次/小时/IP，公共镜像与共享代理出口常被耗尽而返回 403），只能下载 Release 的镜像也可用
     # （实测 2026-12：本地代理与 5 个镜像均可取到）。清单行形如「<sha256>  antigravity-proxy-v2.6.21-ide-win-x64.zip」
-    $tagPattern = '(?m)^[0-9a-fA-F]{64}\s+\*?antigravity-proxy-(v\d+\.\d+(?:\.\d+)?)-'
+    $tagPattern = '^antigravity-proxy-(v\d+\.\d+(?:\.\d+)?)-'
     $sums = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/latest/download/SHA256SUMS.txt" -State $tagPattern -Validate {
         param($b, $pattern)
-        if ([Text.Encoding]::ASCII.GetString($b) -match $pattern) { return "" }
+        $parsed = ConvertFrom-ChecksumList $b
+        if (-not $parsed.Valid) { return $parsed.Reason }
+        foreach ($assetName in $parsed.Map.Keys) {
+            if ($assetName -match $pattern) { return "" }
+        }
         return "no tag in checksum list"
     }
-    if ($sums -and [Text.Encoding]::ASCII.GetString($sums.Bytes) -match $tagPattern) { return $Matches[1] }
+    if ($sums) {
+        $parsed = ConvertFrom-ChecksumList $sums.Bytes
+        foreach ($assetName in $parsed.Map.Keys) {
+            if ($assetName -match $tagPattern) {
+                $script:ReleaseHasChecksumsTag = $Matches[1]
+                return $Matches[1]
+            }
+        }
+    }
 
     # 兜底：清单取不到（如最新 Release 未附清单）时再查 GitHub API，顺带记下资产清单
     Write-Dim (T "TagViaApi")
@@ -493,48 +545,124 @@ function Resolve-ReleaseTag {
         return ""
     }
     $release = [Text.Encoding]::UTF8.GetString($result.Bytes) | ConvertFrom-Json
-    # 记下资产清单：没有 SHA256SUMS.txt 的旧版本直接跳过校验，不必逐个源试探
+    # 记下来自 API 的资产清单：只有 API 才能可靠判断某版本是否发布过 SHA256SUMS.txt 或某个资产
     $script:ReleaseAssets = @($release.assets | ForEach-Object { [string]$_.name })
-    return [string]$release.tag_name
+    $script:ReleaseAssetsTag = [string]$release.tag_name
+    if ($script:ReleaseAssets -contains "SHA256SUMS.txt") { $script:ReleaseHasChecksumsTag = $script:ReleaseAssetsTag }
+    return $script:ReleaseAssetsTag
 }
 
 # 旧版安装允许缺清单；Lite 迁移会移除旧组件，缺少校验依据时必须在清理前中止。
-function Get-ReleaseChecksums([string]$Tag) {
-    if ($script:ReleaseAssets.Count -gt 0 -and $script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+# 不再把 SHA256SUMS.txt 当作完整资产名录写入 $script:ReleaseAssets，避免截断清单误判资产未发布。
+function Get-ReleaseChecksums([string]$Tag, [string[]]$RequiredAssets = @()) {
+    $hasApiAssets = ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0)
+    if ($hasApiAssets -and $script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+        $script:ChecksumsState = "legacy_missing"
         if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
         Write-Warn (T "SumsMissing")
         return $null
     }
-    $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/SHA256SUMS.txt" -Validate {
-        param($b)
-        if ([Text.Encoding]::ASCII.GetString($b) -match '(?m)^[0-9a-fA-F]{64}\s') { return "" }
-        return "not a checksum list"
+    $validateState = @{ Required = @($RequiredAssets | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }); SawValid = $false }
+    $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/SHA256SUMS.txt" -State $validateState -Validate {
+        param($b, $st)
+        $parsed = ConvertFrom-ChecksumList $b
+        if (-not $parsed.Valid) {
+            if ([Text.Encoding]::UTF8.GetString($b) -match '(?m)^[0-9a-fA-F]{64}\s') { $st.SawValid = $true }
+            return $parsed.Reason
+        }
+        $st.SawValid = $true
+        foreach ($req in $st.Required) {
+            if (-not $parsed.Map.ContainsKey($req)) { return "checksum missing for $req" }
+        }
+        return ""
     }
     if (-not $result) {
-        if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
-        Write-Warn (T "SumsMissing")
+        if ($validateState.SawValid) {
+            $script:ReleaseHasChecksumsTag = $Tag
+            $script:ChecksumsState = "incomplete"
+        } elseif ($hasApiAssets -and $script:ReleaseAssets -contains "SHA256SUMS.txt") {
+            $script:ReleaseHasChecksumsTag = $Tag
+            $script:ChecksumsState = "incomplete"
+        } elseif ($script:ReleaseHasChecksumsTag -eq $Tag) {
+            $script:ChecksumsState = "incomplete"
+        } else {
+            $script:ChecksumsState = "unavailable"
+        }
+        if ($Lite -and $RequiredAssets.Count -eq 0) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
+        if ($RequiredAssets.Count -eq 0 -and $script:ChecksumsState -eq "unavailable") {
+            Write-Warn (T "SumsMissing")
+        }
         return $null
     }
-    $map = @{}
-    foreach ($line in ([Text.Encoding]::ASCII.GetString($result.Bytes) -split "`r?`n")) {
-        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$') { $map[$Matches[2]] = $Matches[1].ToUpperInvariant() }
-    }
-    # 清单由 release.yml 用 `sha256sum *.zip *.vsix` 生成，等于完整资产名录；
-    # 从 SHA256SUMS.txt 解析版本或显式 -Version 时没有调 API，这里补上，资产预检才不至于失效
-    if ($script:ReleaseAssets.Count -eq 0 -and $map.Count -gt 0) { $script:ReleaseAssets = @($map.Keys) }
-    return $map
+    $parsed = ConvertFrom-ChecksumList $result.Bytes
+    $script:ReleaseHasChecksumsTag = $Tag
+    $script:ChecksumsState = "ok"
+    return $parsed.Map
 }
 
-# 发布包是否发布过该资产：清单（SHA256SUMS.txt 或 API）已知时给出确定答案，未知时返回 $true 交给下载环节判定
-function Test-AssetPublished([string]$Asset) {
+# 发布包是否发布过该资产：仅在 GitHub API 已知该版本资产清单时给出确定答案；未知时返回 $true 交由校验与下载判定
+function Test-AssetPublished([string]$Asset, [string]$Tag = "") {
     if ($script:ReleaseAssets.Count -eq 0) { return $true }
+    if (-not [string]::IsNullOrWhiteSpace($Tag) -and -not [string]::IsNullOrWhiteSpace($script:ReleaseAssetsTag) -and $script:ReleaseAssetsTag -ne $Tag) {
+        return $true
+    }
     return ($script:ReleaseAssets -contains $Asset)
+}
+
+# 解析目标资产的预期 SHA256：
+# - 若清单存在或 API 已确认资产存在但缺少目标哈希，先换源重取包含目标资产的完整清单；
+# - 仍缺失时再通过 API 区分「资产确实未发布」「旧版本确实无清单」「清单不完整/与 API 不一致」；
+# - 绝不把存在清单但缺哈希的情况降级为未校验下载。
+function Resolve-AssetChecksum([string]$Tag, [string]$Asset, $Checksums) {
+    if ($Checksums -and $Checksums.ContainsKey($Asset) -and $Checksums[$Asset] -match '^[A-F0-9]{64}$') {
+        return @{ Status = "verified"; Hash = $Checksums[$Asset]; Checksums = $Checksums }
+    }
+    $hasApiAssets = ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0)
+    if ($hasApiAssets) {
+        if ($script:ReleaseAssets -notcontains $Asset) {
+            return @{ Status = "missing_asset"; Hash = $null; Checksums = $Checksums }
+        }
+        if ($script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+            return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
+        }
+    }
+
+    # 优先换源重取包含目标资产哈希的校验清单
+    $refreshed = Get-ReleaseChecksums -Tag $Tag -RequiredAssets @($Asset)
+    if ($refreshed -and $refreshed.ContainsKey($Asset) -and $refreshed[$Asset] -match '^[A-F0-9]{64}$') {
+        return @{ Status = "verified"; Hash = $refreshed[$Asset]; Checksums = $refreshed }
+    }
+
+    # 仍缺失时查 GitHub API 核实真实资产名录与是否存在 SHA256SUMS.txt
+    if (-not $hasApiAssets) {
+        $hasApiAssets = Ensure-ReleaseAssets $Tag
+    }
+    if ($hasApiAssets) {
+        if ($script:ReleaseAssets -notcontains $Asset) {
+            return @{ Status = "missing_asset"; Hash = $null; Checksums = $Checksums }
+        }
+        if ($script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+            return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
+        }
+        return @{ Status = "checksum_error"; Hash = $null; Checksums = $Checksums }
+    }
+
+    # API 不可达：只要有证据表明该版本存在校验清单，就拒绝未校验下载
+    if ($null -ne $Checksums -or $script:ReleaseHasChecksumsTag -eq $Tag -or $script:ChecksumsState -eq "incomplete") {
+        return @{ Status = "checksum_error"; Hash = $null; Checksums = $Checksums }
+    }
+    return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
 }
 
 # 下载 Release 资产并校验（zip 与 vsix 都是 zip 格式）：镜像出错时可能返回 200 + HTML 错误页，先看魔数 PK；
 # 有校验清单时比对 SHA256，不一致换源。成功返回字节数组，全部失败返回 $null
 function Get-VerifiedAsset([string]$Tag, [string]$Asset, $Checksums) {
-    $expected = if ($Checksums) { $Checksums[$Asset] } else { $null }
+    $hasKnownSums = ($script:ReleaseHasChecksumsTag -eq $Tag -or ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets -contains "SHA256SUMS.txt"))
+    $expected = if ($Checksums -and $Checksums.ContainsKey($Asset)) { [string]$Checksums[$Asset] } else { "" }
+    if (($null -ne $Checksums -or $hasKnownSums) -and $expected -notmatch '^[A-F0-9]{64}$') {
+        Write-Err ((T "ChecksumMissing") -f $Tag, $Asset)
+        return $null
+    }
     Write-Info ((T "Downloading") -f $Asset)
     $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/$Asset" -State $expected -Validate {
         param($b, $hash)
@@ -1972,7 +2100,13 @@ function Invoke-Maintenance {
             foreach ($t in $scope.Targets) {
                 $variant = $t.Def.Variant
                 $key = "$variant-lite-win-$($t.Arch)"
-                if (-not $packages.ContainsKey($key)) { $packages[$key] = Get-LitePackage $tag $variant $t.Arch $checksums }
+                if (-not $packages.ContainsKey($key)) {
+                    $liteAsset = "antigravity-proxy-$tag-$key.zip"
+                    $check = Resolve-AssetChecksum -Tag $tag -Asset $liteAsset -Checksums $checksums
+                    if ($check.Status -ne "verified") { throw ((T 'LiteInvalid') -f $liteAsset) }
+                    $checksums = $check.Checksums
+                    $packages[$key] = Get-LitePackage $tag $variant $t.Arch $checksums
+                }
                 foreach ($name in Get-PatchNames $variant) {
                     $scope.LiteFiles[(Join-Path $t.Dir $name)] = $packages[$key].Hashes["$variant/$name"]
                 }
@@ -2066,11 +2200,22 @@ function Invoke-OnlineInstall {
         $pkgKey = "$($t.Def.Variant)-$($t.Arch)"
         if (-not $packages.ContainsKey($pkgKey)) {
             $pkgAsset = "antigravity-proxy-$tag-$($t.Def.Variant)-win-$($t.Arch).zip"
-            if (-not (Test-AssetPublished $pkgAsset)) {
+            if (-not (Test-AssetPublished $pkgAsset $tag)) {
                 Write-Err ((T "PkgAssetMissing") -f $tag, $pkgAsset)
                 $packages[$pkgKey] = ""
             } else {
-                $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $checksums
+                $check = Resolve-AssetChecksum -Tag $tag -Asset $pkgAsset -Checksums $checksums
+                if ($check.Status -eq "missing_asset") {
+                    Write-Err ((T "PkgAssetMissing") -f $tag, $pkgAsset)
+                    $packages[$pkgKey] = ""
+                } elseif ($check.Status -eq "checksum_error") {
+                    Write-Err ((T "ChecksumMissing") -f $tag, $pkgAsset)
+                    $packages[$pkgKey] = ""
+                } else {
+                    if ($check.Status -eq "verified") { $checksums = $check.Checksums }
+                    elseif ($script:ChecksumsState -ne "legacy_missing" -and $script:ChecksumsState -ne "unavailable") { Write-Warn (T "SumsMissing") }
+                    $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $check.Checksums
+                }
             }
         }
         $pkgDir = $packages[$pkgKey]
@@ -2167,12 +2312,26 @@ function Invoke-ExtensionOnlyInstall {
     if (-not $tag) { $script:ExitCode = 3; return }
     $asset = "antigravity-proxy-$tag-ide-extension-win-$arch.vsix"
     $checksums = Get-ReleaseChecksums $tag
-    if (-not (Test-AssetPublished $asset)) {
+    if (-not (Test-AssetPublished $asset $tag)) {
         Write-Err ((T "ExtAssetMissing") -f $tag)
         $script:ExitCode = 3
         return
     }
-    $bytes = Get-VerifiedAsset -Tag $tag -Asset $asset -Checksums $checksums
+    $check = Resolve-AssetChecksum -Tag $tag -Asset $asset -Checksums $checksums
+    if ($check.Status -eq "missing_asset") {
+        Write-Err ((T "ExtAssetMissing") -f $tag)
+        $script:ExitCode = 3
+        return
+    }
+    if ($check.Status -eq "checksum_error") {
+        Write-Err ((T "ChecksumMissing") -f $tag, $asset)
+        $script:ExitCode = 2
+        return
+    }
+    if ($check.Status -eq "unverified_legacy" -and $script:ChecksumsState -ne "legacy_missing" -and $script:ChecksumsState -ne "unavailable") {
+        Write-Warn (T "SumsMissing")
+    }
+    $bytes = Get-VerifiedAsset -Tag $tag -Asset $asset -Checksums $check.Checksums
     if (-not $bytes) { $script:ExitCode = 2; return }
 
     # 安装包留在本机母本目录，安装失败时可手动「从 VSIX 安装」
