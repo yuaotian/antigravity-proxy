@@ -189,7 +189,8 @@
     card.append(h("div", { class: "card-head" }, h("span", { text: T("side2.accountTitle") }),
       h("button", { class: "mini", title: T("mon.refresh"), "aria-label": T("mon.refresh"), dataset: { f: "acc-refresh" }, on: { click: () => post({ type: "getAccount" }) } }, icon("refresh"))));
     if (!me) {
-      card.append(h("div", { class: "meta", text: view === undefined ? T("mon.loading") : T("side2.accountNoSample") }));
+      const verified = v?.currentId && v?.accounts?.find((a) => a.id === v.currentId);
+      card.append(h("div", { class: "meta", text: view === undefined ? T("mon.loading") : v?.identityState === "signedOut" ? T("mon.g.acVaultR_signedOut") : verified?.name || verified?.email || T("side2.accountNoSample") }));
     } else {
       card.append(h("div", { class: "sb-acc-me" }, accAvatar(me.avatar, me.initial, me.tier, "lg"),
         h("div", { class: "sb-acc-id" }, h("b", { class: "sb-acc-name", text: me.name || me.email || "—", title: me.name || "" }),
@@ -212,7 +213,10 @@
     if (v && v.supported) {
       const busy = Boolean(v.busy || acc.pending);
       const logging = ["waiting", "exchanging"].includes(v.login?.phase || "");
-      const others = (v.accounts || []).filter((a) => a.id !== v.currentId);
+      // #210：采样为空时只允许主动核验，不能把当前账号列为其他账号。
+      const unknown = v.identityState === "unknown" || (!v.currentId && v.identityState !== "signedOut");
+      const others = unknown ? [] : (v.accounts || []).filter((a) => a.id !== v.currentId);
+      if (!others.some((a) => a.id === acc.confirmId)) acc.confirmId = "";
       const currentSaved = Boolean(v.currentId && (v.saved || []).some((s) => s.id === v.currentId));
       card.append(h("div", { class: "sb-acc-acts" },
         h("button", { class: "act", dataset: { f: "acc-open" }, "aria-expanded": String(acc.open), on: { click: () => { acc.open = !acc.open; acc.confirmId = ""; renderAccount(); } } },
@@ -222,8 +226,11 @@
       if (acc.open) {
         const list = h("div", { class: "sb-acc-list", role: "group", "aria-label": T("side2.accountOthers") });
         // 当前登录尚未保存时先给「保存当前登录」，保证切走以后还能切回来
-        if (v.currentId && !currentSaved) list.append(h("button", { class: "act sb-acc-save", dataset: { f: "acc-save" }, disabled: busy, on: { click: () => accAct("save") } }, icon("save"), h("span", { text: T("side2.accountSaveCurrent") })));
-        if (!others.length) list.append(h("div", { class: "meta", text: T("side2.accountNoOthers") }));
+        if (unknown) list.append(h("div", { class: "meta", text: T("mon.g.acIdentityUnknown") }));
+        if (unknown ? v.canVerify === true : v.currentId && !currentSaved) {
+          list.append(h("button", { class: "act sb-acc-save", dataset: { f: "acc-save" }, disabled: busy, on: { click: () => accAct("save") } }, icon("save"), h("span", { text: T(unknown ? "mon.g.acVerifySave" : "side2.accountSaveCurrent") })));
+        }
+        if (!unknown && !others.length) list.append(h("div", { class: "meta", text: T("side2.accountNoOthers") }));
         for (const a of others) {
           const label = a.name || a.email || a.id;
           const tier = /ultra/i.test(String(a.plan?.id || a.plan?.tier || "")) ? "ultra" : /pro/i.test(String(a.plan?.id || a.plan?.tier || "")) ? "pro" : "unknown";
@@ -1080,6 +1087,7 @@
         break;
       }
       case "account": {
+        if (acc.view?.vault?.currentId !== msg.view?.vault?.currentId) acc.confirmId = "";
         acc.view = msg.view === undefined ? null : msg.view;
         acc.pending = "";
         acc.result = msg.view?.result || msg.result || null;

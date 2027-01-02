@@ -18,6 +18,16 @@ function fixture(client) {
   window.__AGP_SUMMARY_BRIDGES = [bridge];
   window.config = { clientTitlePlacement: "model", clientUsagePlacement: "titlebar" };
   window.fetch = async (url) => ({ ok: true, json: async () => url.endsWith("/v1/config") ? { config } : {} });
+  if (document.getElementById("account-fixture")) {
+    window.__APP_CONFIG__ = { csrfToken: "fixture" };
+    window.observed = [];
+    window.userAvailable = true;
+    window.fetch = async (url, opts) => {
+      if (url.endsWith("/GetUserStatus")) return { ok: userAvailable, json: async () => ({ userStatus: { name: "Sample", email: "sample@example.test" } }) };
+      if (url.endsWith("/v1/host-meta")) observed.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => url.endsWith("/v1/config") ? { config } : {} };
+    };
+  }
   const dragBar = document.getElementById("drag-bar");
   if (dragBar) {
     const id = "fixture-session";
@@ -82,9 +92,14 @@ async function smoke(client) {
     if (!parent) return check(!slot, kind + " 没有容器时不应留在旧位置");
     check(slot && slot.parentElement === parent && !slot.hidden, kind + " 未显示在 " + parent.id);
     check(slot.classList.contains("agp-at-bar") === (client && parent === q("#bar")), kind + " 样式与落点不匹配");
+    if (client && parent === q("#bar")) {
+      const gap = q("#toolbar").getBoundingClientRect().left - slot.getBoundingClientRect().right;
+      check(gap >= 0 && gap <= 6, kind + " 单独显示时应紧贴工具栏，间距 " + gap);
+    }
   };
   try {
     const bar = q("#bar"), toolbar = q("#toolbar"), footer = document.createElement("div");
+    if (client) bar.style.justifyContent = "space-between";
     footer.className = "agy-composer-footer";
     const left = document.createElement("div"), right = document.createElement("div");
     left.id = "left"; right.id = "right";
@@ -156,9 +171,10 @@ async function smoke(client) {
   } catch (e) { verdict.textContent = String(e.message); }
 }
 
-// 复现两个摘要值均已到达，但宿主标题栏把鼠标事件穿透给下方区域的情况。
-const dragHost = '<main><div id="drag-bar" class="@container/titlebar" style="display:flex;align-items:center;pointer-events:none;-webkit-app-region:drag;app-region:drag">'
-  + '<div id="blank" style="width:120px;height:32px"></div><div data-testid="pane-titlebar-toolbar"></div></div></main>';
+// #216、#222：复现可拖动、鼠标穿透且均分剩余空间的标题栏，使用现场的宽度。
+const dragHost = '<main><div id="drag-bar" class="@container/titlebar" style="display:flex;align-items:center;justify-content:space-between;width:1293px;overflow:hidden;pointer-events:none;-webkit-app-region:drag;app-region:drag">'
+  + '<div id="blank" style="width:395px;min-width:84px;overflow:hidden;height:32px"><div><nav><ol style="width:395px"></ol></nav></div></div>'
+  + '<div data-testid="pane-titlebar-toolbar" style="flex:0 0 196px"></div></div></main>';
 
 async function titlebarSmoke() {
   const verdict = document.getElementById("verdict");
@@ -184,6 +200,13 @@ async function titlebarSmoke() {
     await new Promise((resolve) => setTimeout(resolve, 260));
     check(button("title")?.textContent.includes("35%") && button("usage")?.textContent.includes("93"), "两个标题栏摘要都应显示合成数据");
     const bar = q("#drag-bar");
+    const toolbar = q('[data-testid="pane-titlebar-toolbar"]');
+    const adjacent = (left, right) => {
+      const gap = right.getBoundingClientRect().left - left.getBoundingClientRect().right;
+      check(gap >= 0 && gap <= 6, "标题栏摘要不应被均分或遮挡，间距 " + gap);
+    };
+    adjacent(button("title"), button("usage"));
+    adjacent(button("usage"), toolbar);
     check(getComputedStyle(bar).pointerEvents === "none" && !bar.contains(center(q("#blank"))), "宿主空白区应维持穿透");
     if (!region(bar)) {
       const css = q("#agp-summary-style").textContent;
@@ -205,6 +228,20 @@ async function titlebarSmoke() {
     button("usage").focus();
     document.activeElement.click();
     opened("usage"); escape("usage");
+    const resize = async (width) => {
+      bar.style.width = width + "px";
+      window.dispatchEvent(new Event("resize"));
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      check(bar.scrollWidth <= bar.clientWidth + 1, "不应挤出标题栏右侧按钮：" + bar.scrollWidth + "/" + width);
+      check(getComputedStyle(bar).justifyContent === "space-between", "不得改动宿主布局");
+    };
+    await resize(390);
+    check(center(button("title")).closest("button") === button("title"), "窄窗应保留可点的概览入口");
+    const nextToolbar = toolbar.cloneNode(true);
+    toolbar.replaceWith(nextToolbar);
+    await resize(1293);
+    adjacent(button("title"), button("usage"));
+    adjacent(button("usage"), nextToolbar);
     check(!errors.length, errors.join("; "));
     verdict.dataset.result = "pass";
   } catch (e) { verdict.textContent = String(e.message); }
@@ -214,6 +251,26 @@ async function titlebarSmoke() {
 const sidebar = '<aside style="position:fixed;left:0;bottom:8px;width:180px">'
   + '<button id="native" style="display:flex">设置</button><button id="proxy">代理设置</button>'
   + '<div role="dialog"><button id="other">Settings</button></div></aside>';
+
+async function identitySmoke() {
+  const verdict = document.getElementById("verdict");
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 300));
+  try {
+    await wait();
+    if (!observed.some((o) => o.account?.name === "Sample")) throw new Error("未收到初次身份采样");
+    window.userAvailable = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await wait();
+    if (observed.filter((o) => o.groups).at(-1)?.account !== null) throw new Error("采样失败仍保留旧身份");
+    if (observed.some((o) => "calls" in o && "account" in o)) throw new Error("子任务心跳不应携带身份");
+    window.userAvailable = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await wait();
+    if (observed.filter((o) => o.groups).at(-1)?.account?.name !== "Sample") throw new Error("重新采样未恢复");
+    if (errors.length) throw new Error(errors.join("; "));
+    verdict.dataset.result = "pass";
+  } catch (e) { verdict.textContent = String(e.message); }
+}
 
 async function accountSmoke(client) {
   const verdict = document.getElementById("verdict");
@@ -263,6 +320,28 @@ async function accountSmoke(client) {
         chip.click(); gear.click();
         check(!q(".agp-acc-pop") && clicks.length === count + 1 && clicks[count] === label, "齿轮仅触发当前原生设置一次：" + label);
       }
+      // #210：未采样不等于已登出，只有主动核验后才可按短 ID 区分账号。
+      const id = "aaaaaaaaaaaaaaaa", other = "bbbbbbbbbbbbbbbb";
+      const vault = { supported: true, currentId: "", identityState: "unknown", canVerify: true, accounts: [{ id, name: "Fixture" }, { id: other, name: "Work" }] };
+      const oldFetch = window.fetch;
+      window.fetch = async (url, opts) => {
+        if (!url.endsWith("/v1/account-vault")) return oldFetch(url, opts);
+        if (opts.method === "POST") {
+          check(JSON.parse(opts.body).action === "save", "应由用户主动核验");
+          vault.identityState = "identified"; vault.currentId = id;
+        }
+        return { ok: true, json: async () => ({ vault, result: { ok: true } }) };
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+      q("button.agp-acc").click(); await settle();
+      q('[data-fkey="acc-toggle"]').click();
+      check(!q(".agp-acc-item") && q('[data-fkey="acc-save"]'), "未知身份不得列出可切换的其他账号");
+      q('[data-fkey="acc-save"]').click(); await settle();
+      check(!q('[data-id="' + id + '"]') && q('[data-id="' + other + '"]'), "核验后应排除当前账号");
+      q('[data-fkey="acc-toggle"]').click();
+      check(q(".agp-acc-pop-id").textContent.includes("Fixture"), "当前账号应显示已核验档案");
+      q("button.agp-acc").click();
+      window.fetch = oldFetch;
       // 即便宿主在两次扫描之间删掉了替代入口，原按钮也必须立即可用。
       for (const selector of [".agp-acc-settings", ".agp-acc-host"]) {
         q(selector).remove();
@@ -524,6 +603,7 @@ for (const [name, client, scenario, content] of [
   ["IDE 标题和输入区分别缺失、恢复", false, smoke],
   ["桌面标题栏穿透与拖动区：双摘要中心命中、互换、弹层可见和键盘焦点", true, titlebarSmoke, dragHost],
   ["桌面账号和原生设置同排、三语换绑、焦点与卸载恢复", true, accountSmoke, sidebar],
+  ["#210：宿主账号读取失败后清理旧身份、恢复后重新上报", true, identitySmoke, '<main id="account-fixture"><div class="@container/titlebar"><div>Fixture</div><div data-testid="pane-titlebar-toolbar"></div></div></main>'],
   ["IDE 不接管原生设置", false, accountSmoke, sidebar],
 ]) test("Chromium 离线：" + name, { skip: !process.env.AGP_TEST_CHROMIUM }, () => {
   const root = path.resolve(os.tmpdir());
@@ -534,13 +614,13 @@ for (const [name, client, scenario, content] of [
       + '<style>#bar,.agy-composer-footer{display:flex;width:1100px}#left,#right{width:540px}</style>'
       + (content || '<main><div id="bar" class="@container/titlebar"><div id="title"></div><div id="toolbar" data-testid="pane-titlebar-toolbar"></div></div></main>')
       + '<output id="verdict"></output>'
-      + script("(" + fixture + ")(" + client + ")") + ["../../shared/summary-core.js", "../media/summary-page.js"].map((f) => script(fs.readFileSync(path.resolve(__dirname, f), "utf8"))).join("")
+      + script("(" + fixture + ")(" + client + ")") + ["../../shared/summary-core.js", "../../shared/account-core.js", "../media/summary-page.js"].map((f) => script(fs.readFileSync(path.resolve(__dirname, f), "utf8"))).join("")
       + script("(" + scenario + ")(" + client + ")");
     const file = path.join(dir, "fixture.html");
     fs.writeFileSync(file, html);
     const out = spawnSync(process.env.AGP_TEST_CHROMIUM, ["--headless", "--disable-background-networking", "--disable-extensions", "--no-first-run",
       "--no-default-browser-check", "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND", "--user-data-dir=" + path.join(dir, "profile"),
-      ...(content === activityDragHost ? ["--window-size=1400,800"] : content === railHost ? ["--window-size=1000,760"] : []),
+      ...(content === activityDragHost || content === dragHost ? ["--window-size=1400,800"] : content === railHost ? ["--window-size=1000,760"] : []),
       "--virtual-time-budget=5000", "--dump-dom", pathToFileURL(file).href], { windowsHide: true, encoding: "utf8", timeout: 25000, maxBuffer: 4 * 1024 * 1024 });
     assert.ifError(out.error);
     assert.equal(out.status, 0, (out.stderr || "").slice(-500));

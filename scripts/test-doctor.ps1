@@ -355,6 +355,8 @@ Assert-Equal -Name "main.log 秒级时间正确" -Expected "19:25:36" -Actual $m
 Assert-True -Name "klog 时间戳可解析" -Condition ($null -ne $klogStamp)
 Assert-Equal -Name "klog 秒级时间正确" -Expected "19:29:32" -Actual $klogStamp.ToString("HH:mm:ss")
 Assert-True -Name "无时间戳行返回空" -Condition ($null -eq (Get-TimeFromLine "plain text"))
+$newYear = [datetime]::new(2027, 1, 1, 0, 5, 0)
+Assert-Equal -Name '跨年后端日志识别上一年 12 月' -Expected 2026 -Actual (Get-TimeFromLine 'E1231 23:59:57.123' $newYear).Year
 
 Write-Host ""
 Write-Host "== 用例 11: 代理日志与后端日志判读 ==" -ForegroundColor White
@@ -363,21 +365,23 @@ Reset-State
 $fx11 = New-Fixture
 New-Item -ItemType Directory -Path (Join-Path $fx11.Install "logs") -Force | Out-Null
 $toolLog = Join-Path $fx11.Install "logs\proxy-20261015.log"
-[IO.File]::WriteAllText($toolLog, @'
-[2026-10-15 20:00:00] [信息] 当前进程 Antigravity.exe 使用全量模式：安装网络与进程创建 Hook
-[2026-10-15 20:00:01] [信息] 所有 API Hook 安装成功 (Phase 1-3)
-[2026-10-15 20:00:02] [信息] SOCKS5: 隧道建立成功, sock=1980, 目标=172.217.117.4:443
-'@, $script:Utf8NoBom)
+$recent = (Get-Date).AddMinutes(-1).ToString('yyyy-MM-dd HH:mm:ss')
+$old = (Get-Date).AddHours(-2).ToString('yyyy-MM-dd HH:mm:ss')
+[IO.File]::WriteAllText($toolLog, @"
+[$recent] [信息] 当前进程 Antigravity.exe 使用全量模式：安装网络与进程创建 Hook
+[$recent] [信息] 所有 API Hook 安装成功 (Phase 1-3)
+[$recent] [信息] SOCKS5: 隧道建立成功, sock=1980, 目标=172.217.117.4:443
+"@, $script:Utf8NoBom)
 $healthy = Test-ProxyLogs $fx11.Install
 Assert-True -Name "健康 proxy 日志返回 true" -Condition ([bool]$healthy)
 Assert-HasCode -Name "识别 Hook 安装成功" -Code "HookInstalled" -Level "Pass"
 Assert-HasCode -Name "识别隧道建立成功" -Code "TunnelEstablished" -Level "Pass"
 
 Reset-State
-[IO.File]::WriteAllText($toolLog, @'
-[2026-10-15 20:00:00] [错误] SOCKS5: 隧道建立失败, 目标=142.250.0.4:443
-[2026-10-15 20:00:01] [错误] ConnectEx 失败: 由于目标计算机积极拒绝，无法连接。 198.18.0.12:443
-'@, $script:Utf8NoBom)
+[IO.File]::WriteAllText($toolLog, @"
+[$recent] [错误] SOCKS5: 隧道建立失败, 目标=142.250.0.4:443
+[$recent] [错误] ConnectEx 失败: 由于目标计算机积极拒绝，无法连接。 198.18.0.12:443
+"@, $script:Utf8NoBom)
 $broken = Test-ProxyLogs $fx11.Install
 Assert-True -Name "异常 proxy 日志返回 false" -Condition (-not [bool]$broken)
 Assert-HasCode -Name "识别隧道建立失败" -Code "TunnelFailed" -Level "Fail"
@@ -389,6 +393,79 @@ New-Item -ItemType Directory -Path $emptyInstall -Force | Out-Null
 New-PeStub -Path (Join-Path $emptyInstall "Antigravity.exe")
 [void](Test-ProxyLogs $emptyInstall)
 Assert-HasCode -Name "没有 proxy 日志时给出告警" -Code "ProxyLogMissing" -Level "Warn"
+
+# #224：父进程连通、命令终端没有记录，不能推出该命令成功，也不能凭空报错。
+& {
+    $WindowHours = 1
+    $InstallDir = $fx11.Install
+    $SourceDir = $fx11.Source
+    $savedAppData = $env:APPDATA
+    $timeout = '502 with body: Backend error: dial tcp 192.0.2.4:443: i/o timeout (tunnel example.test:443)'
+    function Test-CompanionPlugins { }
+    function Test-TcpPort { return $true }
+    function Test-ProxyProtocol { return 'socks5' }
+    function Get-RunningState {
+        return [pscustomobject]@{ HostRunning=1; HostInjected=1; ChildRunning=1; ChildInjected=1; EnumerateOk=$true; Samples=@(); InjectedPaths=@() }
+    }
+    try {
+        $env:APPDATA = $script:FixtureRoot
+        $lsDir = Join-Path $env:APPDATA 'Antigravity/logs'
+        New-Item -ItemType Directory -Path $lsDir -Force | Out-Null
+        $lsLog = Join-Path $lsDir 'language_server.log'
+        New-PeStub -Path (Join-Path $InstallDir 'version.dll')
+        Write-JsonFile -Path (Join-Path $InstallDir 'config.json') -Object @{
+            proxy = @{ host='127.0.0.1'; port=10808; type='socks5' }; child_injection_mode='inherit'; target_processes=@()
+            proxy_rules = @{ allowed_ports=@(443) }
+        }
+        [IO.File]::WriteAllText($toolLog, @"
+[$recent] [PID:5320][TID:1] 所有 API Hook 安装成功
+[$recent] [PID:5320][TID:1] 代理隧道就绪
+[$old] [PID:19928][TID:1] 代理隧道就绪
+[$old] [PID:19928][TID:1] 代理隧道建立失败
+[$recent] [PID:199280][TID:1] 代理隧道就绪
+[$recent] [PID:5320][TID:1] 代理隧道就绪 child_pid=19928
+[PID:19928][TID:1] 代理隧道就绪
+"@, $script:Utf8NoBom)
+        [IO.File]::WriteAllText($lsLog, "[$old] $timeout", $script:Utf8NoBom)
+        Invoke-Diagnose
+        Assert-HasCode -Name '父进程成功仅代表日志样本' -Code TunnelEstablished -Level Pass
+        Assert-HasCode -Name '未选 PID：不推断插件命令连通' -Code TaskTunnelUnverified -Level Info
+        Assert-NoCode -Name '过期后端记录不报健康' -Code BackendHealthy
+        Assert-Equal -Name '正常代理没有额外告警' -Expected 0 -Actual (Get-LevelCount Warn)
+        $summary = & { $Json = $false
+            Complete-TargetReport $InstallDir 'ide' $SourceDir } 6>&1 | Out-String
+        Assert-True -Name '无故障时结论仍说明验证边界' -Condition ($summary -match '不代表具体业务请求成功' -and $summary -notmatch '一切正常')
+        Assert-True -Name 'inherit 说明不承诺覆盖全部进程' -Condition (-not ((Get-Findings).Message -match '所有子进程|全部子进程'))
+        $TaskPid = 19928
+        Invoke-Diagnose
+        Assert-NoCode -Name '其它 PID、旧记录和无日期行不代表本次隧道' -Code TunnelEstablished
+        Assert-NoCode -Name '旧失败不污染新一轮诊断' -Code TunnelFailed
+        Assert-True -Name '指定 PID 缺记录时 JSON 可区分未验证' -Condition ($script:Results[-1].findings.Code -contains 'TaskTunnelUnverified')
+        Assert-Equal -Name '未观察到目标 PID 不凭空制造失败' -Expected 0 -Actual $script:WorstExitCode
+        [IO.File]::AppendAllText($toolLog, [Environment]::NewLine + "[$recent] [PID:19928][TID:2] 代理隧道就绪", $script:Utf8NoBom)
+        Invoke-Diagnose
+        Assert-HasCode -Name '指定 PID 命中时有隧道证据' -Code TunnelEstablished -Level Pass
+        Assert-NoCode -Name '命中后清除未验证标记' -Code TaskTunnelUnverified
+        [IO.File]::WriteAllText($lsLog, "[$recent] $timeout", $script:Utf8NoBom)
+        Invoke-Diagnose
+        Assert-HasCode -Name '代理有成功记录也必须保留后端 502 隧道超时' -Code BackendTunnelTimeout -Level Fail
+        Assert-NoCode -Name '后端隧道超时不直接归因于直连' -Code BackendDirectDial
+        Assert-NoCode -Name '后端隧道超时时不报健康' -Code BackendHealthy
+        Assert-Equal -Name '有明确超时记录时退出码为 1' -Expected 1 -Actual $script:WorstExitCode
+        Assert-True -Name '诊断结果不回显请求原文' -Condition (($script:Results | ConvertTo-Json -Depth 10) -notmatch 'example[.]test')
+        Reset-State
+        [void](Test-AppLogs -PatchLoaded $true -Product 'cli')
+        Assert-NoCode -Name '独立 CLI 不读取桌面后端超时记录' -Code BackendTunnelTimeout
+        [IO.File]::AppendAllText($toolLog, [Environment]::NewLine + "[$recent] [PID:19928][TID:2] $timeout", $script:Utf8NoBom)
+        [void](Test-ProxyLogs $InstallDir)
+        Assert-HasCode -Name '同一 PID 的隧道失败优先于成功记录' -Code TunnelFailed -Level Fail
+        Assert-NoCode -Name '同一 PID 存在失败时不显示隧道通过' -Code TunnelEstablished
+    } finally {
+        $env:APPDATA = $savedAppData
+        $script:WorstExitCode = 0
+        $script:Results.Clear()
+    }
+}
 
 Write-Host ""
 Write-Host "== 用例 12: 安装目录发现参数校验 ==" -ForegroundColor White

@@ -138,6 +138,35 @@ test("保存当前登录：身份不一致拒绝；保存的是去掉 writer_id 
   assert.equal((await noMail.vault.saveCurrent("b@example.com")).id, accountId("b@example.com"));
 });
 
+test("#210：明确退出需双端缺失；回退文件异常、空文件和损坏数据不得判作退出", async () => {
+  const s = setup({ keyring: null });
+  assert.equal((await s.vault.saveCurrent()).reason, "signedOut");
+  const file = path.join(s.home, ".gemini", Vault.FALLBACK_FILE);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "");
+  assert.notEqual((await s.vault.saveCurrent()).reason, "signedOut");
+  fs.writeFileSync(file, "{bad");
+  assert.equal((await s.vault.saveCurrent()).reason, "badJson");
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.equal((await s.vault.saveCurrent()).reason, "readFailed");
+  assert.equal(fs.existsSync(s.vault.dir), false);
+});
+
+test("#210：切换前身份与显式核验不一致时拒绝；确认已退出时正常切换", async () => {
+  const s = setup();
+  const a = accountId("a@example.com"), b = accountId("b@example.com");
+  await s.vault.saveStored(JSON.parse(token("b@example.com")));
+  assert.equal((await s.vault.switchTo(b, "", "")).reason, "identityMismatch");
+  assert.equal((await s.vault.switchTo(b, "", b)).reason, "identityMismatch");
+  assert.equal(fs.existsSync(s.file(a + ".dat")), false, "核验冲突时不自动存入新账号");
+  s.state.keyring = null;
+  assert.equal((await s.vault.switchTo(b, "", a)).reason, "identityMismatch");
+  assert.equal(s.state.relaunched.length, 0);
+  assert.equal((await s.vault.switchTo(b, "", "")).ok, true);
+  assert.equal(s.state.relaunched.length, 1);
+});
+
 test("切换：先保存当前账号，再交给重启器；进行中拒绝重复切换；脚本里没有任何令牌", async () => {
   const s = setup();
   const target = accountId("b@example.com");

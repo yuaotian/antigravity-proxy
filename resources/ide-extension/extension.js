@@ -443,16 +443,9 @@ function activate(context) {
     const exe = path.join(clientInstall(), "Antigravity.exe");
     return fs.existsSync(exe) ? exe : "";
   } });
-  /** 本 IDE 当前登录账号的邮箱（聊天页同源 GetUserStatus 的观测）；多来源无法确定时为空 */
-  const ideEmail = () => {
-    try {
-      const m = summaryBridge.readHostMeta("ide");
-      return String(m?.account?.email || (Array.isArray(m?.accounts) && m.accounts.length === 1 ? m.accounts[0].email : "") || "");
-    } catch { return ""; }
-  };
   // 账号服务：与桌面端同一份编排（档案 + 保险库 + 头像缓存 + 浏览器添加账号）；联网走插件代理设置
   const accountService = AccountService.createAccountService({ archive: accountArchive, vault: accountVault, home: require("os").homedir(),
-    currentEmail: ideEmail, readMeta: () => summaryBridge.readHostMeta("ide"), request: HttpClient.request, getProxy,
+    readMeta: () => summaryBridge.readHostMeta("ide"), request: HttpClient.request, getProxy,
     // client secret 运行时从本 IDE 的 out/main.js 或客户端语言服务器读取，不写进插件
     secretSources: () => ({ ideMain: [path.join(vscode.env.appRoot, "out", "main.js")], lsExe: [path.join(clientInstall(), "resources", "bin", "language_server.exe")] }),
     // 账号额度刷新日志：与客户端写同一个文件（%LOCALAPPDATA%\antigravity-proxy\logs\account-refresh.log），行内标「IDE」
