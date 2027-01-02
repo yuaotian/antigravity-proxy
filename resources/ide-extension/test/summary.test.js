@@ -523,8 +523,9 @@ test("某日逐请求元数据：开始时间落在当天才计入、endMs 由�
   assert.equal(first.error, false);
   assert.equal(first.contextTokens, null);
   assert.equal(first.contextLimit, null);
-  // 另一天只算那一天；也接受 YYYY-MM-DD
-  const key1 = `${key.slice(0, 4)}-${key.slice(4, 6)}-${String(Number(key.slice(6, 8)) + 1).padStart(2, "0")}`;
+  // 另一天只算那一天；也接受 YYYY-MM-DD（直接由 day1 生成，避免月末/跨年算出 32 日）
+  const key1Raw = dayKeyOf(day1);
+  const key1 = `${key1Raw.slice(0, 4)}-${key1Raw.slice(4, 6)}-${key1Raw.slice(6, 8)}`;
   const r1 = data.requestsForDay(key1);
   assert.equal(r1.date, dayKeyOf(day1));
   assert.deepEqual(r1.rows.map((x) => x.input), [300]);
