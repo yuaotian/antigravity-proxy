@@ -25,7 +25,14 @@ const R = require("./githubRelease");
 const { sanitizeEnv } = require("./restart");
 
 const CONFIG_SECTION = "antigravityProxy";
-/** 默认镜像：gh-proxy.com 实测可转发 api.github.com（2026-11-08 返回 v2.6 JSON）；wget.la 见 install-online.ps1:73 */
+/**
+ * 默认镜像：gh-proxy.com 与 wget.la 实测可转发 api.github.com（2026-11-29 均返回 v2.6.8 JSON）。
+ *
+ * 刻意只保留这两个，比 scripts/install-online.ps1 的 $script:Mirrors（5 项）与
+ * src/core/Config.hpp 的 updates.mirrors（5 项）更短：插件的检查链路对镜像有更严的要求
+ * （必须能转发 api.github.com），其余几项实测只能下载 Release 或已失效，放进默认值只会
+ * 让每次检查多等一轮超时。用户可通过 antigravityProxy.update.mirrors 覆盖。
+ */
 const DEFAULT_MIRRORS = Object.freeze(["https://gh-proxy.com/", "https://wget.la/"]);
 const NOTIFIED_KEY = "antigravityProxy.update.notifiedTag";
 /** 已装好（等待重载）的版本：多个 IDE 窗口共用 globalState，一个窗口装好后其它窗口不再重复下载安装 */

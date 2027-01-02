@@ -15,11 +15,10 @@ $ErrorActionPreference = "Stop"
 
 $latestApi = "https://api.github.com/repos/$Owner/$Repo/releases/latest"
 $mirrors = @(
+    "https://gh-proxy.com/",
     "https://wget.la/",
     "https://rapidgit.jjda.de5.net/",
     "https://fastgit.cc/",
-    "https://gitproxy.mrhjx.cn/",
-    "https://github.boki.moe/",
     "https://github.ednovas.xyz/"
 )
 

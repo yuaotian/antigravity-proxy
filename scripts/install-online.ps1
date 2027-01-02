@@ -87,14 +87,17 @@ $script:ExitCode = 0
 $script:Repo = "yuaotian/antigravity-proxy"
 $script:Root = Join-Path $env:LOCALAPPDATA "antigravity-proxy"
 # GitHub 代理站（镜像），与 DLL 更新检查 updates.mirrors 默认值一致；路线顺序见 Get-Routes。
-# 实测（2026-11）：wget.la 可转发 api.github.com 与 Release 下载；fastgit.cc / boki / ednovas 只能下载 Release
+# 实测（2026-11-29）：
+#   gh-proxy.com / wget.la  API + Release 均可用
+#   rapidgit.jjda.de5.net   官网维护中（503），先保留
+#   fastgit.cc / github.ednovas.xyz 只有 Release 下载可用
+# 已移除：gitproxy.mrhjx.cn（持续 429 限流）、github.boki.moe（持续 403）
 # 注意：经 wget.la 获取本脚本时，它会改写脚本内的 GitHub 地址字面量（加上自身前缀），由 Invoke-Sources 入口统一剥除
 $script:Mirrors = @(
+    "https://gh-proxy.com/",
     "https://wget.la/",
     "https://rapidgit.jjda.de5.net/",
     "https://fastgit.cc/",
-    "https://gitproxy.mrhjx.cn/",
-    "https://github.boki.moe/",
     "https://github.ednovas.xyz/"
 )
 $script:WebProxy = $null
