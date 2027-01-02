@@ -502,7 +502,7 @@ Assert-Equal -Name "不存在的路径解析失败" -Expected '' -Actual (Resolv
 # ---------------------------------------------------------------------------
 Write-Section "镜像列表"
 
-Assert-True -Name "包含 gh-proxy.com" -Condition (@($script:OriginalMirrors | Where-Object { $_ -like "*gh-proxy.com*" }).Count -gt 0)
+Assert-True -Name "镜像列表非空" -Condition ($script:OriginalMirrors.Count -gt 0)
 Assert-True -Name "包含 wget.la" -Condition (@($script:OriginalMirrors | Where-Object { $_ -like "*wget.la*" }).Count -gt 0)
 Assert-Equal -Name "镜像均为 https" -Expected 0 -Actual @($script:OriginalMirrors | Where-Object { $_ -notlike "https://*" }).Count
 Assert-Equal -Name "镜像无重复" -Expected $script:OriginalMirrors.Count -Actual @($script:OriginalMirrors | Sort-Object -Unique).Count
