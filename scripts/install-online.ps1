@@ -60,6 +60,9 @@
 .PARAMETER InjectedProxy
     内部参数：由 DLL 启动本脚本、且已把代理补丁注入当前 PowerShell 进程时传入（值为 config.json 中的代理地址，仅用于显示）。
     此时所有流量都经该代理，下载顺序为 GitHub（经代理）→ 镜像（经代理），不再探测其它本地代理。
+
+.PARAMETER NoRun
+    只加载函数定义与常量，不执行主流程；供 test-install-online.ps1 点源引用。
 #>
 [CmdletBinding()]
 param(
@@ -75,7 +78,8 @@ param(
     [string]$InjectedProxy = "",
     [switch]$Uninstall,
     [switch]$Lite,
-    [switch]$Purge
+    [switch]$Purge,
+    [switch]$NoRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,6 +87,8 @@ $ErrorActionPreference = "Stop"
 # 作为 .ps1 文件运行时才用 exit 返回退出码；经 scriptblock 在线执行时 exit 会关掉用户的 PowerShell 窗口
 $script:RunAsFile = [bool]$MyInvocation.MyCommand.Path
 $script:ExitCode = 0
+# CI / 计划任务 / 无控制台时停止并提示显式传入 -Yes
+$script:Interactive = [Environment]::UserInteractive
 
 $script:Repo = "yuaotian/antigravity-proxy"
 $script:Root = Join-Path $env:LOCALAPPDATA "antigravity-proxy"
@@ -101,6 +107,10 @@ $script:WebProxy = $null
 $script:WebProxyLabel = ""
 $script:PreferredRoute = ""
 $script:ReleaseAssets = @()
+$script:ReleaseAssetsTag = ""
+$script:ReleaseHasChecksumsTag = ""
+$script:ChecksumsState = ""
+$script:RegistryInstallDirs = $null
 
 # ---------------------------------------------------------------------------
 # 三语提示：zh* → 中文，ru* → 俄文，其余英文。先看界面语言，不是中/俄时再看区域格式
@@ -159,6 +169,9 @@ $script:Msg = @{
     ProductMissing  = @("未检测到指定产品：{0}", "Requested product not found: {0}", "Указанный продукт не найден: {0}")
     SelectPrompt    = @("输入要安装的序号（多个用逗号分隔，直接回车 = 全部）", "Enter numbers to install (comma separated, Enter = all)", "Введите номера для установки (через запятую, Enter = все)")
     NothingSelected = @("未选择任何产品。", "Nothing selected.", "Ничего не выбрано.")
+    NonInteractive  = @("当前会话无法读取交互输入，已停止。请显式传入 -Yes（多个产品时可同时指定 -Product）。",
+                        "Cannot read interactive input in this session; stopped. Pass -Yes explicitly (and -Product when multiple products exist).",
+                        "Невозможно прочитать интерактивный ввод в этом сеансе; остановка. Явно укажите -Yes (и -Product, если продуктов несколько).")
     ArchSkip        = @("{0} 是 {1} 程序，暂无对应补丁，已跳过。", "{0} is a {1} binary; no matching build, skipped.", "{0} — сборка {1}, подходящего патча нет, пропущено.")
     ResolvingTag    = @("获取最新版本...", "Fetching latest version...", "Получение последней версии...")
     # 最新 Release 的校验清单取不到时，改用 GitHub API 获取版本（见 Resolve-ReleaseTag）
@@ -175,6 +188,9 @@ $script:Msg = @{
     SumsMissing     = @("未取到校验清单 SHA256SUMS.txt（旧版本未提供或网络问题），跳过完整性校验。",
                         "SHA256SUMS.txt unavailable (older release or network issue); skipping integrity check.",
                         "SHA256SUMS.txt недоступен (старый релиз или проблема сети); проверка целостности пропущена.")
+    ChecksumMissing = @("{0} 的校验清单不完整或缺少 {1} 的 SHA256，已停止以避免使用未校验的发布包。",
+                        "Checksum list for {0} is incomplete or missing SHA256 for {1}; stopped to avoid using an unverified package.",
+                        "Список контрольных сумм для {0} неполный или не содержит SHA256 для {1}; остановка, чтобы не использовать непроверенный пакет.")
     Downloading     = @("下载 {0}", "Downloading {0}", "Загрузка {0}")
     SourceFailed    = @("  {0} 第 {1}/{2} 次失败：{3}", "  {0} attempt {1}/{2} failed: {3}", "  {0}: попытка {1}/{2} не удалась: {3}")
     Truncated       = @("下载不完整（收到 {0} 字节，应为 {1} 字节）", "incomplete download ({0} of {1} bytes)", "загрузка неполная ({0} из {1} байт)")
@@ -183,6 +199,9 @@ $script:Msg = @{
     Verified        = @("  已下载并通过 SHA256 校验（来源：{0}）", "  Downloaded and SHA256 verified (from {0})", "  Загружено, SHA256 проверен (источник: {0})")
     NotVerified     = @("  已下载（来源：{0}，未校验）", "  Downloaded (from {0}, not verified)", "  Загружено (источник: {0}, без проверки)")
     DownloadFailed  = @("{0} 下载失败：所有下载源均不可用。", "{0}: download failed on all sources.", "{0}: загрузка не удалась ни с одного источника.")
+    PkgAssetMissing = @("{0} 未发布该架构的安装包（{1}），请用 -Version 指定其它版本或检查 -Product / 架构。",
+                        "{0} has no package for this architecture ({1}); pass another -Version or check -Product / arch.",
+                        "В {0} нет пакета для этой архитектуры ({1}); укажите другую -Version или проверьте -Product / архитектуру.")
     Extracted       = @("  已解压到 {0}", "  Extracted to {0}", "  Распаковано в {0}")
     DoctorFallback  = @("  该版本发布包不含 doctor.ps1，改用仓库最新的部署脚本。", "  This release has no doctor.ps1; using the latest one from the repository.", "  В этом релизе нет doctor.ps1; используется последняя версия из репозитория.")
     DoctorMissing   = @("无法获取部署脚本 doctor.ps1。", "Cannot obtain deployment script doctor.ps1.", "Не удалось получить скрипт развёртывания doctor.ps1.")
@@ -195,6 +214,7 @@ $script:Msg = @{
     ResultOk        = @("完成", "done", "готово")
     ResultWarn      = @("已部署，有需要留意的提示（见上方输出）", "deployed, with warnings (see output above)", "развёрнуто, есть предупреждения (см. вывод выше)")
     ResultFail      = @("失败（doctor 退出码 {0}）", "failed (doctor exit code {0})", "ошибка (код выхода doctor {0})")
+    ResultPackageFail = @("失败（发布包下载失败，未部署）", "failed (release package download failed, nothing deployed)", "ошибка (не удалось загрузить пакет, развёртывание не выполнялось)")
     ResultSkip      = @("已跳过", "skipped", "пропущено")
     NextRestart     = @("重启对应应用后生效。", "Restart the application(s) to take effect.", "Перезапустите приложение(я), чтобы изменения вступили в силу.")
     NextIde         = @("Antigravity IDE：已安装配套插件，点击底部状态栏即可设置代理；IDE 更新冲掉补丁时插件会自动恢复。",
@@ -219,6 +239,43 @@ $script:Msg = @{
 }
 
 function T([string]$Key) { return $script:Msg[$Key][$script:LangIndex] }
+
+# 交互询问：无控制台或读取失败/EOF 时停止并提示显式传入 -Yes，避免输入异常被当作全选及同意安装。
+function Read-Answer([string]$Prompt) {
+    if (-not $script:Interactive) {
+        Write-Err (T "NonInteractive")
+        $script:ExitCode = 3
+        return $null
+    }
+    try {
+        $val = Read-Host $Prompt
+        if ($null -eq $val) {
+            $script:Interactive = $false
+            Write-Err (T "NonInteractive")
+            $script:ExitCode = 3
+            return $null
+        }
+        return $val
+    } catch {
+        $script:Interactive = $false
+        Write-Err (T "NonInteractive")
+        $script:ExitCode = 3
+        return $null
+    }
+}
+
+# 只显示协议和主机端口。PAC 路径、查询串和片段都可能含认证信息。
+function Get-DisplayUrl([string]$Url) {
+    $redacted = '[redacted]'
+    # 未编码的分隔符可能让 Uri 把凭据误判为主机，禁止猜测或回显原文。
+    $uri = $null
+    if ($Url -notmatch '^(https?|socks[45]h?)://' -or $Url -match '[\\\s]|://@|@.*@|://[^/?#]*[/?#].*@' -or
+        -not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri) -or
+        -not $uri.IsWellFormedOriginalString() -or -not $uri.Host) {
+        return $redacted
+    }
+    return $uri.Scheme + '://' + $uri.Authority
+}
 
 function Write-Info([string]$Text) { Write-Host $Text -ForegroundColor Cyan }
 function Write-Ok([string]$Text) { Write-Host $Text -ForegroundColor Green }
@@ -254,8 +311,9 @@ function Test-TcpPort([string]$HostName, [int]$Port) {
 function Initialize-WebProxy {
     # 已注入代理补丁：进程内所有连接都由 DLL 转发到 config.json 中的代理，WebRequest 不能再叠加其它代理
     if (-not [string]::IsNullOrWhiteSpace($InjectedProxy)) {
-        $script:WebProxyLabel = (T "ViaProxy") -f $InjectedProxy
-        Write-Dim ((T "ProxyInjected") -f $InjectedProxy)
+        $shown = Get-DisplayUrl $InjectedProxy
+        $script:WebProxyLabel = (T "ViaProxy") -f $shown
+        Write-Dim ((T "ProxyInjected") -f $shown)
         return
     }
     $candidates = @()
@@ -287,12 +345,13 @@ function Initialize-WebProxy {
         try {
             $uri = [Uri]$c.Url
             if (-not (Test-TcpPort $uri.Host $uri.Port)) {
-                Write-Dim ((T "ProxyDown") -f $c.Url, $c.From)
+                Write-Dim ((T "ProxyDown") -f (Get-DisplayUrl $c.Url), $c.From)
                 continue
             }
             $script:WebProxy = New-Object Net.WebProxy($c.Url, $true)
-            $script:WebProxyLabel = (T "ViaProxy") -f $uri.Authority
-            Write-Dim ((T "ProxyUse") -f $c.Url, $c.From)
+            $shown = Get-DisplayUrl $c.Url
+            $script:WebProxyLabel = (T "ViaProxy") -f $shown
+            Write-Dim ((T "ProxyUse") -f $shown, $c.From)
             return
         } catch { }
     }
@@ -302,7 +361,7 @@ function Initialize-WebProxy {
         if (-not [string]::IsNullOrWhiteSpace([string]$ie.AutoConfigURL)) {
             $script:WebProxy = [Net.WebRequest]::GetSystemWebProxy()
             $script:WebProxyLabel = (T "ViaProxy") -f "PAC"
-            Write-Dim ((T "ProxyUse") -f $ie.AutoConfigURL, (T "SystemProxy"))
+            Write-Dim ((T "ProxyUse") -f (Get-DisplayUrl $ie.AutoConfigURL), (T "SystemProxy"))
             return
         }
     } catch { }
@@ -401,6 +460,40 @@ function Get-Sha256Hex([byte[]]$Bytes) {
     finally { $sha.Dispose() }
 }
 
+function ConvertFrom-ChecksumList([byte[]]$Bytes) {
+    $text = [Text.Encoding]::UTF8.GetString($Bytes)
+    if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    $map = @{}
+    foreach ($line in ($text -split "`r?`n")) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$') {
+            $map[$Matches[2]] = $Matches[1].ToUpperInvariant()
+        } else {
+            return @{ Valid = $false; Map = @{}; Reason = "invalid checksum line" }
+        }
+    }
+    if ($map.Count -eq 0) { return @{ Valid = $false; Map = @{}; Reason = "empty checksum list" } }
+    return @{ Valid = $true; Map = $map; Reason = "" }
+}
+
+function Ensure-ReleaseAssets([string]$Tag) {
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return $false }
+    if ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0) { return $true }
+    $result = Invoke-Sources -Target "https://api.github.com/repos/$($script:Repo)/releases/tags/$Tag" -State $Tag -Validate {
+        param($b, $expectedTag)
+        try {
+            $json = [Text.Encoding]::UTF8.GetString($b) | ConvertFrom-Json
+            if ([string]$json.tag_name -eq $expectedTag -and $null -ne $json.assets) { return "" }
+        } catch { }
+        return "no release metadata"
+    }
+    if (-not $result) { return $false }
+    $release = [Text.Encoding]::UTF8.GetString($result.Bytes) | ConvertFrom-Json
+    $script:ReleaseAssets = @($release.assets | ForEach-Object { [string]$_.name })
+    $script:ReleaseAssetsTag = [string]$release.tag_name
+    return ($script:ReleaseAssets.Count -gt 0)
+}
+
 function Resolve-ReleaseTag {
     if (-not [string]::IsNullOrWhiteSpace($Version)) {
         $v = $Version.Trim() -replace '^[vV]', ''
@@ -414,13 +507,25 @@ function Resolve-ReleaseTag {
     # 优先从最新 Release 的校验清单解析版本：releases/latest/download 属于 Release 下载路径，不占 api.github.com
     # 匿名配额（60 次/小时/IP，公共镜像与共享代理出口常被耗尽而返回 403），只能下载 Release 的镜像也可用
     # （实测 2026-12：本地代理与 5 个镜像均可取到）。清单行形如「<sha256>  antigravity-proxy-v2.6.21-ide-win-x64.zip」
-    $tagPattern = '(?m)^[0-9a-fA-F]{64}\s+\*?antigravity-proxy-(v\d+\.\d+(?:\.\d+)?)-'
+    $tagPattern = '^antigravity-proxy-(v\d+\.\d+(?:\.\d+)?)-'
     $sums = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/latest/download/SHA256SUMS.txt" -State $tagPattern -Validate {
         param($b, $pattern)
-        if ([Text.Encoding]::ASCII.GetString($b) -match $pattern) { return "" }
+        $parsed = ConvertFrom-ChecksumList $b
+        if (-not $parsed.Valid) { return $parsed.Reason }
+        foreach ($assetName in $parsed.Map.Keys) {
+            if ($assetName -match $pattern) { return "" }
+        }
         return "no tag in checksum list"
     }
-    if ($sums -and [Text.Encoding]::ASCII.GetString($sums.Bytes) -match $tagPattern) { return $Matches[1] }
+    if ($sums) {
+        $parsed = ConvertFrom-ChecksumList $sums.Bytes
+        foreach ($assetName in $parsed.Map.Keys) {
+            if ($assetName -match $tagPattern) {
+                $script:ReleaseHasChecksumsTag = $Matches[1]
+                return $Matches[1]
+            }
+        }
+    }
 
     # 兜底：清单取不到（如最新 Release 未附清单）时再查 GitHub API，顺带记下资产清单
     Write-Dim (T "TagViaApi")
@@ -437,39 +542,124 @@ function Resolve-ReleaseTag {
         return ""
     }
     $release = [Text.Encoding]::UTF8.GetString($result.Bytes) | ConvertFrom-Json
-    # 记下资产清单：没有 SHA256SUMS.txt 的旧版本直接跳过校验，不必逐个源试探
+    # 记下来自 API 的资产清单：只有 API 才能可靠判断某版本是否发布过 SHA256SUMS.txt 或某个资产
     $script:ReleaseAssets = @($release.assets | ForEach-Object { [string]$_.name })
-    return [string]$release.tag_name
+    $script:ReleaseAssetsTag = [string]$release.tag_name
+    if ($script:ReleaseAssets -contains "SHA256SUMS.txt") { $script:ReleaseHasChecksumsTag = $script:ReleaseAssetsTag }
+    return $script:ReleaseAssetsTag
 }
 
 # 旧版安装允许缺清单；Lite 迁移会移除旧组件，缺少校验依据时必须在清理前中止。
-function Get-ReleaseChecksums([string]$Tag) {
-    if ($script:ReleaseAssets.Count -gt 0 -and $script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+# 不再把 SHA256SUMS.txt 当作完整资产名录写入 $script:ReleaseAssets，避免截断清单误判资产未发布。
+function Get-ReleaseChecksums([string]$Tag, [string[]]$RequiredAssets = @()) {
+    $hasApiAssets = ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0)
+    if ($hasApiAssets -and $script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+        $script:ChecksumsState = "legacy_missing"
         if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
         Write-Warn (T "SumsMissing")
         return $null
     }
-    $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/SHA256SUMS.txt" -Validate {
-        param($b)
-        if ([Text.Encoding]::ASCII.GetString($b) -match '(?m)^[0-9a-fA-F]{64}\s') { return "" }
-        return "not a checksum list"
+    $validateState = @{ Required = @($RequiredAssets | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }); SawValid = $false }
+    $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/SHA256SUMS.txt" -State $validateState -Validate {
+        param($b, $st)
+        $parsed = ConvertFrom-ChecksumList $b
+        if (-not $parsed.Valid) {
+            if ([Text.Encoding]::UTF8.GetString($b) -match '(?m)^[0-9a-fA-F]{64}\s') { $st.SawValid = $true }
+            return $parsed.Reason
+        }
+        $st.SawValid = $true
+        foreach ($req in $st.Required) {
+            if (-not $parsed.Map.ContainsKey($req)) { return "checksum missing for $req" }
+        }
+        return ""
     }
     if (-not $result) {
-        if ($Lite) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
-        Write-Warn (T "SumsMissing")
+        if ($validateState.SawValid) {
+            $script:ReleaseHasChecksumsTag = $Tag
+            $script:ChecksumsState = "incomplete"
+        } elseif ($hasApiAssets -and $script:ReleaseAssets -contains "SHA256SUMS.txt") {
+            $script:ReleaseHasChecksumsTag = $Tag
+            $script:ChecksumsState = "incomplete"
+        } elseif ($script:ReleaseHasChecksumsTag -eq $Tag) {
+            $script:ChecksumsState = "incomplete"
+        } else {
+            $script:ChecksumsState = "unavailable"
+        }
+        if ($Lite -and $RequiredAssets.Count -eq 0) { throw ((T 'LiteInvalid') -f "$Tag/SHA256SUMS.txt") }
+        if ($RequiredAssets.Count -eq 0 -and $script:ChecksumsState -eq "unavailable") {
+            Write-Warn (T "SumsMissing")
+        }
         return $null
     }
-    $map = @{}
-    foreach ($line in ([Text.Encoding]::ASCII.GetString($result.Bytes) -split "`r?`n")) {
-        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(\S.*?)\s*$') { $map[$Matches[2]] = $Matches[1].ToUpperInvariant() }
+    $parsed = ConvertFrom-ChecksumList $result.Bytes
+    $script:ReleaseHasChecksumsTag = $Tag
+    $script:ChecksumsState = "ok"
+    return $parsed.Map
+}
+
+# 发布包是否发布过该资产：仅在 GitHub API 已知该版本资产清单时给出确定答案；未知时返回 $true 交由校验与下载判定
+function Test-AssetPublished([string]$Asset, [string]$Tag = "") {
+    if ($script:ReleaseAssets.Count -eq 0) { return $true }
+    if (-not [string]::IsNullOrWhiteSpace($Tag) -and -not [string]::IsNullOrWhiteSpace($script:ReleaseAssetsTag) -and $script:ReleaseAssetsTag -ne $Tag) {
+        return $true
     }
-    return $map
+    return ($script:ReleaseAssets -contains $Asset)
+}
+
+# 解析目标资产的预期 SHA256：
+# - 若清单存在或 API 已确认资产存在但缺少目标哈希，先换源重取包含目标资产的完整清单；
+# - 仍缺失时再通过 API 区分「资产确实未发布」「旧版本确实无清单」「清单不完整/与 API 不一致」；
+# - 绝不把存在清单但缺哈希的情况降级为未校验下载。
+function Resolve-AssetChecksum([string]$Tag, [string]$Asset, $Checksums) {
+    if ($Checksums -and $Checksums.ContainsKey($Asset) -and $Checksums[$Asset] -match '^[A-F0-9]{64}$') {
+        return @{ Status = "verified"; Hash = $Checksums[$Asset]; Checksums = $Checksums }
+    }
+    $hasApiAssets = ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets.Count -gt 0)
+    if ($hasApiAssets) {
+        if ($script:ReleaseAssets -notcontains $Asset) {
+            return @{ Status = "missing_asset"; Hash = $null; Checksums = $Checksums }
+        }
+        if ($script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+            return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
+        }
+    }
+
+    # 优先换源重取包含目标资产哈希的校验清单
+    $refreshed = Get-ReleaseChecksums -Tag $Tag -RequiredAssets @($Asset)
+    if ($refreshed -and $refreshed.ContainsKey($Asset) -and $refreshed[$Asset] -match '^[A-F0-9]{64}$') {
+        return @{ Status = "verified"; Hash = $refreshed[$Asset]; Checksums = $refreshed }
+    }
+
+    # 仍缺失时查 GitHub API 核实真实资产名录与是否存在 SHA256SUMS.txt
+    if (-not $hasApiAssets) {
+        $hasApiAssets = Ensure-ReleaseAssets $Tag
+    }
+    if ($hasApiAssets) {
+        if ($script:ReleaseAssets -notcontains $Asset) {
+            return @{ Status = "missing_asset"; Hash = $null; Checksums = $Checksums }
+        }
+        if ($script:ReleaseAssets -notcontains "SHA256SUMS.txt") {
+            return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
+        }
+        return @{ Status = "checksum_error"; Hash = $null; Checksums = $Checksums }
+    }
+
+    # API 不可达：只要有证据表明该版本存在校验清单，就拒绝未校验下载
+    if ($null -ne $Checksums -or $script:ReleaseHasChecksumsTag -eq $Tag -or $script:ChecksumsState -eq "incomplete") {
+        return @{ Status = "checksum_error"; Hash = $null; Checksums = $Checksums }
+    }
+    return @{ Status = "unverified_legacy"; Hash = $null; Checksums = $null }
 }
 
 # 下载 Release 资产并校验（zip 与 vsix 都是 zip 格式）：镜像出错时可能返回 200 + HTML 错误页，先看魔数 PK；
 # 有校验清单时比对 SHA256，不一致换源。成功返回字节数组，全部失败返回 $null
 function Get-VerifiedAsset([string]$Tag, [string]$Asset, $Checksums) {
-    $expected = if ($Checksums) { $Checksums[$Asset] } else { $null }
+    $hasKnownSums = ($script:ReleaseHasChecksumsTag -eq $Tag -or ($script:ReleaseAssetsTag -eq $Tag -and $script:ReleaseAssets -contains "SHA256SUMS.txt"))
+    $expected = if ($Checksums -and $Checksums.ContainsKey($Asset)) { [string]$Checksums[$Asset] } else { "" }
+    if (($null -ne $Checksums -or $hasKnownSums) -and $expected -notmatch '^[A-F0-9]{64}$') {
+        Write-Err ((T "ChecksumMissing") -f $Tag, $Asset)
+        return $null
+    }
     Write-Info ((T "Downloading") -f $Asset)
     $result = Invoke-Sources -Target "https://github.com/$($script:Repo)/releases/download/$Tag/$Asset" -State $expected -Validate {
         param($b, $hash)
@@ -531,11 +721,12 @@ function Install-ReleasePackage([string]$Tag, [string]$Variant, [string]$Arch, $
 
 # Key 区分产品（ide = Antigravity IDE、desktop = 桌面客户端、cli = Antigravity CLI），配套插件按 Key 检测；
 # Variant 只表示下载哪个补丁包：IDE 与桌面客户端都用 ide 包（version.dll），CLI 用 cli 包
+$script:Pf86 = ${env:ProgramFiles(x86)}
 $script:ProductDefs = @(
     [pscustomobject]@{ Key = "ide"; Name = "Antigravity IDE"; Exe = "Antigravity IDE.exe"; Proc = "Antigravity IDE"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity IDE"), (Join-Path $env:ProgramFiles "Antigravity IDE"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity IDE" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "desktop"; Name = "Antigravity"; Exe = "Antigravity.exe"; Proc = "Antigravity"; Variant = "ide"
-        Dirs = @((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity")) },
+        Dirs = @(@((Join-Path $env:LOCALAPPDATA "Programs\Antigravity"), (Join-Path $env:ProgramFiles "Antigravity"), $(if ($script:Pf86) { Join-Path $script:Pf86 "Antigravity" })) | Where-Object { $_ }) },
     [pscustomobject]@{ Key = "cli"; Name = "Antigravity CLI"; Exe = "agy.exe"; Proc = "agy"; Variant = "cli"
         Dirs = @((Join-Path $env:LOCALAPPDATA "agy\bin"), (Join-Path $env:LOCALAPPDATA "Programs\Antigravity CLI"), (Join-Path $env:ProgramFiles "Antigravity CLI")) }
 )
@@ -565,6 +756,49 @@ function Get-PeArch([string]$Path) {
     }
 }
 
+# 仅允许 WinGet 这类单层文件软链。PowerShell 5.1 的硬链接也有 Target，不能据此改选目录。
+function Resolve-RealPath([string]$Path) {
+    if ($Path -notmatch '^[a-z]:[\\/]') { return '' }
+    try {
+        if ([IO.DriveInfo]::new($Path).DriveType -notin 'Fixed', 'Removable', 'Ram') { return '' }
+        $Path = [IO.Path]::GetFullPath($Path)
+        $parent = [IO.Path]::GetDirectoryName($Path)
+        Assert-LocalPath $parent
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.LinkType -eq 'SymbolicLink') {
+            $targets = @($item.Target)
+            if ($targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace($targets[0])) { return '' }
+            $target = $targets[0]
+            if (-not [IO.Path]::IsPathRooted($target)) {
+                $target = [IO.Path]::Combine($parent, $target)
+            }
+            if ($target -notmatch '^[a-z]:[\\/]' -or
+                [IO.DriveInfo]::new($target).DriveType -notin 'Fixed', 'Removable', 'Ram') { return '' }
+            $Path = [IO.Path]::GetFullPath($target)
+            Assert-LocalPath $Path
+            $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        }
+        if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return '' }
+        return $Path
+    } catch { return '' }
+}
+
+function Resolve-ProductDir($Def, [string]$Dir) {
+    if ($Dir -notmatch '^[a-z]:[\\/].') { return '' }
+    try {
+        $Dir = [IO.Path]::GetFullPath($Dir)
+        $ideManaged = Join-Path $env:USERPROFILE '.gemini'
+        if (Test-PathUnder $Dir $ideManaged) { return '' }
+        $exe = Resolve-RealPath ([IO.Path]::Combine($Dir, $Def.Exe))
+        # 只接受同名可执行文件，不能用链接目标旁的另一个同名文件推断安装归属。
+        if (-not $exe -or [IO.Path]::GetFileName($exe) -ne $Def.Exe) { return '' }
+        $realDir = [IO.Path]::GetDirectoryName($exe)
+        Assert-LocalPath $realDir
+        if (Test-PathUnder $realDir $ideManaged) { return '' }
+        return $realDir
+    } catch { return '' }
+}
+
 function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) {
     $candidates = New-Object System.Collections.Generic.List[string]
     # 正在运行的进程最能代表用户实际使用的安装
@@ -576,20 +810,19 @@ function Find-ProductDir($Def, [switch]$AllMatches, [string[]]$ExtraDirs = @()) 
             ForEach-Object { $candidates.Add((Split-Path -Parent $_.Source)) }
     }
     foreach ($d in $Def.Dirs) { $candidates.Add($d) }
-    # 普通安装保留原有首选目录；维护时还要检查同一产品的其它安装。
+    # 普通安装复用经 Assert-LocalPath 校验过的注册表安装路径；维护模式继续由 Get-MaintenanceTargets 传入 $ExtraDirs。
+    if (-not $AllMatches) {
+        if ($null -eq $script:RegistryInstallDirs) { $script:RegistryInstallDirs = @(Get-RegistryInstallDirs) }
+        foreach ($d in $script:RegistryInstallDirs) { $candidates.Add($d) }
+    }
     foreach ($d in $ExtraDirs) { $candidates.Add($d) }
 
-    # ~/.gemini/bin 下的 agy.exe 由 IDE 下载并自动更新（IDE 的 version.dll 会注入它），不单独部署
-    $ideManaged = Join-Path $env:USERPROFILE ".gemini"
     foreach ($dir in $candidates) {
-        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
-        if ($AllMatches -and $dir -notmatch '^[A-Za-z]:[\\/].') { continue }
-        $dir = $dir.TrimEnd('\')
-        if (Test-PathUnder $dir $ideManaged) { continue }
-        if (Test-Path -LiteralPath (Join-Path $dir $Def.Exe) -PathType Leaf) {
-            if (-not $AllMatches) { return $dir }
-            $dir
-        }
+        $realDir = Resolve-ProductDir $Def $dir
+        if (-not $realDir) { continue }
+        if (-not $AllMatches) { return $realDir }
+        # 维护模式不通过软链扩大清理范围。
+        if ($realDir -eq [IO.Path]::GetFullPath($dir).TrimEnd('\')) { $realDir }
     }
     if (-not $AllMatches) { return "" }
 }
@@ -633,7 +866,8 @@ function Find-Targets {
     if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
         $dir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
         foreach ($def in $script:ProductDefs) {
-            if (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf) { return @(New-Target $def $dir) }
+            $realDir = Resolve-ProductDir $def $dir
+            if ($realDir) { return @(New-Target $def $realDir) }
         }
         Write-Err ((T "InstallDirBad") -f $dir)
         return @()
@@ -661,7 +895,8 @@ function Select-Targets($Targets) {
     }
     if ($Product -eq "all" -or $Yes -or $Targets.Count -eq 1) { return $Targets }
 
-    $answer = Read-Host (T "SelectPrompt")
+    $answer = Read-Answer (T "SelectPrompt")
+    if ($null -eq $answer) { return @() }
     if ([string]::IsNullOrWhiteSpace($answer)) { return $Targets }
     $picked = @()
     foreach ($token in ($answer -split '[,，\s]+')) {
@@ -740,6 +975,28 @@ function Assert-LocalTree([string]$Dir, [string]$Parent) {
     }
 }
 
+# 复用本地路径校验遍历 Uninstall 注册表，供普通安装与维护模式共用（避免未校验路径进入维护范围）。
+function Get-RegistryInstallDirs {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    foreach ($key in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+        $entries = Get-ItemProperty -Path "$key\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue
+        foreach ($entry in $entries) {
+            $dir = ([string]$entry.InstallLocation).Trim().Trim('"').Trim()
+            if ($entry.DisplayName -notlike '*Antigravity*' -or $dir -notmatch '^[a-z]:[\\/][^:*?"<>|]+$') { continue }
+            try { $dir = [IO.Path]::GetFullPath($dir); Assert-LocalPath $dir } catch { continue }
+            $dirs.Add($dir)
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+                try {
+                    Get-ChildItem -LiteralPath $dir -Directory -ErrorAction Stop | ForEach-Object {
+                        try { Assert-LocalPath $_.FullName; $dirs.Add($_.FullName) } catch { }
+                    }
+                } catch { }
+            }
+        }
+    }
+    return $dirs.ToArray()
+}
+
 function Get-MaintenanceTargets($State) {
     # 与 doctor 的发现范围对齐，但不把注册表路径或 state 里的 source_dir 直接传给清理函数。
     $extra = @((Join-Path $env:LOCALAPPDATA 'Antigravity'))
@@ -749,18 +1006,7 @@ function Get-MaintenanceTargets($State) {
     foreach ($record in @($State.sources)) {
         if ($record.install_dir -match '^[a-z]:[\\/].') { $extra += [IO.Path]::GetFullPath($record.install_dir) }
     }
-    foreach ($key in @('HKCU:\Software', 'HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
-        $entries = Get-ItemProperty -Path "$key\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue
-        foreach ($entry in $entries) {
-            $dir = ([string]$entry.InstallLocation).Trim().Trim('"')
-            if ($entry.DisplayName -notlike '*Antigravity*' -or $dir -notmatch '^[a-z]:[\\/][^:*?"<>|]+$') { continue }
-            try { $dir = [IO.Path]::GetFullPath($dir); Assert-LocalPath $dir } catch { continue }
-            $extra += $dir
-            if (Test-Path -LiteralPath $dir -PathType Container) {
-                $extra += @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
-            }
-        }
-    }
+    $extra += @(Get-RegistryInstallDirs)
     $explicit = if ($InstallDir) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { '' }
     $seen = @{}
     foreach ($def in $script:ProductDefs) {
@@ -1851,7 +2097,13 @@ function Invoke-Maintenance {
             foreach ($t in $scope.Targets) {
                 $variant = $t.Def.Variant
                 $key = "$variant-lite-win-$($t.Arch)"
-                if (-not $packages.ContainsKey($key)) { $packages[$key] = Get-LitePackage $tag $variant $t.Arch $checksums }
+                if (-not $packages.ContainsKey($key)) {
+                    $liteAsset = "antigravity-proxy-$tag-$key.zip"
+                    $check = Resolve-AssetChecksum -Tag $tag -Asset $liteAsset -Checksums $checksums
+                    if ($check.Status -ne "verified") { throw ((T 'LiteInvalid') -f $liteAsset) }
+                    $checksums = $check.Checksums
+                    $packages[$key] = Get-LitePackage $tag $variant $t.Arch $checksums
+                }
                 foreach ($name in Get-PatchNames $variant) {
                     $scope.LiteFiles[(Join-Path $t.Dir $name)] = $packages[$key].Hashes["$variant/$name"]
                 }
@@ -1901,8 +2153,8 @@ function Invoke-OnlineInstall {
     Write-Host ""
     Write-Host (T "Title") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
 
+    # 先做本地检测与参数校验：目录无效时立即退出，不必先探测代理
     $targets = @(Find-Targets)
     if ($targets.Count -eq 0) { $script:ExitCode = 3; return }
     $targets = @(Select-Targets $targets)
@@ -1916,6 +2168,9 @@ function Invoke-OnlineInstall {
     }
     if ($supported.Count -eq 0) { $script:ExitCode = 3; return }
 
+    # 确定要下载了，再探测代理（会输出代理日志）
+    Initialize-WebProxy
+
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
 
@@ -1923,7 +2178,8 @@ function Invoke-OnlineInstall {
     Write-Host ((T "Plan") -f $tag) -ForegroundColor White
     foreach ($t in $supported) { Write-Host ("  - {0} ({1})  {2}" -f $t.Def.Name, $t.Arch, $t.Dir) }
     if (-not $Yes) {
-        $answer = Read-Host (T "Confirm")
+        $answer = Read-Answer (T "Confirm")
+        if ($null -eq $answer) { $script:ExitCode = 3; return }
         if ($answer -and $answer -notmatch '^\s*(y|yes|是|д|да)\s*$') {
             Write-Warn (T "Cancelled")
             return
@@ -1940,18 +2196,36 @@ function Invoke-OnlineInstall {
         # 同一架构的 IDE 与桌面版共用 ide 包，只下载一次
         $pkgKey = "$($t.Def.Variant)-$($t.Arch)"
         if (-not $packages.ContainsKey($pkgKey)) {
-            $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $checksums
+            $pkgAsset = "antigravity-proxy-$tag-$($t.Def.Variant)-win-$($t.Arch).zip"
+            if (-not (Test-AssetPublished $pkgAsset $tag)) {
+                Write-Err ((T "PkgAssetMissing") -f $tag, $pkgAsset)
+                $packages[$pkgKey] = ""
+            } else {
+                $check = Resolve-AssetChecksum -Tag $tag -Asset $pkgAsset -Checksums $checksums
+                if ($check.Status -eq "missing_asset") {
+                    Write-Err ((T "PkgAssetMissing") -f $tag, $pkgAsset)
+                    $packages[$pkgKey] = ""
+                } elseif ($check.Status -eq "checksum_error") {
+                    Write-Err ((T "ChecksumMissing") -f $tag, $pkgAsset)
+                    $packages[$pkgKey] = ""
+                } else {
+                    if ($check.Status -eq "verified") { $checksums = $check.Checksums }
+                    elseif ($script:ChecksumsState -ne "legacy_missing" -and $script:ChecksumsState -ne "unavailable") { Write-Warn (T "SumsMissing") }
+                    $packages[$pkgKey] = Install-ReleasePackage -Tag $tag -Variant $t.Def.Variant -Arch $t.Arch -Checksums $check.Checksums
+                }
+            }
         }
         $pkgDir = $packages[$pkgKey]
         if (-not $pkgDir) {
-            $results += [pscustomobject]@{ Name = $name; Status = "fail"; Code = -1; Pkg = ""; Key = $t.Def.Key }
+            $results += [pscustomobject]@{ Name = $name; Status = "nopkg"; Code = 0; Pkg = ""; Key = $t.Def.Key }
             continue
         }
 
         if ((Get-RunningFrom $t).Count -gt 0) {
             Write-Warn ((T "Running") -f $name)
             if (-not $Yes) {
-                $answer = Read-Host ((T "RunningPrompt") -f $name)
+                $answer = Read-Answer ((T "RunningPrompt") -f $name)
+                if ($null -eq $answer) { $script:ExitCode = 3; return }
                 if ($answer -match '^\s*s') {
                     $results += [pscustomobject]@{ Name = $name; Status = "skip"; Code = 0; Pkg = $pkgDir; Key = $t.Def.Key }
                     continue
@@ -1971,10 +2245,11 @@ function Invoke-OnlineInstall {
     Write-Host ("==== {0} ====" -f (T "Summary")) -ForegroundColor White
     foreach ($r in $results) {
         switch ($r.Status) {
-            "ok"   { Write-Ok   ("  {0}: {1}" -f $r.Name, (T "ResultOk")) }
-            "warn" { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultWarn")) }
-            "skip" { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultSkip")) }
-            default { Write-Err ("  {0}: {1}" -f $r.Name, ((T "ResultFail") -f $r.Code)) }
+            "ok"     { Write-Ok   ("  {0}: {1}" -f $r.Name, (T "ResultOk")) }
+            "warn"   { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultWarn")) }
+            "skip"   { Write-Warn ("  {0}: {1}" -f $r.Name, (T "ResultSkip")) }
+            "nopkg"  { Write-Err  ("  {0}: {1}" -f $r.Name, (T "ResultPackageFail")) }
+            default  { Write-Err  ("  {0}: {1}" -f $r.Name, ((T "ResultFail") -f $r.Code)) }
         }
     }
 
@@ -1998,7 +2273,7 @@ function Invoke-OnlineInstall {
         # 新版本已部署成功（doctor 也已记下新的源目录）后再清理旧版本目录
         Remove-OldPackages $tag
     }
-    if (@($results | Where-Object { $_.Status -eq "fail" }).Count -gt 0) { $script:ExitCode = 2 }
+    if (@($results | Where-Object { $_.Status -eq "fail" -or $_.Status -eq "nopkg" }).Count -gt 0) { $script:ExitCode = 2 }
 }
 
 # 只装插件：IDE 运行中 version.dll 被占用，完整部署（doctor Setup 先替换 DLL）会失败，因此单独下载 VSIX 安装
@@ -2006,10 +2281,10 @@ function Invoke-ExtensionOnlyInstall {
     Write-Host ""
     Write-Host (T "ExtTitle") -ForegroundColor White
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Initialize-WebProxy
 
+    # 先做本地检测与参数校验：目录 / 命令行工具缺失时立即退出，不必先探测代理
     $def = $script:ProductDefs | Where-Object { $_.Key -eq "ide" } | Select-Object -First 1
-    $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { Find-ProductDir $def }
+    $dir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { Resolve-ProductDir $def ([IO.Path]::GetFullPath($InstallDir)) } else { Find-ProductDir $def }
     if (-not $dir -or -not (Test-Path -LiteralPath (Join-Path $dir $def.Exe) -PathType Leaf)) {
         Write-Err (T "ExtIdeNotFound")
         $script:ExitCode = 3
@@ -2028,16 +2303,32 @@ function Invoke-ExtensionOnlyInstall {
         return
     }
 
+    Initialize-WebProxy
+
     $tag = Resolve-ReleaseTag
     if (-not $tag) { $script:ExitCode = 3; return }
     $asset = "antigravity-proxy-$tag-ide-extension-win-$arch.vsix"
-    if ($script:ReleaseAssets.Count -gt 0 -and $script:ReleaseAssets -notcontains $asset) {
+    $checksums = Get-ReleaseChecksums $tag
+    if (-not (Test-AssetPublished $asset $tag)) {
         Write-Err ((T "ExtAssetMissing") -f $tag)
         $script:ExitCode = 3
         return
     }
-    $checksums = Get-ReleaseChecksums $tag
-    $bytes = Get-VerifiedAsset -Tag $tag -Asset $asset -Checksums $checksums
+    $check = Resolve-AssetChecksum -Tag $tag -Asset $asset -Checksums $checksums
+    if ($check.Status -eq "missing_asset") {
+        Write-Err ((T "ExtAssetMissing") -f $tag)
+        $script:ExitCode = 3
+        return
+    }
+    if ($check.Status -eq "checksum_error") {
+        Write-Err ((T "ChecksumMissing") -f $tag, $asset)
+        $script:ExitCode = 2
+        return
+    }
+    if ($check.Status -eq "unverified_legacy" -and $script:ChecksumsState -ne "legacy_missing" -and $script:ChecksumsState -ne "unavailable") {
+        Write-Warn (T "SumsMissing")
+    }
+    $bytes = Get-VerifiedAsset -Tag $tag -Asset $asset -Checksums $check.Checksums
     if (-not $bytes) { $script:ExitCode = 2; return }
 
     # 安装包留在本机母本目录，安装失败时可手动「从 VSIX 安装」
@@ -2068,6 +2359,7 @@ function Invoke-ExtensionOnlyInstall {
     }
 }
 
+if ($NoRun) { return }
 # 只有裸入口显示菜单；旧版 DLL 的 -ExtensionOnly 和静默安装参数均保持直达。
 if (-not $PSBoundParameters.Count -and [Environment]::UserInteractive) {
     $choice = Read-Host (T 'Mode')

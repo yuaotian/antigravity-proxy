@@ -126,3 +126,13 @@ powershell -ExecutionPolicy Bypass -File .\test-doctor.ps1
 全部在 `%TEMP%` 下的临时夹具内运行：用自造的最小 PE 头文件验证架构判定、
 补丁缺失、架构不匹配、哈希一致性、母本位置校验、config 保留、JSONC 容错、
 日志时间窗口、PID 隔离、父进程成功但插件隧道超时等断言，不触碰真实安装目录，也不读写注册表。
+
+在线安装脚本另有独立自测（`-NoRun` 点源引用，不联网）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\test-install-online.ps1
+```
+
+覆盖下载路线排序、重试换源与镜像前缀剥除、`SHA256SUMS.txt` 版本解析与 API 回退、
+SHA256 校验与 HTML 错误页拒绝、清单截断与一致性校验、代理地址脱敏、非交互降级、
+本地路径与软链解析及三语消息表一致性；在 CI 中独立执行。
